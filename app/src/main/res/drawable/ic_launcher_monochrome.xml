@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Themed-icon layer (Android 13+): same geometry as ic_launcher_foreground; the launcher
+     tints it, so only the alpha matters. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:pathData="M35.5,72.5 C44,66.5 49,52 54,35.5 C59,52 64,66.5 72.5,72.5"
+        android:strokeWidth="7"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M49.5,67.5 a4.5,4.5 0,1 1,9 0 a4.5,4.5 0,1 1,-9 0 Z" />
+</vector>

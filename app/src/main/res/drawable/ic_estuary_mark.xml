@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Estuary mark on its own, for use inside the app (tint it from Compose).
+     Same geometry as the launcher icon, shifted by (-28, -28) into a 52x52 viewport so the
+     44dp glyph has an equal 4dp margin on every side. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="52dp"
+    android:height="52dp"
+    android:viewportWidth="52"
+    android:viewportHeight="52">
+    <group
+        android:translateX="-28"
+        android:translateY="-28">
+        <path
+            android:pathData="M35.5,72.5 C44,66.5 49,52 54,35.5 C59,52 64,66.5 72.5,72.5"
+            android:strokeWidth="7"
+            android:strokeColor="#FF000000"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <path
+            android:fillColor="#FF000000"
+            android:pathData="M49.5,67.5 a4.5,4.5 0,1 1,9 0 a4.5,4.5 0,1 1,-9 0 Z" />
+    </group>
+</vector>

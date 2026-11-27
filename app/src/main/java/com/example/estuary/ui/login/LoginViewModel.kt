@@ -1,0 +1,143 @@
+package com.example.estuary.ui.login
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.estuary.core.CoreException
+import com.example.estuary.core.CoreHolder
+import com.example.estuary.core.MatrixHomeserver
+import com.example.estuary.core.MatrixLogin
+import com.example.estuary.core.userMessage
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+enum class LoginStep { Server, SignIn }
+
+enum class LoginBusy { None, CheckingServer, SigningIn, WaitingForBrowser }
+
+data class LoginUiState(
+    val step: LoginStep = LoginStep.Server,
+    val server: String = "matrix.org",
+    val homeserver: MatrixHomeserver? = null,
+    val username: String = "",
+    val password: String = "",
+    val busy: LoginBusy = LoginBusy.None,
+    val error: String? = null,
+)
+
+sealed interface LoginEvent {
+    data class OpenBrowser(val url: String) : LoginEvent
+}
+
+/**
+ * Matrix sign-in: pick a homeserver, then OAuth (browser) and/or password. On success the core's
+ * accounts change and the app root switches to the inbox; nothing to do here.
+ */
+class LoginViewModel(private val holder: CoreHolder) : ViewModel() {
+
+    private val _state = MutableStateFlow(LoginUiState())
+    val state: StateFlow<LoginUiState> = _state.asStateFlow()
+
+    private val _events = Channel<LoginEvent>(Channel.BUFFERED)
+    val events: Flow<LoginEvent> = _events.receiveAsFlow()
+
+    private var login: MatrixLogin? = null
+
+    init {
+        // The browser redirects back to MainActivity, which parks the URI in the holder.
+        viewModelScope.launch {
+            holder.pendingOAuthRedirect.filterNotNull().collect { finishOAuth() }
+        }
+    }
+
+    fun onServerChange(value: String) = _state.update { it.copy(server = value, error = null) }
+    fun onUsernameChange(value: String) = _state.update { it.copy(username = value, error = null) }
+    fun onPasswordChange(value: String) = _state.update { it.copy(password = value, error = null) }
+
+    fun checkServer() = run(LoginBusy.CheckingServer) {
+        val newLogin = holder.get().matrixBeginLogin(_state.value.server.trim())
+        replaceLogin(newLogin)
+        _state.update { it.copy(step = LoginStep.SignIn, homeserver = newLogin.homeserver()) }
+    }
+
+    fun signInWithPassword() = run(LoginBusy.SigningIn) {
+        val current = _state.value
+        requireLogin().loginWithPassword(current.username.trim(), current.password)
+    }
+
+    fun signInWithBrowser() = run(LoginBusy.WaitingForBrowser, keepBusy = true) {
+        val url = requireLogin().startOauth()
+        _events.send(LoginEvent.OpenBrowser(url))
+    }
+
+    fun cancelBrowser() {
+        viewModelScope.launch {
+            login?.cancelOauth()
+            _state.update { it.copy(busy = LoginBusy.None) }
+        }
+    }
+
+    fun onBrowserUnavailable() = _state.update {
+        it.copy(busy = LoginBusy.None, error = "No browser is available to sign in.")
+    }
+
+    /** Handles back: returns false when there is no earlier step. */
+    fun back(): Boolean {
+        if (_state.value.step == LoginStep.Server) return false
+        cancelBrowser()
+        _state.update { it.copy(step = LoginStep.Server, homeserver = null, error = null, password = "") }
+        return true
+    }
+
+    private suspend fun finishOAuth() {
+        val redirect = holder.consumeOAuthRedirect() ?: return
+        val pending = login
+        if (pending == null) {
+            _state.update { it.copy(error = "That sign-in expired. Please try again.") }
+            return
+        }
+        _state.update { it.copy(busy = LoginBusy.SigningIn, error = null) }
+        try {
+            pending.finishOauth(redirect.toString())
+        } catch (e: CoreException) {
+            _state.update { it.copy(error = e.userMessage()) }
+        } finally {
+            _state.update { it.copy(busy = LoginBusy.None) }
+        }
+    }
+
+    private fun requireLogin(): MatrixLogin =
+        checkNotNull(login) { "no homeserver selected" }
+
+    private fun replaceLogin(newLogin: MatrixLogin) {
+        login?.close()
+        login = newLogin
+    }
+
+    /** Runs [block] with a busy indicator; errors become an inline message. */
+    private fun run(busy: LoginBusy, keepBusy: Boolean = false, block: suspend () -> Unit) {
+        if (_state.value.busy != LoginBusy.None) return
+        _state.update { it.copy(busy = busy, error = null) }
+        viewModelScope.launch {
+            var failed = false
+            try {
+                block()
+            } catch (e: CoreException) {
+                failed = true
+                _state.update { it.copy(error = e.userMessage()) }
+            } finally {
+                if (!keepBusy || failed) _state.update { it.copy(busy = LoginBusy.None) }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        login?.close()
+    }
+}

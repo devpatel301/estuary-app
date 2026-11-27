@@ -1,0 +1,11 @@
+# Kotlin binding generation settings for estuary-core.
+# Reference: https://mozilla.github.io/uniffi-rs/latest/kotlin/configuration.html
+[bindings.kotlin]
+package_name = "com.example.estuary.core"
+cdylib_name = "estuary_core"
+# Use android.system.SystemCleaner on API 34+ and JNA's cleaner below that (minSdk is 31).
+android = true
+# Records become `val`-only data classes, which Compose treats as stable state.
+generate_immutable_records = true
+# Lowest Kotlin version the generated code must compile with (the app uses 2.2.x).
+kotlin_target_version = "2.2.0"

@@ -1,0 +1,138 @@
+<resources>
+    <string name="app_name">Estuary</string>
+    <string name="startup_failed">Estuary could not start.\n\n%1$s</string>
+
+    <!-- Common -->
+    <string name="action_back">Back</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_continue">Continue</string>
+    <string name="network_matrix">Matrix</string>
+    <string name="network_whatsapp">WhatsApp</string>
+    <string name="date_today">Today</string>
+    <string name="date_yesterday">Yesterday</string>
+
+    <!-- Sign in -->
+    <string name="login_title">Sign in to Matrix</string>
+    <string name="login_server_subtitle">Use any homeserver that supports native sliding sync.</string>
+    <string name="login_server_label">Homeserver</string>
+    <string name="login_server_hint">For example matrix.org or https://matrix.example.com</string>
+    <string name="login_sign_in_title">Sign in to %1$s</string>
+    <string name="login_continue_in_browser">Continue in browser</string>
+    <string name="login_browser_explainer">You\'ll sign in on your server\'s secure page, then come back here.</string>
+    <string name="login_waiting_for_browser">Finish signing in in your browser…</string>
+    <string name="login_open_browser_again">Open again</string>
+    <string name="login_or">or</string>
+    <string name="login_username">Username or @user:server</string>
+    <string name="login_password">Password</string>
+    <string name="login_sign_in">Sign in</string>
+
+    <!-- Inbox -->
+    <string name="inbox_title">Chats</string>
+    <string name="inbox_empty">No chats yet.</string>
+    <string name="inbox_empty_filtered">No chats on this network.</string>
+    <string name="inbox_no_selection">Select a chat</string>
+    <string name="new_chat">New chat</string>
+    <string name="start_chat_title">Start a chat</string>
+    <string name="start_chat_label">User, room or link</string>
+    <string name="start_chat_hint">@alice:matrix.org, #room:matrix.org or a matrix.to link</string>
+    <string name="start_chat_action">Start</string>
+    <string name="filter_all">All</string>
+    <string name="preview_own">You: %1$s</string>
+    <string name="preview_sender">%1$s: %2$s</string>
+    <string name="connection_connected">Connected</string>
+    <string name="connection_connecting">Connecting…</string>
+    <string name="connection_offline">Offline — waiting for network</string>
+    <string name="connection_error">Connection problem: %1$s</string>
+
+    <!-- Timeline -->
+    <string name="timeline_start">This is the beginning of the conversation.</string>
+    <string name="timeline_new_messages">New</string>
+    <string name="timeline_edited">edited</string>
+    <string name="timeline_sent">Sent</string>
+    <string name="timeline_send_failed">Not sent</string>
+    <string name="composer_placeholder">Message</string>
+    <string name="composer_send">Send</string>
+
+    <!-- Message content -->
+    <string name="content_poll">Poll: %1$s</string>
+    <string name="content_redacted">Message deleted</string>
+    <string name="content_unable_to_decrypt">Waiting for this message (encryption keys arrive after verification)</string>
+    <string name="content_unsupported">Unsupported message</string>
+    <string name="media_image">Photo</string>
+    <string name="media_video">Video</string>
+    <string name="media_audio">Audio</string>
+    <string name="media_file">File</string>
+    <string name="media_sticker">Sticker</string>
+    <string name="media_location">Location</string>
+
+    <!-- Room/member state changes -->
+    <string name="state_joined">%1$s joined</string>
+    <string name="state_left">%1$s left</string>
+    <string name="state_invited">%1$s was invited</string>
+    <string name="state_invitation_accepted">%1$s accepted the invitation</string>
+    <string name="state_invitation_rejected">%1$s declined the invitation</string>
+    <string name="state_invitation_revoked">%1$s\'s invitation was withdrawn</string>
+    <string name="state_kicked">%1$s was removed</string>
+    <string name="state_banned">%1$s was banned</string>
+    <string name="state_unbanned">%1$s was unbanned</string>
+    <string name="state_knocked">%1$s asked to join</string>
+    <string name="state_membership_other">%1$s\'s membership changed</string>
+    <string name="state_display_name_changed">%1$s is now %2$s</string>
+    <string name="state_display_name_removed">%1$s removed their display name</string>
+    <string name="state_avatar_changed">%1$s changed their avatar</string>
+    <string name="state_room_created">Chat created</string>
+    <string name="state_room_name_changed">Chat renamed to %1$s</string>
+    <string name="state_room_name_removed">Chat name removed</string>
+    <string name="state_room_topic_changed">Topic changed to “%1$s”</string>
+    <string name="state_room_topic_removed">Topic removed</string>
+    <string name="state_room_avatar_changed">Chat picture changed</string>
+    <string name="state_encryption_enabled">End-to-end encryption enabled</string>
+    <string name="state_call">Call</string>
+    <string name="state_other">%1$s changed</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_matrix_account">Matrix account</string>
+    <string name="settings_user_id">User ID</string>
+    <string name="settings_homeserver">Homeserver</string>
+    <string name="settings_device">Device ID</string>
+    <string name="settings_connection">Connection</string>
+    <string name="settings_sign_out">Sign out</string>
+    <string name="settings_sign_out_title">Sign out of Matrix?</string>
+    <string name="settings_sign_out_message">This device\'s copy of your chats and encryption keys will be deleted. Without key backup, you may lose access to encrypted message history.</string>
+    <string name="settings_about">About</string>
+    <string name="settings_diagnostics">Diagnostics</string>
+    <string name="settings_diagnostics_summary">Rust core version, runtime and bridge checks</string>
+
+    <!-- Core diagnostics (milestone 1) -->
+    <string name="diagnostics_subtitle">Kotlin ↔ Rust bridge check</string>
+    <string name="section_core">Rust core</string>
+    <string name="section_async">Async call</string>
+    <string name="section_stream">Event stream</string>
+
+    <string name="core_status">Status</string>
+    <string name="core_status_loading">Loading</string>
+    <string name="core_status_ready">Connected</string>
+    <string name="core_status_failed">Failed</string>
+    <string name="core_version">Core version</string>
+    <string name="core_version_value">%1$s (%2$s build)</string>
+    <string name="core_arch">Architecture</string>
+    <string name="core_arch_value">Rust %1$s · device %2$s</string>
+    <string name="core_runtime">Runtime</string>
+    <plurals name="core_runtime_value">
+        <item quantity="one">Tokio, %d worker thread</item>
+        <item quantity="other">Tokio, %d worker threads</item>
+    </plurals>
+    <string name="core_data_dir">Data directory</string>
+
+    <string name="ping_title">Ping the core</string>
+    <string name="ping_idle">Waits %1$d ms on the core\'s Tokio runtime, then replies</string>
+    <string name="ping_running">Waiting for Rust…</string>
+    <string name="ping_done">Round trip %1$s ms (Rust slept %2$s ms on %3$s)</string>
+    <string name="ping_failed">Failed: %1$s</string>
+    <string name="ping_action">Ping</string>
+
+    <string name="heartbeat_title">Heartbeat</string>
+    <string name="heartbeat_waiting">Waiting for the first event…</string>
+    <string name="heartbeat_value">#%1$s · core uptime %2$s s</string>
+</resources>

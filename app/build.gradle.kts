@@ -1,0 +1,160 @@
+import com.example.estuary.build.CargoNdkBuildTask
+import com.example.estuary.build.RUST_ANDROID_ABIS
+import com.example.estuary.build.UniffiBindgenTask
+import com.example.estuary.build.cargoExecutable
+import com.example.estuary.build.cargoLockedVersion
+import com.example.estuary.build.rustAbis
+import com.example.estuary.build.rustWorkspaceSources
+import java.util.Properties
+
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
+}
+
+// Optional release signing. Create keystore.properties (git-ignored) at the repository root,
+// see keystore.properties.example. Without it, release builds are produced unsigned.
+val keystoreProperties: Properties? = rootDir.resolve("keystore.properties")
+    .takeIf { it.isFile }
+    ?.let { file -> Properties().apply { file.inputStream().use(::load) } }
+
+android {
+    namespace = "com.example.estuary"
+    compileSdk {
+        version = release(37)
+    }
+    ndkVersion = libs.versions.ndk.get()
+
+    defaultConfig {
+        applicationId = "com.example.estuary"
+        minSdk = 31
+        targetSdk = 37
+        versionCode = 1
+        versionName = "1.0"
+
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        ndk {
+            // Only package ABIs the Rust core is built for. JNA ships more (e.g. x86); without
+            // this filter such a device would install the app and then fail to load the core.
+            abiFilters += RUST_ANDROID_ABIS
+        }
+    }
+
+    signingConfigs {
+        if (keystoreProperties != null) {
+            create("release") {
+                storeFile = rootDir.resolve(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            optimization {
+                enable = true
+                packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
+            }
+            signingConfig = signingConfigs.findByName("release")
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_11
+        targetCompatibility = JavaVersion.VERSION_11
+    }
+    buildFeatures {
+        compose = true
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Rust core: for every variant, cross-compile core/ with cargo-ndk into a generated jniLibs
+// directory, then generate the Kotlin bindings from that library with UniFFI.
+// Task classes live in buildSrc/; see README.md for the knobs (estuary.abis, estuary.cargo).
+// ---------------------------------------------------------------------------------------------
+val rustCargo = cargoExecutable()
+val rustAbiSelection = rustAbis()
+val rustSources = rustWorkspaceSources()
+
+// The rustls-platform-verifier AAR must match its Rust crate exactly or TLS fails at runtime.
+run {
+    val inCargoLock = cargoLockedVersion("rustls-platform-verifier-android").get()
+    val inCatalog = libs.versions.rustlsPlatformVerifier.get()
+    check(inCargoLock == inCatalog) {
+        "rustlsPlatformVerifier in gradle/libs.versions.toml is $inCatalog but Cargo.lock has " +
+            "rustls-platform-verifier-android $inCargoLock. Set the catalog version to $inCargoLock."
+    }
+}
+
+androidComponents {
+    val ndkDirectory = sdkComponents.ndkDirectory
+
+    onVariants { variant ->
+        val suffix = variant.name.replaceFirstChar { it.uppercase() }
+        val isRelease = variant.buildType == "release"
+
+        val cargoBuild = tasks.register<CargoNdkBuildTask>("cargoNdkBuild$suffix") {
+            group = "rust"
+            description = "Cross-compiles the Rust core for the ${variant.name} variant."
+            workspaceDir.set(rootDir)
+            sources.from(rustSources)
+            cargoExecutable.set(rustCargo)
+            cargoPackage.set("estuary-core")
+            cargoProfile.set(if (isRelease) "release" else "dev")
+            locked.set(isRelease)
+            abis.set(rustAbiSelection)
+            apiLevel.set(variant.minSdk.apiLevel)
+            ndkPath.set(ndkDirectory.map { it.asFile.absolutePath })
+        }
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(
+            cargoBuild,
+            CargoNdkBuildTask::jniLibsDir,
+        )
+
+        val bindgen = tasks.register<UniffiBindgenTask>("uniffiBindgen$suffix") {
+            group = "rust"
+            description = "Generates Kotlin bindings for the Rust core (${variant.name})."
+            workspaceDir.set(rootDir)
+            sources.from(rustSources)
+            cargoExecutable.set(rustCargo)
+            locked.set(isRelease)
+            jniLibsDir.set(cargoBuild.flatMap { it.jniLibsDir })
+            libraryFileName.set("libestuary_core.so")
+        }
+        variant.sources.kotlin?.addGeneratedSourceDirectory(bindgen, UniffiBindgenTask::outputDir)
+    }
+}
+
+dependencies {
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.annotation)
+    implementation(libs.androidx.browser)
+    implementation(libs.androidx.compose.material.icons.core)
+    implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.compose.material3.adaptive.navigation3)
+    implementation(libs.androidx.navigation3.runtime)
+    implementation(libs.androidx.navigation3.ui)
+    implementation(libs.androidx.lifecycle.viewmodel.navigation3)
+    implementation(libs.rustls.platform.verifier)
+    implementation(libs.androidx.compose.ui)
+    implementation(libs.androidx.compose.ui.graphics)
+    implementation(libs.androidx.compose.ui.tooling.preview)
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
+    implementation(libs.kotlinx.coroutines.android)
+    // The AAR variant bundles libjnidispatch.so for each Android ABI.
+    implementation(libs.jna) { artifact { type = "aar" } }
+    testImplementation(libs.junit)
+    androidTestImplementation(platform(libs.androidx.compose.bom))
+    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
+    androidTestImplementation(libs.androidx.espresso.core)
+    androidTestImplementation(libs.androidx.junit)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
+    debugImplementation(libs.androidx.compose.ui.tooling)
+}

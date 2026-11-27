@@ -1,0 +1,11 @@
+# Pinned Rust toolchain. rustup installs it (and the Android targets) automatically
+# the first time any cargo command runs in this repository.
+[toolchain]
+channel = "1.100.0"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
+targets = [
+    "aarch64-linux-android",   # arm64-v8a
+    "armv7-linux-androideabi", # armeabi-v7a
+    "x86_64-linux-android",    # x86_64 (emulators, Chromebooks)
+]

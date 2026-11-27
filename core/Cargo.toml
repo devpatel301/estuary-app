@@ -1,0 +1,38 @@
+[package]
+name = "estuary-core"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Estuary's Rust core: networking, storage and business logic, exposed to Kotlin via UniFFI."
+
+[lib]
+name = "estuary_core"
+# cdylib: the libestuary_core.so loaded on Android. lib: for Rust tests and tooling.
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+async-trait.workspace = true
+chacha20poly1305.workspace = true
+futures-util.workspace = true
+hkdf.workspace = true
+matrix-sdk.workspace = true
+matrix-sdk-ui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "macros", "rt-multi-thread", "sync", "time"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uniffi.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni.workspace = true
+paranoid-android.workspace = true
+# TLS certificate checks against Android's trust store (pulled in by reqwest; we initialise it).
+rustls-platform-verifier.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["fs", "macros", "rt-multi-thread", "sync", "time"] }

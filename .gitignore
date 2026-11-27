@@ -1,0 +1,56 @@
+# ---------------------------------------------------------------------------
+# Gradle / Android
+# ---------------------------------------------------------------------------
+.gradle/
+build/
+.kotlin/
+captures/
+.externalNativeBuild/
+.cxx/
+*.iml
+local.properties
+
+# Native libraries copied in by hand (the Gradle build writes them under build/)
+/app/src/main/jniLibs/
+
+# Android Studio / IntelliJ (keep shared code style and run configs, drop per-user state)
+/.idea/caches/
+/.idea/libraries/
+/.idea/modules.xml
+/.idea/workspace.xml
+/.idea/navEditor.xml
+/.idea/assetWizardSettings.xml
+/.idea/deploymentTargetSelector.xml
+/.idea/deploymentTargetDropDown.xml
+/.idea/appInsightsSettings.xml
+/.idea/androidTestResultsUserPreferences.xml
+/.idea/studiobot.xml
+/.idea/other.xml
+
+# ---------------------------------------------------------------------------
+# Rust / Cargo
+# ---------------------------------------------------------------------------
+# Cargo.lock is committed on purpose: this is an application, builds must be reproducible.
+/target/
+**/*.rs.bk
+*.pdb
+
+# ---------------------------------------------------------------------------
+# Release signing: never commit keys or their passwords
+# ---------------------------------------------------------------------------
+keystore.properties
+*.jks
+*.keystore
+*.p12
+
+# ---------------------------------------------------------------------------
+# Editors and OS
+# ---------------------------------------------------------------------------
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Claude Code per-user settings
+.claude/settings.local.json

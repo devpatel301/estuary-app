@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Brand: "river to sea" gradient (top-left → bottom-right) with a white mark. -->
+    <color name="estuary_river">#FF0FA3A3</color>
+    <color name="estuary_sea">#FF1B4F8C</color>
+    <color name="estuary_mark">#FFFFFFFF</color>
+</resources>

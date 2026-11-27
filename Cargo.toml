@@ -1,0 +1,54 @@
+[workspace]
+resolver = "3"
+members = ["core", "uniffi-bindgen"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+# Every dependency is pinned to an exact version. Bump deliberately, one at a time.
+[workspace.dependencies]
+# Matrix. Default features are off: we add SQLite bundled (Android exposes no system SQLite to the
+# NDK). TLS is rustls + aws-lc-rs, the only TLS option matrix-sdk 0.20 offers.
+matrix-sdk = { version = "=0.20.0", default-features = false, features = [
+    "e2e-encryption",
+    "automatic-room-key-forwarding",
+    "bundled-sqlite",
+    "rustls-aws-lc-rs",
+] }
+matrix-sdk-ui = { version = "=0.20.0", default-features = false, features = ["rustls-aws-lc-rs"] }
+# The versions below are the ones matrix-sdk already resolves, so no duplicates are compiled.
+async-trait = "=0.1.92"
+chacha20poly1305 = "=0.11.0"
+futures-util = "=0.3.34"
+hkdf = "=0.13.0"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+sha2 = "=0.11.2"
+thiserror = "=2.0.21"
+tokio = { version = "=1.54.1", default-features = false }
+tracing = "=0.1.44"
+tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "registry", "std"] }
+uniffi = "=0.33.0"
+zeroize = "=1.9.2"
+# Android only.
+jni = "=0.22.4"
+paranoid-android = "=0.2.2"
+rustls-platform-verifier = "=0.7.1"
+
+# Debug APKs: our own crate stays unoptimised for debugging, but dependencies are
+# optimised so crypto, SQLite and sync code are not unusably slow on a phone.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+# Release APK/AAB. AGP strips the symbols before packaging, so keeping line tables
+# here costs nothing in the shipped app but keeps native crash traces readable.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+debug = "line-tables-only"
