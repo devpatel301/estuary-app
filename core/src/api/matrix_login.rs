@@ -2,11 +2,12 @@ use std::sync::Arc;
 
 use tokio::sync::Mutex;
 
-use super::types::{MatrixAccount, MatrixHomeserver};
+use super::types::{Account, MatrixHomeserver};
 use crate::{
+    accounts::AccountRegistry,
     error::CoreError,
     networks::matrix::{
-        MatrixSlot,
+        MatrixContext,
         login::{self, HomeserverDetails, PendingOAuth},
     },
     runtime,
@@ -14,24 +15,31 @@ use crate::{
 
 /// A sign-in in progress against one homeserver, from [`super::EstuaryCore::matrix_begin_login`].
 ///
-/// Offer the methods [`MatrixLogin::homeserver`] reports. On success the account becomes active
-/// (accounts listeners fire) and the returned [`MatrixAccount`] describes it.
+/// Offer the methods [`MatrixLogin::homeserver`] reports. On success the account is added (accounts
+/// listeners fire) and the returned [`Account`] describes it. Signing in to an account that is
+/// already present replaces the older session.
 #[derive(uniffi::Object)]
 pub struct MatrixLogin {
     inner: Arc<Inner>,
 }
 
 struct Inner {
-    slot: Arc<MatrixSlot>,
+    ctx: Arc<MatrixContext>,
+    registry: Arc<AccountRegistry>,
     details: HomeserverDetails,
     pending_oauth: Mutex<Option<PendingOAuth>>,
 }
 
 impl MatrixLogin {
-    pub(crate) fn new(slot: Arc<MatrixSlot>, details: HomeserverDetails) -> Arc<Self> {
+    pub(crate) fn new(
+        ctx: Arc<MatrixContext>,
+        registry: Arc<AccountRegistry>,
+        details: HomeserverDetails,
+    ) -> Arc<Self> {
         Arc::new(Self {
             inner: Arc::new(Inner {
-                slot,
+                ctx,
+                registry,
                 details,
                 pending_oauth: Mutex::new(None),
             }),
@@ -54,18 +62,22 @@ impl MatrixLogin {
         &self,
         username: String,
         password: String,
-    ) -> Result<MatrixAccount, CoreError> {
+    ) -> Result<Account, CoreError> {
         let inner = self.inner.clone();
         runtime::run(async move {
             let attempt = login::login_with_password(
-                inner.slot.context(),
+                &inner.ctx,
+                &inner.registry,
                 &inner.details,
                 &username,
                 &password,
             )
             .await?;
-            let (client, store_dir) = attempt.into_parts();
-            inner.slot.activate(client, store_dir).await
+            let (client, account) = attempt.into_parts();
+            inner
+                .ctx
+                .add_account(&inner.registry, client, account)
+                .await
         })
         .await
     }
@@ -75,7 +87,8 @@ impl MatrixLogin {
     pub async fn start_oauth(&self) -> Result<String, CoreError> {
         let inner = self.inner.clone();
         runtime::run(async move {
-            let (pending, url) = login::start_oauth(inner.slot.context(), &inner.details).await?;
+            let (pending, url) =
+                login::start_oauth(&inner.ctx, &inner.registry, &inner.details).await?;
             if let Some(previous) = inner.pending_oauth.lock().await.replace(pending) {
                 login::cancel_oauth(previous).await;
             }
@@ -84,15 +97,18 @@ impl MatrixLogin {
         .await
     }
 
-    pub async fn finish_oauth(&self, callback_url: String) -> Result<MatrixAccount, CoreError> {
+    pub async fn finish_oauth(&self, callback_url: String) -> Result<Account, CoreError> {
         let inner = self.inner.clone();
         runtime::run(async move {
             let pending = inner.pending_oauth.lock().await.take().ok_or_else(|| {
                 CoreError::authentication("no sign-in in progress; please start again")
             })?;
             let attempt = login::finish_oauth(pending, &callback_url).await?;
-            let (client, store_dir) = attempt.into_parts();
-            inner.slot.activate(client, store_dir).await
+            let (client, account) = attempt.into_parts();
+            inner
+                .ctx
+                .add_account(&inner.registry, client, account)
+                .await
         })
         .await
     }

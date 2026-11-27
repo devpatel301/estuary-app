@@ -1,6 +1,8 @@
 package com.example.estuary.ui.common
 
+import android.content.res.Resources
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import com.example.estuary.R
 import com.example.estuary.core.EventContent
@@ -52,21 +54,30 @@ fun formatDateDivider(epochMs: ULong): String {
 
 /** One-line text for message content, used by inbox previews and bubble fallbacks. */
 @Composable
-fun messageBodyText(body: MessageBody): String = when (body) {
+fun messageBodyText(body: MessageBody): String = LocalResources.current.messageBodyText(body)
+
+@Composable
+fun eventContentText(content: EventContent): String = LocalResources.current.eventContentText(content)
+
+@Composable
+fun stateChangeText(change: StateChange): String = LocalResources.current.stateChangeText(change)
+
+// Plain (non-Compose) versions, also used for notifications.
+
+fun Resources.messageBodyText(body: MessageBody): String = when (body) {
     is MessageBody.Text -> body.text
     is MessageBody.Emote -> body.text
     is MessageBody.Notice -> body.text
     is MessageBody.Media -> mediaLabel(body.kind).let { label ->
         if (body.caption.isBlank() || body.kind == MediaKind.STICKER) label else "$label · ${body.caption}"
     }
-    is MessageBody.Poll -> stringResource(R.string.content_poll, body.question)
-    is MessageBody.Redacted -> stringResource(R.string.content_redacted)
-    is MessageBody.UnableToDecrypt -> stringResource(R.string.content_unable_to_decrypt)
-    is MessageBody.Unsupported -> stringResource(R.string.content_unsupported)
+    is MessageBody.Poll -> getString(R.string.content_poll, body.question)
+    is MessageBody.Redacted -> getString(R.string.content_redacted)
+    is MessageBody.UnableToDecrypt -> getString(R.string.content_unable_to_decrypt)
+    is MessageBody.Unsupported -> getString(R.string.content_unsupported)
 }
 
-@Composable
-fun mediaLabel(kind: MediaKind): String = stringResource(
+fun Resources.mediaLabel(kind: MediaKind): String = getString(
     when (kind) {
         MediaKind.IMAGE -> R.string.media_image
         MediaKind.VIDEO -> R.string.media_video
@@ -77,15 +88,13 @@ fun mediaLabel(kind: MediaKind): String = stringResource(
     },
 )
 
-@Composable
-fun eventContentText(content: EventContent): String = when (content) {
+fun Resources.eventContentText(content: EventContent): String = when (content) {
     is EventContent.Message -> messageBodyText(content.body)
     is EventContent.State -> stateChangeText(content.change)
 }
 
-@Composable
-fun stateChangeText(change: StateChange): String = when (change) {
-    is StateChange.Membership -> stringResource(
+fun Resources.stateChangeText(change: StateChange): String = when (change) {
+    is StateChange.Membership -> getString(
         when (change.change) {
             MembershipChange.JOINED -> R.string.state_joined
             MembershipChange.LEFT -> R.string.state_left
@@ -102,18 +111,18 @@ fun stateChangeText(change: StateChange): String = when (change) {
         change.user,
     )
     is StateChange.DisplayNameChanged -> change.newName
-        ?.let { stringResource(R.string.state_display_name_changed, change.user, it) }
-        ?: stringResource(R.string.state_display_name_removed, change.user)
-    is StateChange.AvatarChanged -> stringResource(R.string.state_avatar_changed, change.user)
-    is StateChange.RoomCreated -> stringResource(R.string.state_room_created)
+        ?.let { getString(R.string.state_display_name_changed, change.user, it) }
+        ?: getString(R.string.state_display_name_removed, change.user)
+    is StateChange.AvatarChanged -> getString(R.string.state_avatar_changed, change.user)
+    is StateChange.RoomCreated -> getString(R.string.state_room_created)
     is StateChange.RoomNameChanged -> change.name
-        ?.let { stringResource(R.string.state_room_name_changed, it) }
-        ?: stringResource(R.string.state_room_name_removed)
+        ?.let { getString(R.string.state_room_name_changed, it) }
+        ?: getString(R.string.state_room_name_removed)
     is StateChange.RoomTopicChanged -> change.topic
-        ?.let { stringResource(R.string.state_room_topic_changed, it) }
-        ?: stringResource(R.string.state_room_topic_removed)
-    is StateChange.RoomAvatarChanged -> stringResource(R.string.state_room_avatar_changed)
-    is StateChange.EncryptionEnabled -> stringResource(R.string.state_encryption_enabled)
-    is StateChange.Call -> stringResource(R.string.state_call)
-    is StateChange.Other -> stringResource(R.string.state_other, change.eventType)
+        ?.let { getString(R.string.state_room_topic_changed, it) }
+        ?: getString(R.string.state_room_topic_removed)
+    is StateChange.RoomAvatarChanged -> getString(R.string.state_room_avatar_changed)
+    is StateChange.EncryptionEnabled -> getString(R.string.state_encryption_enabled)
+    is StateChange.Call -> getString(R.string.state_call)
+    is StateChange.Other -> getString(R.string.state_other, change.eventType)
 }

@@ -18,18 +18,31 @@ matrix-sdk = { version = "=0.20.0", default-features = false, features = [
     "rustls-aws-lc-rs",
 ] }
 matrix-sdk-ui = { version = "=0.20.0", default-features = false, features = ["rustls-aws-lc-rs"] }
+# WhatsApp (MIT). 0.x, so pinned exactly and kept behind the Network trait. Default features are
+# off: `simd` needs nightly Rust, and the bundled SQLite/ureq pieces are replaced below.
+whatsapp-rust = { version = "=0.7.0", default-features = false, features = ["tokio-runtime", "tokio-transport"] }
+# whatsapp-rust's Signal/session store. Without its `bundled-sqlite` feature it links the same
+# SQLite as matrix-sdk (through diesel 2.4 and libsqlite3-sys 0.39); two copies cannot coexist.
+whatsapp-rust-sqlite-storage = { version = "=0.7.0", default-features = false }
 # The versions below are the ones matrix-sdk already resolves, so no duplicates are compiled.
 async-trait = "=0.1.92"
 chacha20poly1305 = "=0.11.0"
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 futures-util = "=0.3.34"
+getrandom = "=0.4.3"
 hkdf = "=0.13.0"
+qrcode = { version = "=0.15.0", default-features = false }
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls"] }
+# Must stay the version matrix-sdk-sqlite uses: one libsqlite3-sys per binary.
+rusqlite = { version = "=0.41.1", features = ["bundled"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "std"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 sha2 = "=0.11.2"
 thiserror = "=2.0.21"
 tokio = { version = "=1.54.1", default-features = false }
 tracing = "=0.1.44"
-tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "registry", "std"] }
+tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "registry", "std", "tracing-log"] }
 uniffi = "=0.33.0"
 zeroize = "=1.9.2"
 # Android only.

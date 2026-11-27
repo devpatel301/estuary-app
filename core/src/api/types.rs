@@ -4,15 +4,20 @@
 //! Kotlin from string resources, so it can be localised; the core only sends data.
 
 /// Which network a chat or account belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, uniffi::Enum,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum NetworkKind {
     Matrix,
     WhatsApp,
 }
 
-/// Identifies a chat across all networks.
+/// Identifies a chat across all accounts.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct ChatRef {
+    /// The local id of the account the chat belongs to ([`Account::id`]).
+    pub account_id: String,
     pub network: NetworkKind,
     /// Network-specific id (a Matrix room id, a WhatsApp JID).
     pub id: String,
@@ -32,6 +37,15 @@ pub struct ChatSummary {
     pub mention_count: u32,
     pub is_marked_unread: bool,
     pub preview: Option<ChatPreview>,
+    /// Set while this is an invitation the user hasn't accepted or declined yet.
+    pub invite: Option<ChatInvite>,
+}
+
+/// Who invited the user to a chat.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ChatInvite {
+    pub inviter_id: Option<String>,
+    pub inviter_name: Option<String>,
 }
 
 /// The latest event of a chat, for the inbox row.
@@ -42,18 +56,32 @@ pub struct ChatPreview {
     pub content: EventContent,
 }
 
-/// Signed-in accounts; emitted again whenever any of them changes.
+/// A signed-in account. There can be several per network.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct Accounts {
-    pub matrix: Option<MatrixAccount>,
+pub struct Account {
+    /// Stable local id, chosen when the account was added.
+    pub id: String,
+    pub network: NetworkKind,
+    /// The account's address on its network: a Matrix user ID, or a WhatsApp phone number in
+    /// international format (`+…`).
+    pub user_id: String,
+    /// The user's own display name / WhatsApp push name, when known.
+    pub display_name: Option<String>,
+    pub connection: ConnectionState,
+    pub details: AccountDetails,
 }
 
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct MatrixAccount {
-    pub user_id: String,
-    pub device_id: String,
-    pub homeserver_url: String,
-    pub connection: ConnectionState,
+/// Network-specific facts about an account, for the settings screen.
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum AccountDetails {
+    Matrix {
+        device_id: String,
+        homeserver_url: String,
+    },
+    WhatsApp {
+        /// This linked device's number on the account (the phone itself is device 0).
+        device_id: u32,
+    },
 }
 
 /// Health of a network's live connection.
@@ -63,9 +91,36 @@ pub enum ConnectionState {
     Connected,
     /// No connectivity; the core retries by itself.
     Offline,
+    /// The network ended the session (e.g. WhatsApp unlinked this device). Nothing is retried;
+    /// the user signs in (relinks) again. Stored chats are kept.
+    SignedOut {
+        message: String,
+    },
     Error {
         message: String,
     },
+}
+
+/// A QR code as a square of modules, row by row; `true` is a dark module. Draw it with a quiet
+/// zone of four modules around it.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct QrMatrix {
+    pub size: u32,
+    pub modules: Vec<bool>,
+}
+
+/// Progress of linking a WhatsApp account, from [`crate::api::EstuaryCore::whatsapp_begin_link`].
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum WhatsAppLinkEvent {
+    /// Scan with WhatsApp on the phone: Settings › Linked devices › Link a device. A fresh code
+    /// replaces this one when it expires.
+    QrCode { qr: QrMatrix, expires_in_ms: u64 },
+    /// The phone accepted; Estuary is finishing the setup.
+    Pairing,
+    /// Done: the account has been added.
+    Linked { account: Account },
+    /// Linking stopped. Start again with a new link.
+    Failed { message: String },
 }
 
 /// What a homeserver supports, from [`crate::api::MatrixLogin::homeserver`].
@@ -227,13 +282,19 @@ pub enum TimelineDiff {
 
 #[uniffi::export(foreign)]
 pub trait AccountsListener: Send + Sync {
-    fn on_accounts(&self, accounts: Accounts);
+    /// All accounts, in the order they were added.
+    fn on_accounts(&self, accounts: Vec<Account>);
 }
 
 /// Receives the full, merged chat list (most recently active first) on every change.
 #[uniffi::export(foreign)]
 pub trait ChatListListener: Send + Sync {
     fn on_chats(&self, chats: Vec<ChatSummary>);
+}
+
+#[uniffi::export(foreign)]
+pub trait WhatsAppLinkListener: Send + Sync {
+    fn on_event(&self, event: WhatsAppLinkEvent);
 }
 
 #[uniffi::export(foreign)]

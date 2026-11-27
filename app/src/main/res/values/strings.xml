@@ -11,6 +11,30 @@
     <string name="date_today">Today</string>
     <string name="date_yesterday">Yesterday</string>
 
+    <!-- Accounts -->
+    <string name="welcome_title">Welcome to Estuary</string>
+    <string name="add_account_title">Add an account</string>
+    <string name="add_account_subtitle">All your chats in one inbox. You can add more accounts later in Settings.</string>
+    <string name="add_account_matrix_summary">Sign in to any homeserver with native sliding sync</string>
+    <string name="add_account_whatsapp_summary">Link this phone as a device of your WhatsApp account</string>
+
+    <!-- WhatsApp linking -->
+    <string name="whatsapp_link_title">Link WhatsApp</string>
+    <string name="whatsapp_relink_title">Relink WhatsApp</string>
+    <string name="whatsapp_link_connecting">Connecting to WhatsApp…</string>
+    <string name="whatsapp_link_pairing">Linked. Finishing setup…</string>
+    <string name="whatsapp_link_phone_intro">Enter the phone number of your WhatsApp account. You\'ll get a code to type into WhatsApp.</string>
+    <string name="whatsapp_link_get_code">Get code</string>
+    <string name="whatsapp_link_enter_code">In WhatsApp, tap the notification asking for a code, or go to Settings › Linked devices › Link a device › Link with phone number instead, and enter:</string>
+    <string name="whatsapp_link_copy_code">Copy code</string>
+    <string name="whatsapp_link_waiting">Come back here once it\'s entered; linking finishes by itself.</string>
+    <string name="whatsapp_link_use_qr">Show a QR code instead (to scan from another phone)</string>
+    <string name="whatsapp_link_scan">On the phone with your WhatsApp account, open Settings › Linked devices › Link a device and scan this code.</string>
+    <string name="whatsapp_link_qr_description">QR code for linking WhatsApp</string>
+    <string name="whatsapp_link_use_phone">Link with a phone number instead</string>
+    <string name="whatsapp_link_retry">Try again</string>
+    <string name="whatsapp_link_unofficial">Estuary connects as a linked device, like WhatsApp Web, using an unofficial client. WhatsApp may restrict accounts that use unofficial clients.</string>
+
     <!-- Sign in -->
     <string name="login_title">Sign in to Matrix</string>
     <string name="login_server_subtitle">Use any homeserver that supports native sliding sync.</string>
@@ -32,9 +56,17 @@
     <string name="inbox_empty_filtered">No chats on this network.</string>
     <string name="inbox_no_selection">Select a chat</string>
     <string name="new_chat">New chat</string>
+    <string name="invites_header">Invitations</string>
+    <string name="invite_from">%1$s invited you</string>
+    <string name="invite_direct">Wants to chat with you</string>
+    <string name="invite_unknown">You\'re invited</string>
+    <string name="invite_accept">Accept</string>
+    <string name="invite_decline">Decline</string>
     <string name="start_chat_title">Start a chat</string>
     <string name="start_chat_label">User, room or link</string>
     <string name="start_chat_hint">@alice:matrix.org, #room:matrix.org or a matrix.to link</string>
+    <string name="start_chat_label_phone">Phone number</string>
+    <string name="start_chat_hint_phone">With country code, e.g. +1 555 123 4567</string>
     <string name="start_chat_action">Start</string>
     <string name="filter_all">All</string>
     <string name="preview_own">You: %1$s</string>
@@ -43,6 +75,9 @@
     <string name="connection_connecting">Connecting…</string>
     <string name="connection_offline">Offline — waiting for network</string>
     <string name="connection_error">Connection problem: %1$s</string>
+    <string name="connection_signed_out">Unlinked from your phone</string>
+    <!-- Connection banner with several accounts: network, account (user ID or phone), status. -->
+    <string name="connection_of_account">%1$s (%2$s): %3$s</string>
 
     <!-- Timeline -->
     <string name="timeline_start">This is the beginning of the conversation.</string>
@@ -52,11 +87,23 @@
     <string name="timeline_send_failed">Not sent</string>
     <string name="composer_placeholder">Message</string>
     <string name="composer_send">Send</string>
+    <string name="timeline_open_bubble">Open as bubble</string>
+    <string name="bubble_needs_approval">To let this chat float as a bubble, tap the bubble button on its notification.</string>
+    <string name="bubble_account_gone">The account of this chat is no longer signed in.</string>
+
+    <!-- Notifications -->
+    <string name="notification_channel_messages">Messages</string>
+    <string name="notification_channel_messages_description">New messages in your chats</string>
+    <string name="notification_you">You</string>
+    <string name="notification_channel_connection">Connection</string>
+    <string name="notification_channel_connection_description">Shown while Estuary stays connected in the background</string>
+    <string name="service_linking_title">Linking WhatsApp</string>
+    <string name="service_linking_text">Staying connected while you enter the code in WhatsApp</string>
 
     <!-- Message content -->
     <string name="content_poll">Poll: %1$s</string>
     <string name="content_redacted">Message deleted</string>
-    <string name="content_unable_to_decrypt">Waiting for this message (encryption keys arrive after verification)</string>
+    <string name="content_unable_to_decrypt">Waiting for this message</string>
     <string name="content_unsupported">Unsupported message</string>
     <string name="media_image">Photo</string>
     <string name="media_video">Video</string>
@@ -92,14 +139,19 @@
 
     <!-- Settings -->
     <string name="settings_title">Settings</string>
-    <string name="settings_matrix_account">Matrix account</string>
-    <string name="settings_user_id">User ID</string>
+    <string name="settings_add_account">Add account</string>
     <string name="settings_homeserver">Homeserver</string>
     <string name="settings_device">Device ID</string>
+    <string name="settings_linked_device">Linked device number</string>
     <string name="settings_connection">Connection</string>
     <string name="settings_sign_out">Sign out</string>
-    <string name="settings_sign_out_title">Sign out of Matrix?</string>
+    <string name="settings_sign_out_title_matrix">Sign out of %1$s?</string>
     <string name="settings_sign_out_message">This device\'s copy of your chats and encryption keys will be deleted. Without key backup, you may lose access to encrypted message history.</string>
+    <string name="settings_unlink">Unlink device</string>
+    <string name="settings_unlink_title_whatsapp">Unlink Estuary from %1$s?</string>
+    <string name="settings_unlink_message">Estuary will be removed from this WhatsApp account\'s linked devices, and the messages it stored will be deleted. Your chats stay on your phone.</string>
+    <string name="settings_relink">Relink</string>
+    <string name="settings_relink_summary">Link this account again; its chats here are kept</string>
     <string name="settings_about">About</string>
     <string name="settings_diagnostics">Diagnostics</string>
     <string name="settings_diagnostics_summary">Rust core version, runtime and bridge checks</string>

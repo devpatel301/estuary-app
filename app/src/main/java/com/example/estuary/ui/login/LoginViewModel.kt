@@ -33,11 +33,13 @@ data class LoginUiState(
 
 sealed interface LoginEvent {
     data class OpenBrowser(val url: String) : LoginEvent
+    data object SignedIn : LoginEvent
 }
 
 /**
- * Matrix sign-in: pick a homeserver, then OAuth (browser) and/or password. On success the core's
- * accounts change and the app root switches to the inbox; nothing to do here.
+ * Matrix sign-in: pick a homeserver, then OAuth (browser) and/or password. On success the core
+ * adds the account (the app root switches to the inbox if it was the first one) and
+ * [LoginEvent.SignedIn] lets the screen leave.
  */
 class LoginViewModel(private val holder: CoreHolder) : ViewModel() {
 
@@ -69,6 +71,7 @@ class LoginViewModel(private val holder: CoreHolder) : ViewModel() {
     fun signInWithPassword() = run(LoginBusy.SigningIn) {
         val current = _state.value
         requireLogin().loginWithPassword(current.username.trim(), current.password)
+        _events.send(LoginEvent.SignedIn)
     }
 
     fun signInWithBrowser() = run(LoginBusy.WaitingForBrowser, keepBusy = true) {
@@ -105,6 +108,7 @@ class LoginViewModel(private val holder: CoreHolder) : ViewModel() {
         _state.update { it.copy(busy = LoginBusy.SigningIn, error = null) }
         try {
             pending.finishOauth(redirect.toString())
+            _events.send(LoginEvent.SignedIn)
         } catch (e: CoreException) {
             _state.update { it.copy(error = e.userMessage()) }
         } finally {

@@ -45,14 +45,15 @@ pub(crate) enum SavedAuth {
 pub(crate) struct SavedSession {
     pub(crate) homeserver_url: String,
     pub(crate) sliding_sync: SlidingSyncFlavor,
-    /// Name of the store directory under `<data_dir>/matrix/`.
+    /// Name of the SDK store directory, next to the session file.
     pub(crate) store_dir: String,
     pub(crate) auth: SavedAuth,
 }
 
 impl SavedSession {
-    /// Captures the current session of a signed-in client.
-    pub(crate) fn capture(client: &Client, store_dir: &Path) -> Result<Self, CoreError> {
+    /// Captures the current session of a signed-in client whose store is in `store_dir` (a
+    /// directory name inside the account directory).
+    pub(crate) fn capture(client: &Client, store_dir: &str) -> Result<Self, CoreError> {
         let auth = match client.session() {
             Some(AuthSession::Matrix(session)) => SavedAuth::Password(session),
             Some(AuthSession::OAuth(session)) => SavedAuth::OAuth(*session),
@@ -61,15 +62,10 @@ impl SavedSession {
         };
         let sliding_sync = SlidingSyncFlavor::from_version(&client.sliding_sync_version())
             .ok_or_else(|| CoreError::unsupported("no sliding sync version selected"))?;
-        let store_dir = store_dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or_else(|| CoreError::storage("store directory has no valid name"))?
-            .to_owned();
         Ok(Self {
             homeserver_url: client.homeserver().to_string(),
             sliding_sync,
-            store_dir,
+            store_dir: store_dir.to_owned(),
             auth,
         })
     }
@@ -81,9 +77,10 @@ pub(crate) struct SessionFile {
 }
 
 impl SessionFile {
-    pub(crate) fn new(matrix_dir: &Path) -> Self {
+    /// The session file in `dir` (an account directory).
+    pub(crate) fn new(dir: &Path) -> Self {
         Self {
-            path: matrix_dir.join(SESSION_FILE),
+            path: dir.join(SESSION_FILE),
         }
     }
 

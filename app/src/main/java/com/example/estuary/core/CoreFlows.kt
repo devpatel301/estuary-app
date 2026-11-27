@@ -11,10 +11,10 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
 import kotlin.time.Duration
 
-/** Signed-in accounts and their connection state. */
-fun EstuaryCore.accountsFlow(): Flow<Accounts> = callbackFlow {
+/** All accounts (in the order they were added) and their connection state. */
+fun EstuaryCore.accountsFlow(): Flow<List<Account>> = callbackFlow {
     val handle = subscribeAccounts(object : AccountsListener {
-        override fun onAccounts(accounts: Accounts) {
+        override fun onAccounts(accounts: List<Account>) {
             trySend(accounts)
         }
     })

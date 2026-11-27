@@ -51,6 +51,8 @@ data class TimelineUiState(
     val paginating: Boolean = false,
     val reachedStart: Boolean = false,
     val error: String? = null,
+    /** The newest event, e.g. for the notification behind a bubble. */
+    val latest: TimelineEvent? = null,
 )
 
 class TimelineViewModel(
@@ -73,13 +75,14 @@ class TimelineViewModel(
         viewModelScope.launch {
             try {
                 opened.await().itemsFlow()
-                    .map { items -> toRows(items, isDirect) }
+                    .map { items -> toRows(items, isDirect) to items.lastOrNull { it.message() != null }.message() }
                     .flowOn(Dispatchers.Default)
-                    .collect { rows ->
+                    .collect { (rows, latest) ->
                         _state.update { state ->
                             state.copy(
                                 rows = rows,
                                 reachedStart = state.reachedStart || rows.firstOrNull() is TimelineRow.Start,
+                                latest = latest,
                             )
                         }
                     }

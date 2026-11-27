@@ -1,5 +1,8 @@
 package com.example.estuary.ui.timeline
 
+import android.content.Intent
+import android.content.res.Resources
+import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,22 +53,33 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.estuary.EstuaryApplication
 import com.example.estuary.R
 import com.example.estuary.core.ChatRef
+import com.example.estuary.core.EventContent
 import com.example.estuary.core.MessageBody
 import com.example.estuary.core.SendState
+import com.example.estuary.core.TimelineEvent
+import com.example.estuary.notifications.BubbleResult
+import com.example.estuary.notifications.ChatTarget
+import com.example.estuary.notifications.NotificationLine
 import com.example.estuary.ui.common.InitialsAvatar
 import com.example.estuary.ui.common.coreViewModel
 import com.example.estuary.ui.common.formatDateDivider
@@ -74,21 +88,39 @@ import com.example.estuary.ui.common.identityColor
 import com.example.estuary.ui.common.messageBodyText
 import com.example.estuary.ui.common.stateChangeText
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+/**
+ * One chat. [onBack] is null where there is nowhere to go back to (inside a bubble).
+ * [inBubble]: shown in an Android conversation bubble rather than the app.
+ */
 fun TimelineScreen(
     chat: ChatRef,
     name: String,
     isDirect: Boolean,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    inBubble: Boolean = false,
 ) {
-    val viewModel = coreViewModel(key = "timeline:${chat.network}:${chat.id}") {
+    val viewModel = coreViewModel(key = "timeline:${chat.accountId}:${chat.id}") {
         TimelineViewModel(it, chat, isDirect)
     }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
+    val context = LocalContext.current
+    val app = context.applicationContext as EstuaryApplication
+    val target = remember(chat, name, isDirect) { ChatTarget(chat, name, isDirect) }
+    val scope = rememberCoroutineScope()
+    val bubbleHint = stringResource(R.string.bubble_needs_approval)
+
+    // While on screen, the chat gets no notifications and its current one goes away.
+    LifecycleResumeEffect(target) {
+        app.setChatVisible(chat, true)
+        app.notifier.cancelUnlessBubbled(target)
+        onPauseOrDispose { app.setChatVisible(chat, false) }
+    }
 
     LaunchedEffect(state.error) {
         state.error?.let {
@@ -102,15 +134,38 @@ fun TimelineScreen(
         topBar = {
             TopAppBar(
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back))
+                    if (onBack != null) {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back))
+                        }
                     }
                 },
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         InitialsAvatar(name = name, id = chat.id, size = 36.dp)
                         Spacer(Modifier.width(12.dp))
-                        Text(name, maxLines = 1)
+                        Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                },
+                actions = {
+                    if (!inBubble) {
+                        IconButton(onClick = {
+                            val lines = listOfNotNull(state.latest?.toNotificationLine(context.resources))
+                            when (app.notifier.openBubble(target, lines)) {
+                                BubbleResult.Shown -> onBack?.invoke()
+                                BubbleResult.NeedsConversationApproval ->
+                                    scope.launch { snackbar.showSnackbar(bubbleHint) }
+                                BubbleResult.Blocked -> context.startActivity(
+                                    Intent(Settings.ACTION_APP_NOTIFICATION_BUBBLE_SETTINGS)
+                                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
+                                )
+                            }
+                        }) {
+                            Icon(
+                                painterResource(R.drawable.ic_open_bubble),
+                                stringResource(R.string.timeline_open_bubble),
+                            )
+                        }
                     }
                 },
             )
@@ -368,4 +423,18 @@ private fun Composer(onSend: (String) -> Unit) {
             }
         }
     }
+}
+
+/** The event as a notification line (shown if a bubble collapses into its notification). */
+private fun TimelineEvent.toNotificationLine(resources: Resources): NotificationLine {
+    val text = when (val content = content) {
+        is EventContent.Message -> resources.messageBodyText(content.body)
+        is EventContent.State -> resources.stateChangeText(content.change)
+    }
+    return NotificationLine(
+        text = text,
+        timestampMs = timestampMs.toLong(),
+        senderName = if (isOwn) null else senderName ?: senderId,
+        senderId = senderId,
+    )
 }

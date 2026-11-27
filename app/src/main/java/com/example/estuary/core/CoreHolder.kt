@@ -24,7 +24,7 @@ import java.io.File
 sealed interface CoreState {
     data object Starting : CoreState
     data class Failed(val message: String) : CoreState
-    data class Running(val accounts: Accounts) : CoreState
+    data class Running(val accounts: List<Account>) : CoreState
 }
 
 /**
@@ -40,7 +40,7 @@ class CoreHolder(private val app: Application, scope: CoroutineScope) {
 
     suspend fun get(): EstuaryCore = core.await()
 
-    /** [CoreState.Running] once saved accounts are restored; then follows sign-in/out. */
+    /** [CoreState.Running] once saved accounts are restored; then follows accounts being added and removed. */
     val state: StateFlow<CoreState> = flow<CoreState> {
         emitAll(get().accountsFlow().map { CoreState.Running(it) })
     }

@@ -14,10 +14,16 @@ crate-type = ["cdylib", "lib"]
 [dependencies]
 async-trait.workspace = true
 chacha20poly1305.workspace = true
+chrono.workspace = true
 futures-util.workspace = true
+getrandom.workspace = true
 hkdf.workspace = true
 matrix-sdk.workspace = true
 matrix-sdk-ui.workspace = true
+qrcode.workspace = true
+reqwest.workspace = true
+rusqlite.workspace = true
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -26,6 +32,8 @@ tokio = { workspace = true, features = ["fs", "macros", "rt-multi-thread", "sync
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uniffi.workspace = true
+whatsapp-rust.workspace = true
+whatsapp-rust-sqlite-storage.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]

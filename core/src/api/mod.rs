@@ -11,6 +11,7 @@ mod matrix_login;
 mod task;
 mod timeline;
 pub mod types;
+mod whatsapp_link;
 
 use std::{
     path::PathBuf,
@@ -23,18 +24,23 @@ use futures_util::StreamExt;
 use tokio::{sync::OnceCell, time::MissedTickBehavior};
 
 use self::types::{
-    Accounts, AccountsListener, ChatListListener, ChatRef, ChatSummary, NetworkKind,
+    Account, AccountsListener, ChatListListener, ChatRef, ChatSummary, WhatsAppLinkListener,
 };
-pub use self::{matrix_login::MatrixLogin, task::TaskHandle, timeline::ChatTimeline};
+pub use self::{
+    matrix_login::MatrixLogin, task::TaskHandle, timeline::ChatTimeline,
+    whatsapp_link::WhatsAppLink,
+};
 use crate::{
+    accounts::{AccountRegistry, Backend},
     error::CoreError,
     logging,
     networks::{
-        Network,
-        matrix::{MatrixContext, MatrixSlot, login},
+        matrix::{MatrixContext, login},
+        whatsapp::WhatsAppContext,
     },
     runtime,
     secrets::StoreKeys,
+    util::watch_stream,
 };
 
 /// Everything the core needs from the app at startup.
@@ -75,25 +81,9 @@ pub struct EstuaryCore {
 struct Shared {
     data_dir: PathBuf,
     user_agent: String,
-    matrix: Arc<MatrixSlot>,
+    matrix: Arc<MatrixContext>,
+    accounts: Arc<AccountRegistry>,
     started: OnceCell<()>,
-}
-
-impl Shared {
-    fn networks(&self) -> Vec<Arc<dyn Network>> {
-        self.matrix
-            .current()
-            .into_iter()
-            .map(|network| network as Arc<dyn Network>)
-            .collect()
-    }
-
-    fn network(&self, kind: NetworkKind) -> Result<Arc<dyn Network>, CoreError> {
-        self.networks()
-            .into_iter()
-            .find(|network| network.kind() == kind)
-            .ok_or_else(|| CoreError::not_signed_in(format!("no {kind:?} account")))
-    }
 }
 
 #[uniffi::export]
@@ -104,6 +94,9 @@ impl EstuaryCore {
     #[uniffi::constructor]
     pub fn new(config: CoreConfig) -> Result<Arc<Self>, CoreError> {
         logging::init();
+        // Both rustls crypto backends end up in the binary (matrix-sdk: aws-lc-rs; whatsapp-rust's
+        // WebSocket transport: ring), so rustls can't pick a default by itself. Use aws-lc-rs.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         if config.data_dir.trim().is_empty() {
             return Err(CoreError::invalid_argument("data_dir must not be empty"));
         }
@@ -116,18 +109,20 @@ impl EstuaryCore {
         // Start the runtime now rather than lazily, so a failure surfaces at startup.
         runtime::handle();
 
-        let matrix = MatrixSlot::new(MatrixContext {
-            dir: data_dir.join("matrix"),
+        let matrix = Arc::new(MatrixContext {
             keys,
             device_display_name: config.device_display_name,
             user_agent: config.user_agent.clone(),
             oauth: config.oauth,
         });
+        let backends: Vec<Arc<dyn Backend>> = vec![matrix.clone(), Arc::new(WhatsAppContext)];
+        let accounts = AccountRegistry::new(data_dir.join("accounts"), backends);
         Ok(Arc::new(Self {
             shared: Arc::new(Shared {
                 data_dir,
                 user_agent: config.user_agent,
                 matrix,
+                accounts,
                 started: OnceCell::new(),
             }),
             started_at: Instant::now(),
@@ -140,59 +135,62 @@ impl EstuaryCore {
         runtime::run(async move {
             shared
                 .started
-                .get_or_try_init(|| shared.matrix.restore())
+                .get_or_try_init(|| async {
+                    // Milestone 2 kept its single Matrix account in `<data_dir>/matrix`.
+                    shared
+                        .matrix
+                        .migrate_legacy(&shared.data_dir.join("matrix"), &shared.accounts)
+                        .await;
+                    shared.accounts.restore().await
+                })
                 .await
                 .map(|_| ())
         })
         .await
     }
 
-    /// Streams the signed-in accounts and their connection state. Emits the current value first.
+    /// Streams all accounts and their connection state, in the order they were added. Emits the
+    /// current list first, then again on every change.
     pub fn subscribe_accounts(&self, listener: Arc<dyn AccountsListener>) -> Arc<TaskHandle> {
-        let matrix = self.shared.matrix.clone();
+        let registry = self.shared.accounts.clone();
         TaskHandle::new(runtime::handle().spawn(async move {
-            let mut accounts = matrix.subscribe();
+            let mut list = registry.subscribe();
+            let mut last: Option<Vec<Account>> = None;
             loop {
-                let current = accounts.borrow_and_update().clone();
-                let Some(network) = current else {
-                    listener.on_accounts(Accounts { matrix: None });
-                    if accounts.changed().await.is_err() {
-                        return;
-                    }
-                    continue;
-                };
-                let mut connection = network.connection();
+                let networks = list.borrow_and_update().clone();
+                let mut current: Vec<Account> = networks
+                    .iter()
+                    .map(|network| network.account().borrow().clone())
+                    .collect();
+                let mut updates = futures_util::stream::select_all(
+                    networks.iter().enumerate().map(|(i, network)| {
+                        watch_stream(network.account()).map(move |account| (i, account))
+                    }),
+                );
                 loop {
-                    connection.borrow_and_update();
-                    listener.on_accounts(Accounts {
-                        matrix: Some(network.account()),
-                    });
+                    if last.as_ref() != Some(&current) {
+                        listener.on_accounts(current.clone());
+                        last = Some(current.clone());
+                    }
                     tokio::select! {
-                        changed = accounts.changed() => {
+                        changed = list.changed() => {
                             if changed.is_err() { return; }
                             break;
                         }
-                        changed = connection.changed() => {
-                            if changed.is_err() {
-                                // The network is shutting down; wait for the slot to change.
-                                if accounts.changed().await.is_err() { return; }
-                                break;
-                            }
-                        }
+                        Some((i, account)) = updates.next() => current[i] = account,
                     }
                 }
             }
         }))
     }
 
-    /// Streams the unified chat list across all signed-in networks, most recently active first.
+    /// Streams the unified chat list across all accounts, most recently active first.
     pub fn subscribe_chats(&self, listener: Arc<dyn ChatListListener>) -> Arc<TaskHandle> {
-        let shared = self.shared.clone();
+        let registry = self.shared.accounts.clone();
         TaskHandle::new(runtime::handle().spawn(async move {
-            let mut accounts = shared.matrix.subscribe();
+            let mut list = registry.subscribe();
             loop {
-                accounts.borrow_and_update();
-                let networks = shared.networks();
+                let networks = list.borrow_and_update().clone();
                 let mut latest = vec![Vec::new(); networks.len()];
                 let mut updates = futures_util::stream::select_all(
                     networks
@@ -205,7 +203,7 @@ impl EstuaryCore {
                 }
                 loop {
                     tokio::select! {
-                        changed = accounts.changed() => {
+                        changed = list.changed() => {
                             if changed.is_err() { return; }
                             break;
                         }
@@ -223,22 +221,37 @@ impl EstuaryCore {
     pub async fn open_timeline(&self, chat: ChatRef) -> Result<Arc<ChatTimeline>, CoreError> {
         let shared = self.shared.clone();
         runtime::run(async move {
-            let network = shared.network(chat.network)?;
+            let network = shared.accounts.get(&chat.account_id)?;
             Ok(ChatTimeline::new(network.open_timeline(&chat.id).await?))
         })
         .await
     }
 
-    /// Opens the existing chat with, or starts a new one for, `address` on `network`.
-    /// Matrix accepts `@user:server` (or just `user` on your own server), `#alias:server`,
-    /// `!roomid:server`, and matrix.to / matrix: links. Returns the chat to navigate to.
+    /// Opens the existing chat with, or starts a new one for, `address` from the account
+    /// `account_id`. Matrix accepts `@user:server` (or just `user` on your own server),
+    /// `#alias:server`, `!roomid:server`, and matrix.to / matrix: links. Returns the chat to
+    /// navigate to.
     pub async fn start_chat(
         &self,
-        network: NetworkKind,
+        account_id: String,
         address: String,
     ) -> Result<ChatSummary, CoreError> {
         let shared = self.shared.clone();
-        runtime::run(async move { shared.network(network)?.start_chat(&address).await }).await
+        runtime::run(async move { shared.accounts.get(&account_id)?.start_chat(&address).await })
+            .await
+    }
+
+    /// Accepts (joins) or declines an invitation. The chat list updates by itself.
+    pub async fn respond_to_invite(&self, chat: ChatRef, accept: bool) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&chat.account_id)?
+                .respond_to_invite(&chat.id, accept)
+                .await
+        })
+        .await
     }
 
     /// Step 1 of signing in to Matrix: resolve `server` (a server name like `matrix.org` or a
@@ -247,15 +260,51 @@ impl EstuaryCore {
         let shared = self.shared.clone();
         runtime::run(async move {
             let details = login::discover(&server, &shared.user_agent).await?;
-            Ok(MatrixLogin::new(shared.matrix.clone(), details))
+            Ok(MatrixLogin::new(
+                shared.matrix.clone(),
+                shared.accounts.clone(),
+                details,
+            ))
         })
         .await
     }
 
-    /// Signs out of Matrix (also on the server, best effort) and deletes the account's local data.
-    pub async fn matrix_logout(&self) -> Result<(), CoreError> {
-        let matrix = self.shared.matrix.clone();
-        runtime::run(async move { matrix.logout().await }).await
+    /// Starts linking a WhatsApp account as a device of the user's phone. `listener` receives QR
+    /// codes to show, then the outcome; on success the account is added (accounts listeners
+    /// fire). Keep the returned object while linking; closing it cancels.
+    pub async fn whatsapp_begin_link(
+        &self,
+        listener: Arc<dyn WhatsAppLinkListener>,
+    ) -> Result<Arc<WhatsAppLink>, CoreError> {
+        let registry = self.shared.accounts.clone();
+        runtime::run(async move {
+            let network = WhatsAppContext::begin_link(registry, listener).await?;
+            Ok(WhatsAppLink::new(network))
+        })
+        .await
+    }
+
+    /// Links a WhatsApp account again after the phone unlinked it (its connection is
+    /// `SignedOut`). Works like [`Self::whatsapp_begin_link`]; stored chats are kept, unless a
+    /// different phone number is linked.
+    pub async fn whatsapp_relink(
+        &self,
+        account_id: String,
+        listener: Arc<dyn WhatsAppLinkListener>,
+    ) -> Result<Arc<WhatsAppLink>, CoreError> {
+        let registry = self.shared.accounts.clone();
+        runtime::run(async move {
+            let network = registry.get(&account_id)?;
+            let network = WhatsAppContext::relink(&network, registry, listener).await?;
+            Ok(WhatsAppLink::new(network))
+        })
+        .await
+    }
+
+    /// Signs out of an account (on the server too, best effort) and deletes its local data.
+    pub async fn sign_out(&self, account_id: String) -> Result<(), CoreError> {
+        let registry = self.shared.accounts.clone();
+        runtime::run(async move { registry.remove(&account_id, true).await }).await
     }
 
     // --- Diagnostics --------------------------------------------------------------------------
@@ -386,6 +435,7 @@ mod tests {
     fn chat(id: &str, last_activity_ms: Option<u64>) -> ChatSummary {
         ChatSummary {
             chat: ChatRef {
+                account_id: "a".to_owned(),
                 network: NetworkKind::Matrix,
                 id: id.to_owned(),
             },
@@ -397,6 +447,7 @@ mod tests {
             mention_count: 0,
             is_marked_unread: false,
             preview: None,
+            invite: None,
         }
     }
 
@@ -456,7 +507,7 @@ mod tests {
     async fn starts_signed_out_and_ping_uses_core_runtime() {
         let core = EstuaryCore::new(test_config("start")).unwrap();
         core.start().await.unwrap();
-        assert!(core.shared.matrix.current().is_none());
+        assert!(core.shared.accounts.list().is_empty());
         let pong = core.ping(1).await.unwrap();
         assert_eq!(pong.thread_name, runtime::THREAD_NAME);
     }

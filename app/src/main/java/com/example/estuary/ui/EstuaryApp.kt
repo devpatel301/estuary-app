@@ -20,10 +20,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.estuary.EstuaryApplication
 import com.example.estuary.R
 import com.example.estuary.core.CoreState
-import com.example.estuary.ui.login.LoginScreen
 import com.example.estuary.ui.navigation.MainNavigation
+import com.example.estuary.ui.navigation.OnboardingNavigation
 
-/** Root: waits for the core, then shows sign-in or the signed-in app. */
+/** Root: waits for the core, then shows onboarding (no accounts yet) or the app. */
 @Composable
 fun EstuaryApp(modifier: Modifier = Modifier) {
     val holder = (LocalContext.current.applicationContext as EstuaryApplication).core
@@ -37,12 +37,7 @@ fun EstuaryApp(modifier: Modifier = Modifier) {
                 text = stringResource(R.string.startup_failed, current.message),
             )
             is CoreState.Running -> {
-                val matrix = current.accounts.matrix
-                if (matrix == null) {
-                    LoginScreen()
-                } else {
-                    MainNavigation(accountKey = matrix.userId)
-                }
+                if (current.accounts.isNotEmpty()) MainNavigation() else OnboardingNavigation()
             }
         }
     }

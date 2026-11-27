@@ -53,9 +53,17 @@ import com.example.estuary.R
 import com.example.estuary.ui.common.BrandMark
 import com.example.estuary.ui.common.coreViewModel
 
+/**
+ * Matrix sign-in. [onBack] leaves the screen from its first step (null: nowhere to go back to);
+ * [onSignedIn] runs once the account has been added.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LoginScreen(modifier: Modifier = Modifier) {
+fun LoginScreen(
+    modifier: Modifier = Modifier,
+    onBack: (() -> Unit)? = null,
+    onSignedIn: () -> Unit = {},
+) {
     val viewModel = coreViewModel { LoginViewModel(it) }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -68,9 +76,12 @@ fun LoginScreen(modifier: Modifier = Modifier) {
                 } catch (_: ActivityNotFoundException) {
                     viewModel.onBrowserUnavailable()
                 }
+                LoginEvent.SignedIn -> onSignedIn()
             }
         }
     }
+    val goBack = { if (!viewModel.back()) onBack?.invoke() }
+    // From the first step, system back belongs to the navigation (predictive back animation).
     BackHandler(enabled = state.step != LoginStep.Server) { viewModel.back() }
 
     Scaffold(
@@ -79,8 +90,8 @@ fun LoginScreen(modifier: Modifier = Modifier) {
             TopAppBar(
                 title = {},
                 navigationIcon = {
-                    if (state.step != LoginStep.Server) {
-                        IconButton(onClick = { viewModel.back() }) {
+                    if (state.step != LoginStep.Server || onBack != null) {
+                        IconButton(onClick = goBack) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back))
                         }
                     }

@@ -1,4 +1,6 @@
 //! Routes `tracing` output (ours and matrix-sdk's) to logcat on Android and stderr elsewhere.
+//! whatsapp-rust logs through the `log` crate; `tracing-log` bridges that in, so the same filter
+//! applies. Its debug logs include phone numbers and contact names: keep it at WARN.
 //!
 //! Filter: `adb logcat -s estuary-core`.
 

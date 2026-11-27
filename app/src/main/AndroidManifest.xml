@@ -4,6 +4,9 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
     <application
         android:name=".EstuaryApplication"
@@ -39,6 +42,28 @@
                 <data android:scheme="com.example.estuary" />
             </intent-filter>
         </activity>
+        <!-- Keeps the messaging connections open while the app is off screen (Android 15+ cuts
+             background network within seconds). specialUse, not dataSync: dataSync is limited to
+             6 hours a day. Milestone 3 runs it only while linking WhatsApp; milestone 5 always. -->
+        <service
+            android:name=".service.SyncService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the user's own messaging connections (Matrix sync and a WhatsApp linked-device connection) open so messages arrive in real time. Estuary connects directly from the device, without a server that could send push messages." />
+        </service>
+        <!-- One chat inside an Android conversation bubble. Bubbles require an embeddable,
+             resizeable activity; documentLaunchMode gives every chat its own bubble. -->
+        <activity
+            android:name=".BubbleActivity"
+            android:allowEmbedded="true"
+            android:documentLaunchMode="always"
+            android:exported="false"
+            android:label="@string/app_name"
+            android:resizeableActivity="true"
+            android:theme="@style/Theme.Estuary"
+            android:windowSoftInputMode="adjustResize" />
     </application>
 
 </manifest>

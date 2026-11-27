@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Badge
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -27,9 +28,13 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -49,9 +54,11 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.estuary.R
+import com.example.estuary.core.ChatInvite
 import com.example.estuary.core.ChatPreview
 import com.example.estuary.core.ChatRef
 import com.example.estuary.core.ChatSummary
+import com.example.estuary.core.Account
 import com.example.estuary.core.ConnectionState
 import com.example.estuary.core.EventContent
 import com.example.estuary.core.MessageBody
@@ -60,6 +67,7 @@ import com.example.estuary.ui.common.InitialsAvatar
 import com.example.estuary.ui.common.coreViewModel
 import com.example.estuary.ui.common.eventContentText
 import com.example.estuary.ui.common.formatChatTimestamp
+import com.example.estuary.ui.common.networkName
 import com.example.estuary.ui.theme.EstuaryTheme
 
 @Composable
@@ -67,18 +75,23 @@ fun InboxScreen(
     selectedChat: ChatRef?,
     onOpenChat: (ChatSummary) -> Unit,
     onOpenSettings: () -> Unit,
+    onRelinkWhatsApp: (accountId: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val viewModel = coreViewModel { InboxViewModel(it) }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val startChat by viewModel.startChat.collectAsStateWithLifecycle()
     var showStartChat by rememberSaveable { mutableStateOf(false) }
+    val snackbar = remember { SnackbarHostState() }
 
     LaunchedEffect(viewModel) {
         viewModel.openChat.collect { chat ->
             showStartChat = false
             onOpenChat(chat)
         }
+    }
+    LaunchedEffect(viewModel) {
+        viewModel.messages.collect { snackbar.showSnackbar(it) }
     }
 
     InboxContent(
@@ -91,11 +104,15 @@ fun InboxScreen(
             viewModel.resetStartChat()
             showStartChat = true
         },
+        onRespondToInvite = viewModel::respondToInvite,
+        onRelinkWhatsApp = onRelinkWhatsApp,
+        snackbarHostState = snackbar,
         modifier = modifier,
     )
     if (showStartChat) {
         StartChatDialog(
             state = startChat,
+            accounts = state.accounts,
             onStart = viewModel::startChat,
             onDismiss = { showStartChat = false },
         )
@@ -111,11 +128,15 @@ fun InboxContent(
     onOpenSettings: () -> Unit,
     onFilterChange: (InboxFilter) -> Unit,
     onNewChat: () -> Unit,
+    onRespondToInvite: (ChatSummary, Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    onRelinkWhatsApp: (accountId: String) -> Unit = {},
+    snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
 ) {
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
     Scaffold(
         modifier = modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
             ExtendedFloatingActionButton(
                 onClick = onNewChat,
@@ -136,7 +157,11 @@ fun InboxContent(
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
-            ConnectionBanner(state.connection)
+            ConnectionBanner(
+                state.connectionIssue,
+                showAccount = state.accounts.size > 1,
+                onRelink = onRelinkWhatsApp,
+            )
             FilterRow(selected = state.filter, onSelect = onFilterChange)
             val chats = state.chats
             when {
@@ -149,17 +174,31 @@ fun InboxContent(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                else -> LazyColumn(
-                    // Extra room at the end so the New chat button never covers the last row.
-                    contentPadding = PaddingValues(bottom = padding.calculateBottomPadding() + 88.dp),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    items(chats, key = { "${it.chat.network}:${it.chat.id}" }) { chat ->
-                        ChatRow(
-                            chat = chat,
-                            selected = chat.chat == selectedChat,
-                            onClick = { onOpenChat(chat) },
-                        )
+                else -> {
+                    val (invites, joined) = remember(chats) { chats.partition { it.invite != null } }
+                    LazyColumn(
+                        // Extra room at the end so the New chat button never covers the last row.
+                        contentPadding = PaddingValues(bottom = padding.calculateBottomPadding() + 88.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        if (invites.isNotEmpty()) {
+                            item(key = "header:invites") { SectionHeader(stringResource(R.string.invites_header)) }
+                            items(invites, key = { "invite:${it.chat.accountId}:${it.chat.id}" }) { chat ->
+                                InviteRow(
+                                    chat = chat,
+                                    responding = chat.chat in state.respondingInvites,
+                                    onRespond = { accept -> onRespondToInvite(chat, accept) },
+                                )
+                            }
+                            item(key = "header:chats") { SectionHeader(stringResource(R.string.inbox_title)) }
+                        }
+                        items(joined, key = { "${it.chat.accountId}:${it.chat.id}" }) { chat ->
+                            ChatRow(
+                                chat = chat,
+                                selected = chat.chat == selectedChat,
+                                onClick = { onOpenChat(chat) },
+                            )
+                        }
                     }
                 }
             }
@@ -170,6 +209,61 @@ fun InboxContent(
 @Composable
 private fun CenteredBox(content: @Composable () -> Unit) {
     Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) { content() }
+}
+
+@Composable
+private fun SectionHeader(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
+    )
+}
+
+@Composable
+private fun InviteRow(chat: ChatSummary, responding: Boolean, onRespond: (Boolean) -> Unit) {
+    val invite = chat.invite ?: return
+    val inviter = invite.inviterName ?: invite.inviterId
+    Row(
+        verticalAlignment = Alignment.Top,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+    ) {
+        InitialsAvatar(name = chat.name, id = chat.chat.id, network = chat.chat.network)
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                chat.name,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                when {
+                    chat.isDirect -> stringResource(R.string.invite_direct)
+                    inviter != null -> stringResource(R.string.invite_from, inviter)
+                    else -> stringResource(R.string.invite_unknown)
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(top = 8.dp),
+            ) {
+                if (responding) {
+                    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                } else {
+                    OutlinedButton(onClick = { onRespond(false) }) { Text(stringResource(R.string.invite_decline)) }
+                    Button(onClick = { onRespond(true) }) { Text(stringResource(R.string.invite_accept)) }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -198,23 +292,42 @@ private fun FilterRow(selected: InboxFilter, onSelect: (InboxFilter) -> Unit) {
     }
 }
 
+/**
+ * Shows the connection state of [account] (the one in the worst state) unless it's connected.
+ * An unlinked WhatsApp account gets a Relink action.
+ */
 @Composable
-private fun ConnectionBanner(connection: ConnectionState?) {
-    val text = when (connection) {
+private fun ConnectionBanner(account: Account?, showAccount: Boolean, onRelink: (String) -> Unit) {
+    val connection = account?.connection
+    val status = when (connection) {
         null, ConnectionState.Connected -> return
         ConnectionState.Connecting -> stringResource(R.string.connection_connecting)
         ConnectionState.Offline -> stringResource(R.string.connection_offline)
+        is ConnectionState.SignedOut -> stringResource(R.string.connection_signed_out)
         is ConnectionState.Error -> stringResource(R.string.connection_error, connection.message)
     }
+    val relink = account.network == NetworkKind.WHATS_APP && connection is ConnectionState.SignedOut
+    val text = if (showAccount) {
+        stringResource(R.string.connection_of_account, networkName(account.network), account.userId, status)
+    } else {
+        status
+    }
     Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
-        Text(
-            text,
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSecondaryContainer,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+            if (relink) {
+                TextButton(onClick = { onRelink(account.id) }, modifier = Modifier.padding(end = 8.dp)) {
+                    Text(stringResource(R.string.settings_relink))
+                }
+            }
+        }
     }
 }
 
@@ -303,7 +416,7 @@ private fun UnreadBadge(chat: ChatSummary) {
 private fun InboxPreview() {
     val now = System.currentTimeMillis().toULong()
     fun chat(id: String, name: String, text: String, unread: UInt, direct: Boolean) = ChatSummary(
-        chat = ChatRef(NetworkKind.MATRIX, id),
+        chat = ChatRef("preview", NetworkKind.MATRIX, id),
         name = name,
         avatarUrl = null,
         isDirect = direct,
@@ -316,21 +429,24 @@ private fun InboxPreview() {
             isOwn = false,
             content = EventContent.Message(MessageBody.Text(text)),
         ),
+        invite = null,
     )
     EstuaryTheme {
         InboxContent(
             state = InboxUiState(
                 chats = listOf(
+                    chat("!i", "Weekend plans", "", 0u, false)
+                        .copy(invite = ChatInvite(inviterId = "@bob:example.org", inviterName = "Bob"), preview = null),
                     chat("!a", "Alice", "See you tomorrow!", 2u, true),
                     chat("!b", "Rust Android", "UniFFI 0.33 is out", 0u, false),
                 ),
-                connection = ConnectionState.Connecting,
             ),
             selectedChat = null,
             onOpenChat = {},
             onOpenSettings = {},
             onFilterChange = {},
             onNewChat = {},
+            onRespondToInvite = { _, _ -> },
         )
     }
 }

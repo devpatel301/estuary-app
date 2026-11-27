@@ -11,11 +11,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.estuary.R
 import com.example.estuary.core.NetworkKind
 
 /**
@@ -29,7 +32,8 @@ private val IDENTITY_COLORS = listOf(
     Color(0xFFD35400), Color(0xFF3F51B5), Color(0xFF00897B), Color(0xFFAD1457),
 )
 
-private fun initialsOf(name: String): String {
+/** The letter shown in initials avatars. */
+fun initialsOf(name: String): String {
     val clean = name.trim().trimStart('#', '@', '!', '+')
     val first = clean.firstOrNull { it.isLetterOrDigit() } ?: return "?"
     return first.uppercaseChar().toString()
@@ -69,9 +73,16 @@ fun InitialsAvatar(
     }
 }
 
-/** Small round marker telling which network a chat belongs to. */
+/** The network's user-visible name. */
 @Composable
-fun NetworkBadge(network: NetworkKind, modifier: Modifier = Modifier) {
+fun networkName(network: NetworkKind): String = when (network) {
+    NetworkKind.MATRIX -> stringResource(R.string.network_matrix)
+    NetworkKind.WHATS_APP -> stringResource(R.string.network_whatsapp)
+}
+
+/** Small round marker telling which network a chat or account belongs to. */
+@Composable
+fun NetworkBadge(network: NetworkKind, modifier: Modifier = Modifier, letterSize: TextUnit = 9.sp) {
     val (letter, color) = when (network) {
         NetworkKind.MATRIX -> "M" to MaterialTheme.colorScheme.primary
         NetworkKind.WHATS_APP -> "W" to MaterialTheme.colorScheme.tertiary
@@ -89,7 +100,7 @@ fun NetworkBadge(network: NetworkKind, modifier: Modifier = Modifier) {
             } else {
                 MaterialTheme.colorScheme.onTertiary
             },
-            fontSize = 9.sp,
+            fontSize = letterSize,
             fontWeight = FontWeight.Bold,
         )
     }

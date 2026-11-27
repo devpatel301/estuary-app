@@ -1,9 +1,10 @@
 //! Signing in to a homeserver: discovery, password login and OAuth 2.0 (MAS) login.
 //!
 //! matrix-sdk lets a `Client` receive authentication data only once, so every attempt gets a
-//! fresh client and store directory ([`LoginAttempt`]), deleted again unless the attempt succeeds.
+//! fresh client and account directory ([`LoginAttempt`]), deleted again unless the attempt
+//! succeeds.
 
-use std::path::PathBuf;
+use std::sync::Arc;
 
 use matrix_sdk::{
     Client,
@@ -21,8 +22,12 @@ use matrix_sdk::{
 };
 use tracing::warn;
 
-use super::{MatrixContext, map_build_error, session::SlidingSyncFlavor};
-use crate::error::CoreError;
+use super::{MatrixContext, STORE_DIR, map_build_error, session::SlidingSyncFlavor};
+use crate::{
+    accounts::{AccountRegistry, NewAccount},
+    api::types::NetworkKind,
+    error::CoreError,
+};
 
 /// What a homeserver offers, learned before any account exists.
 #[derive(Debug, Clone)]
@@ -89,45 +94,41 @@ pub(crate) async fn discover(
     })
 }
 
-/// A client created for one sign-in attempt. Its store directory is deleted on drop unless the
-/// attempt is handed over with [`LoginAttempt::into_parts`].
+/// A client created for one sign-in attempt, with its own new account directory. The directory
+/// is deleted when the attempt is dropped, unless it is handed over with
+/// [`LoginAttempt::into_parts`].
 pub(crate) struct LoginAttempt {
     client: Client,
-    store_dir: PathBuf,
-    keep: bool,
+    account: NewAccount,
 }
 
 impl LoginAttempt {
-    async fn new(ctx: &MatrixContext, details: &HomeserverDetails) -> Result<Self, CoreError> {
-        let store_dir = ctx.new_store_dir();
+    async fn new(
+        ctx: &MatrixContext,
+        registry: &Arc<AccountRegistry>,
+        details: &HomeserverDetails,
+    ) -> Result<Self, CoreError> {
+        let account = registry.begin(NetworkKind::Matrix).await?;
         let client = ctx
-            .client_builder(&details.url, details.sliding_sync, &store_dir)
+            .client_builder(
+                &details.url,
+                details.sliding_sync,
+                &account.handle().dir().join(STORE_DIR),
+            )
             .build()
             .await
             .map_err(map_build_error)?;
-        Ok(Self {
-            client,
-            store_dir,
-            keep: false,
-        })
+        Ok(Self { client, account })
     }
 
-    pub(crate) fn into_parts(mut self) -> (Client, PathBuf) {
-        self.keep = true;
-        (self.client.clone(), self.store_dir.clone())
-    }
-}
-
-impl Drop for LoginAttempt {
-    fn drop(&mut self) {
-        if !self.keep {
-            let _ = std::fs::remove_dir_all(&self.store_dir);
-        }
+    pub(crate) fn into_parts(self) -> (Client, NewAccount) {
+        (self.client, self.account)
     }
 }
 
 pub(crate) async fn login_with_password(
     ctx: &MatrixContext,
+    registry: &Arc<AccountRegistry>,
     details: &HomeserverDetails,
     username: &str,
     password: &str,
@@ -135,7 +136,7 @@ pub(crate) async fn login_with_password(
     if username.trim().is_empty() || password.is_empty() {
         return Err(CoreError::invalid_argument("enter a username and password"));
     }
-    let attempt = LoginAttempt::new(ctx, details).await?;
+    let attempt = LoginAttempt::new(ctx, registry, details).await?;
     attempt
         .client
         .matrix_auth()
@@ -171,6 +172,7 @@ pub(crate) struct PendingOAuth {
 /// the browser, plus the pending state needed to finish.
 pub(crate) async fn start_oauth(
     ctx: &MatrixContext,
+    registry: &Arc<AccountRegistry>,
     details: &HomeserverDetails,
 ) -> Result<(PendingOAuth, String), CoreError> {
     let config = &ctx.oauth;
@@ -201,7 +203,7 @@ pub(crate) async fn start_oauth(
     let metadata = Raw::new(&metadata)
         .map_err(|e| CoreError::invalid_argument(format!("OAuth client metadata: {e}")))?;
 
-    let attempt = LoginAttempt::new(ctx, details).await?;
+    let attempt = LoginAttempt::new(ctx, registry, details).await?;
     let authorization = attempt
         .client
         .oauth()
@@ -242,7 +244,7 @@ pub(crate) async fn finish_oauth(
     Ok(pending.attempt)
 }
 
-/// Abandons a pending OAuth sign-in (the attempt's store is deleted when `pending` drops).
+/// Abandons a pending OAuth sign-in (the attempt's directory is deleted when `pending` drops).
 pub(crate) async fn cancel_oauth(pending: PendingOAuth) {
     pending
         .attempt
