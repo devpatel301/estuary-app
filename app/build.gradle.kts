@@ -1,10 +1,10 @@
-import com.example.estuary.build.CargoNdkBuildTask
-import com.example.estuary.build.RUST_ANDROID_ABIS
-import com.example.estuary.build.UniffiBindgenTask
-import com.example.estuary.build.cargoExecutable
-import com.example.estuary.build.cargoLockedVersion
-import com.example.estuary.build.rustAbis
-import com.example.estuary.build.rustWorkspaceSources
+import chat.estuary.build.CargoNdkBuildTask
+import chat.estuary.build.RUST_ANDROID_ABIS
+import chat.estuary.build.UniffiBindgenTask
+import chat.estuary.build.cargoExecutable
+import chat.estuary.build.cargoLockedVersion
+import chat.estuary.build.rustAbis
+import chat.estuary.build.rustWorkspaceSources
 import java.util.Properties
 
 plugins {
@@ -19,18 +19,18 @@ val keystoreProperties: Properties? = rootDir.resolve("keystore.properties")
     ?.let { file -> Properties().apply { file.inputStream().use(::load) } }
 
 android {
-    namespace = "com.example.estuary"
+    namespace = "chat.estuary"
     compileSdk {
         version = release(37)
     }
     ndkVersion = libs.versions.ndk.get()
 
     defaultConfig {
-        applicationId = "com.example.estuary"
+        applicationId = "chat.estuary"
         minSdk = 31
         targetSdk = 37
         versionCode = 1
-        versionName = "1.0"
+        versionName = "0.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

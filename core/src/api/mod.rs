@@ -119,6 +119,7 @@ impl EstuaryCore {
         std::fs::create_dir_all(&data_dir).map_err(|e| {
             CoreError::storage(format!("cannot create {}: {e}", data_dir.display()))
         })?;
+        logging::set_log_dir(data_dir.join("logs"));
         let keys = Arc::new(StoreKeys::derive(&config.store_key)?);
 
         // Start the runtime now rather than lazily, so a failure surfaces at startup.
@@ -161,11 +162,6 @@ impl EstuaryCore {
             shared
                 .started
                 .get_or_try_init(|| async {
-                    // Milestone 2 kept its single Matrix account in `<data_dir>/matrix`.
-                    shared
-                        .matrix
-                        .migrate_legacy(&shared.data_dir.join("matrix"), &shared.accounts)
-                        .await;
                     shared.accounts.restore().await?;
                     runtime::handle().spawn(prune_cache(shared.cache_dir.clone()));
                     Ok::<_, CoreError>(shared.inbox.mirror(shared.accounts.subscribe()))
@@ -254,6 +250,22 @@ impl EstuaryCore {
         runtime::run(async move {
             let network = shared.accounts.get(&chat.account_id)?;
             Ok(ChatTimeline::new(network.open_timeline(&chat.id).await?))
+        })
+        .await
+    }
+
+    /// Opens the thread started at `root_event_id` in a chat (Matrix).
+    pub async fn open_thread(
+        &self,
+        chat: ChatRef,
+        root_event_id: String,
+    ) -> Result<Arc<ChatTimeline>, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            let network = shared.accounts.get(&chat.account_id)?;
+            Ok(ChatTimeline::new(
+                network.open_thread(&chat.id, &root_event_id).await?,
+            ))
         })
         .await
     }
@@ -501,6 +513,444 @@ impl EstuaryCore {
                 }
                 Err(e) => Err(e),
             }
+        })
+        .await
+    }
+
+    /// The chat's details and settings, and what the user may change.
+    pub async fn chat_details(&self, chat: ChatRef) -> Result<types::ChatDetails, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&chat.account_id)?
+                .chat_details(&chat.id)
+                .await
+        })
+        .await
+    }
+
+    /// Everyone in the chat, with their roles.
+    pub async fn chat_members(&self, chat: ChatRef) -> Result<Vec<types::ChatMember>, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&chat.account_id)?
+                .chat_members(&chat.id)
+                .await
+        })
+        .await
+    }
+
+    /// Changes one of the chat's details or settings (see `ChatDetails::can`).
+    pub async fn change_chat(
+        &self,
+        chat: ChatRef,
+        change: types::ChatChange,
+    ) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&chat.account_id)?
+                .change_chat(&chat.id, change)
+                .await
+        })
+        .await
+    }
+
+    /// Kicks, bans, unbans, changes the role of, or answers the join request of a member.
+    pub async fn member_action(
+        &self,
+        chat: ChatRef,
+        user_id: String,
+        action: types::MemberAction,
+    ) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&chat.account_id)?
+                .member_action(&chat.id, &user_id, action)
+                .await
+        })
+        .await
+    }
+
+    /// Invites (Matrix) or adds (WhatsApp) people to the chat.
+    pub async fn invite(&self, chat: ChatRef, user_ids: Vec<String>) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&chat.account_id)?
+                .invite(&chat.id, user_ids)
+                .await
+        })
+        .await
+    }
+
+    /// Leaves the chat.
+    pub async fn leave(&self, chat: ChatRef) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move { shared.accounts.get(&chat.account_id)?.leave(&chat.id).await })
+            .await
+    }
+
+    /// A link to join the chat; `reset` replaces the old one (WhatsApp).
+    pub async fn invite_link(&self, chat: ChatRef, reset: bool) -> Result<String, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&chat.account_id)?
+                .invite_link(&chat.id, reset)
+                .await
+        })
+        .await
+    }
+
+    /// A member's profile (name, picture, About / status, role), seen from a chat.
+    pub async fn user_info(
+        &self,
+        chat: ChatRef,
+        user_id: String,
+    ) -> Result<types::UserInfo, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&chat.account_id)?
+                .user_info(&chat.id, &user_id)
+                .await
+        })
+        .await
+    }
+
+    /// The direct chat with a person (e.g. someone from a group), made if needed.
+    pub async fn open_direct_chat(
+        &self,
+        account_id: String,
+        user_id: String,
+    ) -> Result<ChatSummary, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&account_id)?
+                .open_direct(&user_id)
+                .await
+        })
+        .await
+    }
+
+    /// The people the user blocked (Matrix: ignores) on an account.
+    pub async fn blocked_people(
+        &self,
+        account_id: String,
+    ) -> Result<Vec<types::BlockedPerson>, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move { shared.accounts.get(&account_id)?.blocked().await }).await
+    }
+
+    /// Marks a chat as unread, or not (synced, like on the phone / other clients).
+    pub async fn set_marked_unread(&self, chat: ChatRef, unread: bool) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&chat.account_id)?
+                .set_marked_unread(&chat.id, unread)
+                .await
+        })
+        .await
+    }
+
+    /// Read receipts and typing notifications on an account.
+    pub async fn account_prefs(
+        &self,
+        account_id: String,
+    ) -> Result<types::AccountPrefs, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move { shared.accounts.get(&account_id)?.prefs().await }).await
+    }
+
+    pub async fn set_account_prefs(
+        &self,
+        account_id: String,
+        prefs: types::AccountPrefs,
+    ) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move { shared.accounts.get(&account_id)?.set_prefs(prefs).await }).await
+    }
+
+    /// WhatsApp privacy settings of an account (empty for Matrix).
+    pub async fn privacy_settings(
+        &self,
+        account_id: String,
+    ) -> Result<Vec<types::PrivacySetting>, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move { shared.accounts.get(&account_id)?.privacy().await }).await
+    }
+
+    pub async fn set_privacy(
+        &self,
+        account_id: String,
+        key: types::PrivacyKey,
+        value: types::PrivacyChoice,
+    ) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&account_id)?
+                .set_privacy(key, value)
+                .await
+        })
+        .await
+    }
+
+    /// Searches the messages of one chat, newest first (like [`Self::search_messages`]).
+    pub async fn search_chat(
+        &self,
+        chat: ChatRef,
+        text: String,
+        before_ms: Option<u64>,
+        limit: u32,
+    ) -> Result<MessageSearchPage, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            let network = shared.accounts.get(&chat.account_id)?;
+            shared
+                .inbox
+                .search_in(vec![network], Some(chat.id), &text, before_ms, limit)
+                .await
+        })
+        .await
+    }
+
+    /// Stars a message: kept here (with a copy of it), and on WhatsApp synced to the phone.
+    pub async fn star_message(&self, message: types::StarredMessage) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            let network = shared.accounts.get(&message.chat.account_id)?;
+            if let Err(e) = network
+                .star(&message.chat.id, &message.event_id, true)
+                .await
+            {
+                tracing::warn!("star not synced: {e}");
+            }
+            shared.inbox.star(message).await
+        })
+        .await
+    }
+
+    pub async fn unstar_message(&self, chat: ChatRef, event_id: String) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            let network = shared.accounts.get(&chat.account_id)?;
+            if let Err(e) = network.star(&chat.id, &event_id, false).await {
+                tracing::warn!("unstar not synced: {e}");
+            }
+            shared.inbox.unstar(chat, event_id).await
+        })
+        .await
+    }
+
+    /// Starred messages, newest first: of one chat, or (`None`) of all accounts.
+    pub async fn starred_messages(
+        &self,
+        chat: Option<ChatRef>,
+    ) -> Result<Vec<types::StarredMessage>, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move { shared.inbox.starred(chat).await }).await
+    }
+
+    /// Deletes a message for the user only (WhatsApp: synced to the phone; Matrix, which has
+    /// no such thing: hidden in this app).
+    pub async fn delete_for_me(&self, chat: ChatRef, event_id: String) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            let network = shared.accounts.get(&chat.account_id)?;
+            if !network.delete_for_me(&chat.id, &event_id).await? {
+                shared.inbox.hide(chat, event_id).await?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Messages of a chat deleted for the user (to leave out of its timeline).
+    pub async fn hidden_messages(&self, chat: ChatRef) -> Result<Vec<String>, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move { shared.inbox.hidden(chat).await }).await
+    }
+
+    /// A page of a chat's pictures and videos, files or links; `from` is the previous page's
+    /// `next`.
+    pub async fn chat_gallery(
+        &self,
+        chat: ChatRef,
+        kind: types::GalleryKind,
+        from: Option<String>,
+        limit: u32,
+    ) -> Result<types::GalleryPage, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&chat.account_id)?
+                .gallery(&chat.id, kind, from, limit.clamp(1, 100))
+                .await
+        })
+        .await
+    }
+
+    /// A page of a Matrix room's threads; `from` is the previous page's `next`.
+    pub async fn thread_list(
+        &self,
+        chat: ChatRef,
+        from: Option<String>,
+    ) -> Result<types::ThreadPage, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&chat.account_id)?
+                .thread_list(&chat.id, from)
+                .await
+        })
+        .await
+    }
+
+    /// A preview of a link in a chat (Matrix: from the homeserver; in encrypted rooms only
+    /// with `allow_encrypted`).
+    pub async fn link_preview(
+        &self,
+        chat: ChatRef,
+        url: String,
+        allow_encrypted: bool,
+    ) -> Result<Option<types::LinkPreview>, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&chat.account_id)?
+                .link_preview(&chat.id, &url, allow_encrypted)
+                .await
+        })
+        .await
+    }
+
+    /// Starts sharing the user's live location in a chat (Matrix) for `duration_ms`.
+    pub async fn start_live_location(
+        &self,
+        chat: ChatRef,
+        duration_ms: u64,
+        description: Option<String>,
+    ) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&chat.account_id)?
+                .start_live_location(&chat.id, duration_ms, description)
+                .await
+        })
+        .await
+    }
+
+    /// The user's next place while sharing their live location.
+    pub async fn update_live_location(
+        &self,
+        chat: ChatRef,
+        latitude: f64,
+        longitude: f64,
+    ) -> Result<(), CoreError> {
+        if !(-90.0..=90.0).contains(&latitude) || !(-180.0..=180.0).contains(&longitude) {
+            return Err(CoreError::invalid_argument("not a place on Earth"));
+        }
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&chat.account_id)?
+                .update_live_location(&chat.id, latitude, longitude)
+                .await
+        })
+        .await
+    }
+
+    pub async fn stop_live_location(&self, chat: ChatRef) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&chat.account_id)?
+                .stop_live_location(&chat.id)
+                .await
+        })
+        .await
+    }
+
+    /// Blocks or unblocks a person on an account.
+    pub async fn block(
+        &self,
+        account_id: String,
+        user_id: String,
+        blocked: bool,
+    ) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&account_id)?
+                .block(&user_id, blocked)
+                .await
+        })
+        .await
+    }
+
+    /// Reports a message, or the chat (`event_id` `None`).
+    pub async fn report(
+        &self,
+        chat: ChatRef,
+        event_id: Option<String>,
+        reason: String,
+    ) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&chat.account_id)?
+                .report(&chat.id, event_id, reason)
+                .await
+        })
+        .await
+    }
+
+    /// The user's name, picture and About on an account.
+    pub async fn own_profile(&self, account_id: String) -> Result<types::OwnProfile, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move { shared.accounts.get(&account_id)?.own_profile().await }).await
+    }
+
+    /// Changes the user's name, picture (path to a file, `""` to remove) or About.
+    pub async fn set_own_profile(
+        &self,
+        account_id: String,
+        name: Option<String>,
+        avatar: Option<String>,
+        about: Option<String>,
+    ) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&account_id)?
+                .set_own_profile(name, avatar, about)
+                .await
         })
         .await
     }

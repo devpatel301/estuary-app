@@ -8,7 +8,10 @@
 
 use std::{
     collections::HashMap,
-    sync::{Mutex, PoisonError},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -36,6 +39,65 @@ pub(super) struct Reads {
     rooms: Mutex<HashMap<OwnedRoomId, Read>>,
     /// The inbox should be redrawn.
     pub(super) changed: Notify,
+    /// The user turned read receipts off: receipts are private (only their own devices see
+    /// them).
+    private_receipts: AtomicBool,
+    /// The user turned typing notifications off.
+    no_typing: AtomicBool,
+}
+
+const META_RECEIPTS: &str = "send_read_receipts";
+const META_TYPING: &str = "send_typing";
+
+/// The account's privacy choices (kept with the message index).
+impl Reads {
+    pub(super) fn receipt_type(&self) -> ReceiptType {
+        if self.private_receipts.load(Ordering::Relaxed) {
+            ReceiptType::ReadPrivate
+        } else {
+            ReceiptType::Read
+        }
+    }
+
+    pub(super) fn sends_typing(&self) -> bool {
+        !self.no_typing.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn prefs(&self) -> crate::api::types::AccountPrefs {
+        crate::api::types::AccountPrefs {
+            send_read_receipts: !self.private_receipts.load(Ordering::Relaxed),
+            send_typing: self.sends_typing(),
+        }
+    }
+
+    fn apply_prefs(&self, prefs: &crate::api::types::AccountPrefs) {
+        self.private_receipts
+            .store(!prefs.send_read_receipts, Ordering::Relaxed);
+        self.no_typing.store(!prefs.send_typing, Ordering::Relaxed);
+    }
+
+    pub(super) async fn load_prefs(&self, index: &super::index::MessageIndex) {
+        let on = |v: Option<String>| v.as_deref() != Some("0");
+        let receipts = on(index.meta(META_RECEIPTS).await.ok().flatten());
+        let typing = on(index.meta(META_TYPING).await.ok().flatten());
+        self.apply_prefs(&crate::api::types::AccountPrefs {
+            send_read_receipts: receipts,
+            send_typing: typing,
+        });
+    }
+
+    pub(super) async fn save_prefs(
+        &self,
+        index: &super::index::MessageIndex,
+        prefs: crate::api::types::AccountPrefs,
+    ) -> Result<(), crate::error::CoreError> {
+        self.apply_prefs(&prefs);
+        let flag = |on: bool| if on { "1" } else { "0" }.to_owned();
+        index
+            .set_meta(META_RECEIPTS, flag(prefs.send_read_receipts))
+            .await?;
+        index.set_meta(META_TYPING, flag(prefs.send_typing)).await
+    }
 }
 
 impl Reads {
@@ -100,7 +162,7 @@ impl Reads {
                     continue;
                 };
                 match room
-                    .send_single_receipt(ReceiptType::Read, ReceiptThread::Unthreaded, event)
+                    .send_single_receipt(self.receipt_type(), ReceiptThread::Unthreaded, event)
                     .await
                 {
                     Ok(()) => self.sent(&room_id),

@@ -90,14 +90,6 @@ impl NewAccount {
     pub(crate) fn handle(&self) -> &AccountHandle {
         &self.handle
     }
-
-    /// Records the directory as a complete account without starting it. Used when moving data
-    /// from an older layout; [`AccountRegistry::restore`] then picks it up.
-    pub(crate) async fn commit(mut self) -> Result<(), CoreError> {
-        write_meta(&self.handle.dir, self.kind).await?;
-        self.committed = true;
-        Ok(())
-    }
 }
 
 impl Drop for NewAccount {
@@ -203,7 +195,26 @@ impl AccountRegistry {
                 Err(e) => warn!(account = %id, "cannot restore account, skipping it: {e}"),
             }
         }
-        self.accounts.send_replace(restored);
+        // The same user signed in twice (e.g. the app stopped while a new sign-in replaced an
+        // old one): keep the newest, drop the older copies.
+        let mut kept: Vec<Arc<dyn Network>> = Vec::new();
+        for network in restored.into_iter().rev() {
+            let account = network.account().borrow().clone();
+            let duplicate = !account.user_id.is_empty()
+                && kept.iter().any(|k| {
+                    let other = k.account().borrow().clone();
+                    other.network == account.network && other.user_id == account.user_id
+                });
+            if duplicate {
+                info!(account = %network.id(), "removing an older copy of a signed-in account");
+                network.shutdown().await;
+                remove_dir(&self.dir.join(&**network.id())).await;
+            } else {
+                kept.push(network);
+            }
+        }
+        kept.reverse();
+        self.accounts.send_replace(kept);
         Ok(())
     }
 

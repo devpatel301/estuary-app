@@ -15,8 +15,8 @@ mod android {
         objects::{JClass, JObject},
     };
 
-    /// `com.example.estuary.core.NativePlatform.initialize(Context)`. Idempotent.
-    #[jni_mangle("com.example.estuary.core.NativePlatform")]
+    /// `chat.estuary.core.NativePlatform.initialize(Context)`. Idempotent.
+    #[jni_mangle("chat.estuary.core.NativePlatform")]
     pub fn initialize<'caller>(
         mut env: EnvUnowned<'caller>,
         _class: JClass<'caller>,

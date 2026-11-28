@@ -9,12 +9,12 @@ device. There are no bridges and no hosted service.
 - **Bridge:** [UniFFI](https://mozilla.github.io/uniffi-rs/) generates the Kotlin bindings from the
   Rust core at build time. The core exposes its own small unified API (no `matrix-sdk-ffi`).
 
-> **Status: milestone 6 (messaging features).** Several accounts on several networks: Matrix
-> (OAuth or password) and WhatsApp (linked as a device with a pairing code or QR code). One inbox
-> of every account's chats, kept in an index database (instant at startup, paged, filtered by
-> network, unread and space), spaces, search across chat names and message text of all accounts,
-> text messaging, and an always-on foreground service that keeps every account connected and
-> posts conversation notifications (with direct reply) that can float as Android bubbles. See [Known limitations](#known-limitations).
+> **Status: 0.1 (first release, shared as an APK).** Package `chat.estuary`, arm64 phones,
+> Android 12+. Several accounts on several networks: Matrix (OAuth or password) and WhatsApp
+> (linked as a device with a pairing code or QR code), in one inbox with spaces and communities,
+> search, rich messaging (media, voice, polls, reactions, replies, threads, mentions, edits,
+> pins, stickers, locations, contacts), chat and group management, and an always-on foreground
+> service for notifications with direct reply and bubbles. See [Known limitations](#known-limitations).
 
 ## Repository layout
 
@@ -23,7 +23,7 @@ Cargo.toml              Cargo workspace (all Rust dependency versions pinned her
 Cargo.lock              committed; release builds use --locked
 rust-toolchain.toml     pinned Rust toolchain + Android targets (rustup installs them)
 core/                   estuary-core: the Rust core (cdylib libestuary_core.so)
-  uniffi.toml           Kotlin binding settings (package com.example.estuary.core)
+  uniffi.toml           Kotlin binding settings (package chat.estuary.core)
   src/api/              the UniFFI surface: the only API Kotlin sees
     mod.rs              EstuaryCore, CoreConfig, accounts/inbox/spaces streams, search, start chat
     types.rs            unified types (Account, ChatSummary, TimelineItem, …) and listener traits
@@ -44,7 +44,7 @@ core/                   estuary-core: the Rust core (cdylib libestuary_core.so)
   src/logging.rs        tracing → logcat
 uniffi-bindgen/         host tool that generates Kotlin from the built .so (same UniFFI version)
 buildSrc/               Gradle task classes that run cargo-ndk and uniffi-bindgen
-app/src/main/java/com/example/estuary/
+app/src/main/java/chat/estuary/
   core/                 CoreHolder (creates/starts the core), Flow adapters, Keystore key, OAuth config
   notifications/        conversation notifications, direct reply, shortcuts and bubbles
   BubbleActivity.kt     one chat inside an Android bubble
@@ -92,12 +92,16 @@ The first build compiles matrix-sdk, aws-lc (TLS crypto) and SQLite from source:
 5–10 minutes per ABI. After that, a Kotlin-only change takes well under a minute, and a change in
 `core/` only recompiles and relinks our crate.
 
-Release artifacts:
+Release (0.1 is shared as an APK):
 
 ```sh
-./gradlew bundleRelease        # Play Store App Bundle → app/build/outputs/bundle/release/
-./gradlew assembleRelease      # APK → app/build/outputs/apk/release/
+python tools/gen_licenses.py   # refresh the open-source notices (assets/licenses.json)
+./gradlew assembleRelease      # signed APK → app/build/outputs/apk/release/app-release.apk
 ```
+
+The release Rust build uses fat LTO with one codegen unit: expect 20–40 minutes on a laptop. Bump
+`versionCode` (and `versionName`) in `app/build.gradle.kts` for every APK you hand out; Android
+only installs an update with a higher `versionCode` and the same signing key.
 
 Release builds are signed when `keystore.properties` exists at the repo root (copy
 `keystore.properties.example`; the real file is git-ignored). Without it, they are unsigned. The
@@ -134,11 +138,12 @@ AGP strips debug symbols from the `.so` files before packaging, using the NDK se
 
 | Property | Effect |
 |---|---|
-| `-Pestuary.abis=arm64-v8a` | Build only these ABIs (comma-separated subset of `arm64-v8a,armeabi-v7a,x86_64`) |
+| `-Pestuary.abis=arm64-v8a` | Build only these ABIs (comma-separated; see `RUST_ANDROID_ABIS` in `buildSrc`) |
 | `estuary.cargo=/path/to/cargo` | Use this cargo. By default the build looks in `$CARGO_HOME/bin`, then `~/.cargo/bin`, then `PATH` |
 
-By default, all three ABIs are built. When Android Studio deploys to a device, it tells Gradle the
-device's ABI, and only that one is compiled.
+By default only `arm64-v8a` is built (every current phone); add `armeabi-v7a` (32-bit phones) or
+`x86_64` (emulators) to `RUST_ANDROID_ABIS` if needed. When Android Studio deploys to a device, it
+tells Gradle the device's ABI, and only that one is compiled.
 
 Put persistent settings in `~/.gradle/gradle.properties`, not in the repo.
 
@@ -161,9 +166,6 @@ without it is an abandoned sign-in and is deleted at startup. Chats carry their 
 (`ChatRef.account_id`), so the same room joined from two accounts is two chats. Signing in to an
 account that is already present replaces the older session. Adding a network means implementing
 `accounts::Backend` (restore) and `networks::Network` (a live account).
-
-The single Matrix account of milestone 2 (`core/matrix/`) is moved into this layout on first start,
-keeping its session and keys.
 
 ### Inbox index
 
@@ -213,7 +215,7 @@ Settings › a Matrix account › Verification opens `ui/security/SecurityScreen
   the account password or an approval in the browser (MAS). The old key backup is deleted; set up
   recovery again afterwards.
 
-### Messages (milestone 6)
+### Messages
 
 - **Formatting:** Matrix messages render their HTML body after the core sanitizes it to the
   spec's tag list (ruma-html `SanitizerConfig::strict`: no scripts, styles, event handlers or
@@ -261,6 +263,28 @@ Settings › a Matrix account › Verification opens `ui/security/SecurityScreen
 - **WhatsApp names:** people known only by LID are linked to their phone numbers from group member
   lists and whatsapp-rust's LID map, so their address-book names show in history.
 
+### Chats, groups and more
+
+- **Chat info** for every chat, space and community, one layout for both networks: name, topic or
+  description, photo, members by role with requests to join, invite (with suggestions as you
+  type), invite links, notifications, leave, block and report. Matrix rooms also get every
+  permission (power levels) and access setting (join rule, history visibility, guests, directory,
+  addresses, server ACL, room version and upgrade); WhatsApp groups get WhatsApp's group settings
+  (who may edit info, send and add people, approvals, disappearing messages). Members' roles are a
+  choice (Admin, Moderator, Member or a custom power level), changeable only where allowed.
+- **Spaces and communities:** add and remove rooms (groups), create rooms in them, suggested rooms.
+- **Messages:** threads (and a room's list of threads), mentions, forwarding and multi-select,
+  drafts, pinned messages, retrying failed sends, edit history and (Matrix) view source, stars,
+  delete for me, reply privately (WhatsApp quotes natively; Matrix links the message), link
+  previews (WhatsApp: the sender's; Matrix: the homeserver's, not in encrypted rooms unless
+  allowed), search in a chat, a "new messages" divider, a gallery of media, docs and links,
+  formatting toolbar (Markdown / WhatsApp markers), matrix.to links opened in the app.
+- **Sending:** share from other apps (and Direct Share), Gboard GIFs and stickers, Matrix image-pack
+  stickers, locations (Matrix: live, from a foreground service), contact cards.
+- **People:** tap a name for their profile (About / status, role, Message, Block).
+- **Accounts:** profile (name, photo, About / status), privacy (read receipts, typing; WhatsApp's
+  who-can-see settings; blocked people), one account per tab via a long press on Chats or Spaces.
+
 ### Background sync and notifications
 
 Estuary has no push server, so `service/SyncService.kt`, a `specialUse` foreground service, keeps
@@ -293,7 +317,11 @@ chat is read anywhere or opened.
 ### Storage and secrets
 
 - All core data lives in the app's `noBackupFilesDir`: end-to-end encryption state must never be
-  restored onto another device from a backup.
+  restored onto another device from a backup. Backups are off altogether (`allowBackup="false"`,
+  and the extraction rules exclude everything): drafts and settings stay on the device too.
+- `no_backup/core/logs/core.log` (rotated at 2 MB) keeps warnings and the core's own info lines,
+  never message content, keys or tokens, for looking into problems after the fact.
+- Database schemas start fresh at 0.1; from there, migrations are append-only.
 - Kotlin generates a random 256-bit master key once and stores it wrapped by a non-exportable
   Android Keystore key (`core/StorePassphrase.kt`). The core derives separate keys from it with
   HKDF-SHA256:
@@ -398,6 +426,15 @@ cargo fmt --all
 adb logcat -s estuary-core                       # the core's logs on a device
 ```
 
+## Open-source licences
+
+The app lists every library it is built from, with its licence text (Settings › About Estuary ›
+Open-source licences). The list is generated by `tools/gen_licenses.py` from `cargo metadata` (each
+crate's own licence files, or the standard text of the licence it names) plus the Android
+libraries; run it again when dependencies change. All Rust dependencies are under permissive
+licences (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode) or MPL-2.0 (uniffi, eyeball, imbl, readlock),
+which only asks for the notice and, for changed files, their source.
+
 ## Pinned dependencies
 
 Rust (exact versions in `Cargo.toml`; supporting crates are pinned to the versions matrix-sdk
@@ -480,8 +517,9 @@ bumping it.
   aren't supported by whatsapp-rust 0.7.
 - **Notifications** need the service: if Android stops it (battery optimisation on, or a
   "force stop"), nothing arrives until the app is opened again.
-- **Search** opens the chat a message is in but doesn't scroll to the message yet. Matrix messages
-  are searchable once they reached the device (see [Message search](#message-search)). Languages
+- **Custom emoji** from Matrix image packs show as `:shortcode:` text and can't be sent inline
+  yet (stickers work). WhatsApp gets GIFs as still pictures and live locations only on the phone.
+- **Search:** Matrix messages are searchable once they reached the device (see [Message search](#message-search)). Languages
   written without spaces (Chinese, Japanese, Thai) only match at the start of a run of text.
 
 ## Troubleshooting

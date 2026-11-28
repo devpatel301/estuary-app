@@ -1,0 +1,294 @@
+package chat.estuary.ui.chatinfo
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import chat.estuary.EstuaryApplication
+import chat.estuary.R
+import chat.estuary.core.ChatRef
+import chat.estuary.core.CoreException
+import chat.estuary.core.NetworkKind
+import chat.estuary.core.OwnProfile
+import chat.estuary.core.PersonResult
+import chat.estuary.core.userMessage
+import chat.estuary.ui.common.InitialsAvatar
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/**
+ * Invite people: type a few letters, pick from the suggestions (the server's user directory and
+ * your contacts), picked people show as chips; Matrix IDs and phone numbers typed in full can be
+ * picked too.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun InviteScreen(chat: ChatRef, onDone: () -> Unit, modifier: Modifier = Modifier) {
+    val app = LocalContext.current.applicationContext as EstuaryApplication
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+    var query by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<PersonResult>>(emptyList()) }
+    var searching by remember { mutableStateOf(false) }
+    var sending by remember { mutableStateOf(false) }
+    val picked = remember { mutableStateListOf<PersonResult>() }
+    LaunchedEffect(query) {
+        val q = query.trim()
+        if (q.length < 2) {
+            results = emptyList()
+            return@LaunchedEffect
+        }
+        delay(250)
+        searching = true
+        results = try {
+            app.core.get().searchPeople(q).filter { it.accountId == chat.accountId }
+        } catch (_: CoreException) {
+            emptyList()
+        }
+        searching = false
+    }
+    // A full address typed in, offered even if the search doesn't know it.
+    val typed = query.trim().let { q ->
+        val looksRight = when (chat.network) {
+            NetworkKind.MATRIX -> Regex("^@[^:\\s]+:[^\\s]+$").matches(q)
+            NetworkKind.WHATS_APP -> q.count(Char::isDigit) >= 8 && q.all { it.isDigit() || it in "+ -()" }
+        }
+        if (looksRight && results.none { it.address == q }) PersonResult(chat.accountId, chat.network, q, null, null) else null
+    }
+    Scaffold(
+        modifier = modifier,
+        topBar = {
+            TopAppBar(
+                navigationIcon = { IconButton(onClick = onDone) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back)) } },
+                title = { Text(stringResource(R.string.ci_add_people)) },
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbar) },
+        bottomBar = {
+            Button(
+                enabled = picked.isNotEmpty() && !sending,
+                onClick = {
+                    sending = true
+                    scope.launch {
+                        try {
+                            app.core.get().invite(chat, picked.map { it.address })
+                            onDone()
+                        } catch (e: CoreException) {
+                            snackbar.showSnackbar(e.userMessage())
+                        } finally {
+                            sending = false
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().padding(16.dp).height(52.dp),
+            ) {
+                if (sending) CircularProgressIndicator(Modifier.padding(4.dp)) else Text(stringResource(R.string.ci_invite_n, picked.size))
+            }
+        },
+    ) { padding ->
+        Column(Modifier.padding(padding)) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = {
+                    Text(stringResource(if (chat.network == NetworkKind.MATRIX) R.string.ci_invite_hint_matrix else R.string.ci_invite_hint_wa))
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+            if (picked.isNotEmpty()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                ) {
+                    picked.forEach { person ->
+                        InputChip(
+                            selected = true,
+                            onClick = { picked.remove(person) },
+                            label = { Text(person.displayName ?: person.address) },
+                            trailingIcon = { Icon(Icons.Default.Close, null) },
+                        )
+                    }
+                }
+            }
+            if (searching) {
+                Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            }
+            LazyColumn(Modifier.fillMaxSize()) {
+                items(listOfNotNull(typed) + results, key = { it.address }) { person ->
+                    val chosen = picked.any { it.address == person.address }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { if (chosen) picked.removeAll { it.address == person.address } else picked.add(person) }
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                    ) {
+                        InitialsAvatar(person.displayName ?: person.address, person.address, size = 44.dp, avatarUrl = person.avatarUrl, accountId = chat.accountId)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(person.displayName ?: person.address, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+                            if (person.displayName != null) {
+                                Text(person.address, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                            }
+                        }
+                        Checkbox(checked = chosen, onCheckedChange = null)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** The user's own name, picture and (WhatsApp) About on one account. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ProfileScreen(accountId: String, network: NetworkKind, onBack: () -> Unit, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val app = context.applicationContext as EstuaryApplication
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+    var profile by remember { mutableStateOf<OwnProfile?>(null) }
+    var name by remember { mutableStateOf("") }
+    var about by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    val reload: suspend () -> Unit = {
+        try {
+            val p = app.core.get().ownProfile(accountId)
+            profile = p
+            name = p.name.orEmpty()
+            about = p.about.orEmpty()
+        } catch (e: CoreException) {
+            snackbar.showSnackbar(e.userMessage())
+        }
+    }
+    LaunchedEffect(accountId) { reload() }
+    fun save(name: String?, avatar: String?, about: String?) {
+        busy = true
+        scope.launch {
+            try {
+                app.core.get().setOwnProfile(accountId, name, avatar, about)
+                snackbar.showSnackbar(context.getString(R.string.profile_saved))
+                reload()
+            } catch (e: CoreException) {
+                snackbar.showSnackbar(e.userMessage())
+            } finally {
+                busy = false
+            }
+        }
+    }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val file = runCatching { squarePicture(context, uri) }.getOrNull() ?: return@launch
+                save(null, file.absolutePath, null)
+            }
+        }
+    }
+    Scaffold(
+        modifier = modifier,
+        topBar = {
+            TopAppBar(
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back)) } },
+                title = { Text(stringResource(R.string.profile_title)) },
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbar) },
+    ) { padding ->
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(padding).padding(16.dp).fillMaxWidth(),
+        ) {
+            val p = profile
+            Box(Modifier.clickable(enabled = !busy) { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) {
+                InitialsAvatar(p?.name ?: accountId, accountId, size = 112.dp, avatarUrl = p?.avatarUrl, accountId = accountId)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(enabled = !busy, onClick = { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) {
+                    Text(stringResource(R.string.profile_change_photo))
+                }
+                if (p?.avatarUrl != null) {
+                    TextButton(enabled = !busy, onClick = { save(null, "", null) }) { Text(stringResource(R.string.profile_remove_photo)) }
+                }
+            }
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text(stringResource(R.string.profile_name)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = about,
+                onValueChange = { about = it },
+                label = { Text(stringResource(if (network == NetworkKind.WHATS_APP) R.string.profile_about else R.string.profile_status)) },
+                supportingText = if (network == NetworkKind.MATRIX) {
+                    { Text(stringResource(R.string.profile_status_hint)) }
+                } else {
+                    null
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Button(
+                enabled = !busy && name.isNotBlank(),
+                onClick = {
+                    save(
+                        name.takeIf { it != p?.name.orEmpty() },
+                        null,
+                        if (about != p?.about.orEmpty()) about else null,
+                    )
+                },
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) { Text(stringResource(R.string.ci_save)) }
+        }
+    }
+}

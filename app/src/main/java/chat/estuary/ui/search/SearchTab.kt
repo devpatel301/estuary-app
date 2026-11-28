@@ -1,0 +1,375 @@
+package chat.estuary.ui.search
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import chat.estuary.R
+import chat.estuary.core.ChatRef
+import chat.estuary.core.ChatSummary
+import chat.estuary.core.CoreException
+import chat.estuary.core.CoreHolder
+import chat.estuary.core.InboxQuery
+import chat.estuary.core.MessageSearchHit
+import chat.estuary.core.inboxFlow
+import chat.estuary.core.userMessage
+import chat.estuary.ui.common.InitialsAvatar
+import chat.estuary.ui.common.LoadMoreEffect
+import chat.estuary.ui.common.coreViewModel
+import chat.estuary.ui.common.formatChatTimestamp
+import chat.estuary.ui.inbox.ChatRow
+import chat.estuary.ui.inbox.EmptyState
+import chat.estuary.ui.inbox.SectionHeader
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import chat.estuary.EstuaryApplication
+
+/** Message results for one query, newest first. */
+data class MessageResults(
+    val query: String = "",
+    val hits: List<MessageSearchHit> = emptyList(),
+    /** Where the next (older) page starts; `null` when there are no more. */
+    val nextBeforeMs: ULong? = null,
+    val loading: Boolean = false,
+    val error: String? = null,
+)
+
+/**
+ * Search across all accounts: chats by name or number (live, from the inbox index) and messages
+ * by their words (from each account's message index, a page at a time).
+ */
+@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
+class SearchViewModel(private val holder: CoreHolder) : ViewModel() {
+
+    private val _query = MutableStateFlow("")
+    val query: StateFlow<String> = _query.asStateFlow()
+
+    private val settledQuery = _query.map { it.trim() }.debounce(250).distinctUntilChanged()
+
+    val chats: StateFlow<List<ChatSummary>> = settledQuery
+        .flatMapLatest { query ->
+            if (query.isEmpty()) {
+                flowOf(emptyList())
+            } else {
+                flow { emitAll(holder.get().inboxFlow(InboxQuery(name = query), CHAT_RESULTS).map { it.chats }) }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _messages = MutableStateFlow(MessageResults())
+    val messages: StateFlow<MessageResults> = _messages.asStateFlow()
+
+    private var moreJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            settledQuery.collect { query ->
+                moreJob?.cancel()
+                if (query.isEmpty()) {
+                    _messages.value = MessageResults()
+                    return@collect
+                }
+                _messages.value = MessageResults(query = query, loading = true)
+                _messages.value = try {
+                    val page = holder.get().searchMessages(query, null, MESSAGE_PAGE.toUInt())
+                    MessageResults(query, page.hits, page.nextBeforeMs)
+                } catch (e: CoreException) {
+                    MessageResults(query, error = e.userMessage())
+                }
+            }
+        }
+    }
+
+    fun setQuery(value: String) {
+        _query.value = value
+    }
+
+    /** Loads the next page of message results. */
+    fun loadMoreMessages() {
+        val current = _messages.value
+        val before = current.nextBeforeMs ?: return
+        if (current.loading) return
+        _messages.value = current.copy(loading = true)
+        moreJob = viewModelScope.launch {
+            try {
+                val page = holder.get().searchMessages(current.query, before, MESSAGE_PAGE.toUInt())
+                _messages.update {
+                    if (it.query != current.query) it
+                    else it.copy(hits = it.hits + page.hits, nextBeforeMs = page.nextBeforeMs, loading = false)
+                }
+            } catch (e: CoreException) {
+                _messages.update { if (it.query != current.query) it else it.copy(loading = false, error = e.userMessage()) }
+            }
+        }
+    }
+
+    private companion object {
+        const val CHAT_RESULTS = 20
+        const val MESSAGE_PAGE = 40
+    }
+}
+
+@Composable
+fun SearchTab(
+    selectedChat: ChatRef?,
+    onOpenChat: (ChatSummary) -> Unit,
+    bottomClearance: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val viewModel = coreViewModel { SearchViewModel(it) }
+    val query by viewModel.query.collectAsStateWithLifecycle()
+    val chats by viewModel.chats.collectAsStateWithLifecycle()
+    val messages by viewModel.messages.collectAsStateWithLifecycle()
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+
+    Column(modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
+        TextField(
+            value = query,
+            onValueChange = viewModel::setQuery,
+            placeholder = { Text(stringResource(R.string.search_placeholder)) },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            trailingIcon = {
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { viewModel.setQuery("") }) {
+                        Icon(Icons.Default.Clear, stringResource(R.string.search_clear))
+                    }
+                }
+            },
+            singleLine = true,
+            shape = CircleShape,
+            colors = TextFieldDefaults.colors(
+                focusedIndicatorColor = Color.Transparent,
+                unfocusedIndicatorColor = Color.Transparent,
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .focusRequester(focus),
+        )
+        when {
+            query.isBlank() -> EmptyState(
+                title = stringResource(R.string.search_hint_title),
+                body = stringResource(R.string.search_hint_body),
+            )
+            // Before the first results for this query, show nothing rather than "no results".
+            messages.query.isEmpty() -> Unit
+            chats.isEmpty() && messages.hits.isEmpty() && !messages.loading && messages.error == null ->
+                EmptyState(
+                    title = stringResource(R.string.search_no_results),
+                    body = stringResource(R.string.search_messages_scope),
+                )
+            else -> SearchResults(
+                chats = chats,
+                messages = messages,
+                selectedChat = selectedChat,
+                onOpenChat = onOpenChat,
+                onLoadMore = viewModel::loadMoreMessages,
+                bottomClearance = bottomClearance,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SearchResults(
+    chats: List<ChatSummary>,
+    messages: MessageResults,
+    selectedChat: ChatRef?,
+    onOpenChat: (ChatSummary) -> Unit,
+    onLoadMore: () -> Unit,
+    bottomClearance: Dp,
+) {
+    val listState = rememberLazyListState()
+    LoadMoreEffect(
+        listState,
+        enabled = messages.nextBeforeMs != null && !messages.loading,
+        itemCount = messages.hits.size,
+        onLoadMore = onLoadMore,
+        threshold = 5,
+    )
+    LazyColumn(
+        state = listState,
+        contentPadding = PaddingValues(bottom = bottomClearance + 16.dp),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        if (chats.isNotEmpty()) {
+            item(key = "header:chats") { SectionHeader(stringResource(R.string.inbox_title)) }
+            items(chats, key = { "chat:${it.chat.accountId}:${it.chat.id}" }) { chat ->
+                ChatRow(chat, selected = chat.chat == selectedChat, onClick = { onOpenChat(chat) })
+            }
+        }
+        item(key = "header:messages") { SectionHeader(stringResource(R.string.search_messages)) }
+        items(messages.hits, key = { "message:${it.chat.chat.accountId}:${it.chat.chat.id}:${it.eventId}" }) { hit ->
+            val app = androidx.compose.ui.platform.LocalContext.current.applicationContext as EstuaryApplication
+            MessageHitRow(hit, onClick = {
+                app.pendingFocus.value = hit.chat.chat to hit.eventId
+                onOpenChat(hit.chat)
+            })
+        }
+        item { // Unkeyed: a keyed footer would hold the scroll position as items load above it.
+            val error = messages.error
+            when {
+                messages.loading -> Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                }
+                error != null -> Note(error, color = MaterialTheme.colorScheme.error)
+                messages.hits.isEmpty() -> Note(stringResource(R.string.search_no_messages))
+                messages.nextBeforeMs == null -> Note(stringResource(R.string.search_messages_scope))
+            }
+        }
+    }
+}
+
+@Composable
+private fun Note(text: String, color: Color = MaterialTheme.colorScheme.onSurfaceVariant) {
+    Text(
+        text,
+        style = MaterialTheme.typography.bodySmall,
+        color = color,
+        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+    )
+}
+
+/** A found message: its chat, when it was sent, and the matching words highlighted. */
+@Composable
+private fun MessageHitRow(hit: MessageSearchHit, onClick: () -> Unit) {
+    val chat = hit.chat
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp)
+            .clip(MaterialTheme.shapes.large)
+            .background(MaterialTheme.colorScheme.surface)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+    ) {
+        InitialsAvatar(
+            name = chat.name,
+            id = chat.chat.id,
+            network = chat.chat.network,
+            avatarUrl = chat.avatarUrl,
+            accountId = chat.chat.accountId,
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    chat.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                val time = remember(hit.timestampMs) { formatChatTimestamp(hit.timestampMs) }
+                Text(
+                    time,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 8.dp),
+                )
+            }
+            Spacer(Modifier.height(2.dp))
+            Text(
+                snippetText(hit),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/** "Sender: …snippet…" with the matched words bold in the accent colour. */
+@Composable
+internal fun snippetText(hit: MessageSearchHit): AnnotatedString {
+    // Localised "You: %s" / "%1$s: %2$s", split around a marker to slot the styled snippet in.
+    val marker = "\u0000"
+    val sender = hit.senderName
+    val template = when {
+        hit.isOwn -> stringResource(R.string.preview_own, marker)
+        !hit.chat.isDirect && sender != null -> stringResource(R.string.preview_sender, sender, marker)
+        else -> marker
+    }
+    val before = template.substringBefore(marker)
+    val after = template.substringAfter(marker, "")
+    val highlight = SpanStyle(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+    return buildAnnotatedString {
+        append(before)
+        for (span in hit.snippet) {
+            if (span.highlighted) withStyle(highlight) { append(span.text) } else append(span.text)
+        }
+        append(after)
+    }
+}

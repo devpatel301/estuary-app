@@ -1,0 +1,590 @@
+package chat.estuary.ui.timeline
+
+import chat.estuary.core.inboxFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.SharingStarted
+import chat.estuary.core.typingFlow
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import chat.estuary.core.ChatRef
+import chat.estuary.core.ChatTimeline
+import chat.estuary.core.CoreException
+import chat.estuary.core.CoreHolder
+import chat.estuary.core.EventContent
+import chat.estuary.core.StateChange
+import chat.estuary.core.TimelineEvent
+import chat.estuary.core.TimelineItem
+import chat.estuary.core.TimelineItemContent
+import chat.estuary.core.itemsFlow
+import chat.estuary.core.userMessage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.combine
+import chat.estuary.core.ChatSummary
+import chat.estuary.core.EditVersion
+import chat.estuary.core.ImagePack
+import chat.estuary.core.InboxQuery
+import chat.estuary.core.Member
+import chat.estuary.core.Mention
+import chat.estuary.core.MessageSearchHit
+import chat.estuary.core.PackImage
+import chat.estuary.core.PinnedMessage
+import chat.estuary.core.StarredMessage
+
+/** A display row; [key] is stable across updates of the same item. */
+sealed interface TimelineRow {
+    val key: String
+
+    data class Bubble(
+        override val key: String,
+        val event: TimelineEvent,
+        /** First of consecutive messages from the same sender (shows name, rounder top). */
+        val groupStart: Boolean,
+        /** Last of the group (rounder bottom, extra spacing after). */
+        val groupEnd: Boolean,
+        val showSender: Boolean,
+        /** Others' messages in groups leave room for the sender's picture (shown on the last). */
+        val avatarSlot: Boolean = false,
+    ) : TimelineRow
+
+    data class Notice(override val key: String, val change: StateChange) : TimelineRow
+    data class DateDivider(override val key: String, val timestampMs: ULong) : TimelineRow
+    data class ReadMarker(override val key: String) : TimelineRow
+    data class Start(override val key: String) : TimelineRow
+}
+
+data class TimelineUiState(
+    /** Oldest first; `null` while the timeline opens. */
+    val rows: List<TimelineRow>? = null,
+    val paginating: Boolean = false,
+    val reachedStart: Boolean = false,
+    val error: String? = null,
+    /** The newest event, e.g. for the notification behind a bubble. */
+    val latest: TimelineEvent? = null,
+    /** The message the composer replies to. */
+    val replyTo: TimelineEvent? = null,
+    /** The user's message being edited in the composer. */
+    val editing: TimelineEvent? = null,
+    /** Messages selected (event ids) for copying, forwarding or deleting several at once. */
+    val selected: Set<String> = emptySet(),
+    /** Pinned messages, oldest pin first. */
+    val pinned: List<PinnedMessage> = emptyList(),
+    /** Starred messages (event ids). */
+    val starred: Set<String> = emptySet(),
+    /** "Reply privately": the group message the composer answers here. */
+    val privateReply: PrivateReply? = null,
+    /** Search in this chat: matches (`null`: no search yet). */
+    val searchHits: List<MessageSearchHit>? = null,
+    val searching: Boolean = false,
+)
+
+class TimelineViewModel(
+    private val holder: CoreHolder,
+    private val chat: ChatRef,
+    private val isDirect: Boolean,
+    /** Shows this thread (its first message's event id) instead of the chat. */
+    private val threadRoot: String? = null,
+) : ViewModel() {
+
+    private var timeline: ChatTimeline? = null
+    private val opened = viewModelScope.async {
+        val core = holder.get()
+        (if (threadRoot != null) core.openThread(chat, threadRoot) else core.openTimeline(chat)).also { timeline = it }
+    }
+
+    private val _state = MutableStateFlow(TimelineUiState())
+    val state: StateFlow<TimelineUiState> = _state.asStateFlow()
+
+    private var markReadJob: Job? = null
+
+    /** The chat as the inbox shows it (for its avatar). */
+    val summary: StateFlow<ChatSummary?> = flow {
+        emitAll(
+            holder.get()
+                .inboxFlow(InboxQuery(accountId = chat.accountId, chatIds = listOf(chat.id)), 1)
+                .map { it.chats.firstOrNull() },
+        )
+    }
+        .catch { emit(null) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /** Names of the others typing; followed only while the chat is on screen. */
+    val typing: StateFlow<List<String>> = flow { emitAll(opened.await().typingFlow()) }
+        .catch { emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(0), emptyList())
+
+    /** When we last told the others we're typing (0: we aren't). */
+    private var typingSentAt = 0L
+    private var stopTypingJob: Job? = null
+
+    /** Messages deleted for the user here (Matrix has no such thing on the server). */
+    private val hidden = kotlinx.coroutines.flow.MutableStateFlow<Set<String>>(emptySet())
+
+    /** Unread messages when the chat opened, for the "new messages" divider. */
+    private val unreadAtOpen = viewModelScope.async {
+        if (threadRoot != null) return@async 0
+        try {
+            val core = holder.get()
+            val summary = core.inboxFlow(
+                InboxQuery(accountId = chat.accountId, chatIds = listOf(chat.id)),
+                1,
+            ).first().chats.firstOrNull()
+            // Opening a chat marked unread clears the mark (like reading it does).
+            if (summary?.isMarkedUnread == true) runCatching { core.setMarkedUnread(chat, false) }
+            summary?.unreadCount?.toInt() ?: 0
+        } catch (_: CoreException) {
+            0
+        }
+    }
+
+    /** The message the divider goes above, fixed once found. */
+    @Volatile private var dividerBefore: String? = null
+    @Volatile private var dividerFound = false
+
+    private fun withDivider(rows: List<TimelineRow>, unread: Int): List<TimelineRow> {
+        if (unread <= 0 || rows.any { it is TimelineRow.ReadMarker }) return rows
+        if (!dividerFound) {
+            val others = rows.filterIsInstance<TimelineRow.Bubble>().filter { !it.event.isOwn }
+            if (others.size < unread && rows.firstOrNull() !is TimelineRow.Start) return rows
+            dividerBefore = (others.getOrNull(others.size - unread) ?: others.firstOrNull())?.event?.eventId
+            dividerFound = true
+        }
+        val anchor = dividerBefore ?: return rows
+        val index = rows.indexOfFirst { it is TimelineRow.Bubble && it.event.eventId == anchor }
+        if (index < 0) return rows
+        return rows.toMutableList().apply { add(index, TimelineRow.ReadMarker("divider:$anchor")) }
+    }
+
+    init {
+        loadPinned()
+        viewModelScope.launch {
+            try {
+                val core = holder.get()
+                _state.update { it.copy(starred = core.starredMessages(chat).map { s -> s.eventId }.toSet()) }
+                hidden.value = core.hiddenMessages(chat).toSet()
+            } catch (_: CoreException) {
+            }
+        }
+        viewModelScope.launch {
+            try {
+                opened.await().itemsFlow()
+                    .combine(hidden) { all, hidden -> all to hidden }
+                    .map { (all, hidden) ->
+                        // Thread replies belong in their thread, not in the chat.
+                        val items = if (threadRoot != null) {
+                            all
+                        } else {
+                            all.filter { (it.content as? TimelineItemContent.Event)?.event?.threadRoot == null }
+                        }.filter { (it.content as? TimelineItemContent.Event)?.event?.eventId !in hidden }
+                        withDivider(toRows(items, isDirect), unreadAtOpen.await()) to
+                            items.lastOrNull { it.message() != null }.message()
+                    }
+                    .flowOn(Dispatchers.Default)
+                    .collect { (rows, latest) ->
+                        _state.update { state ->
+                            state.copy(
+                                rows = rows,
+                                reachedStart = state.reachedStart || rows.firstOrNull() is TimelineRow.Start,
+                                latest = latest,
+                            )
+                        }
+                    }
+            } catch (e: CoreException) {
+                _state.update { it.copy(rows = emptyList(), error = e.userMessage()) }
+            }
+        }
+    }
+
+    fun loadOlder() {
+        val current = _state.value
+        if (current.paginating || current.reachedStart || current.rows == null) return
+        _state.update { it.copy(paginating = true) }
+        viewModelScope.launch {
+            try {
+                val reachedStart = opened.await().paginateBackwards()
+                _state.update { it.copy(reachedStart = it.reachedStart || reachedStart) }
+            } catch (e: CoreException) {
+                _state.update { it.copy(error = e.userMessage()) }
+            } finally {
+                _state.update { it.copy(paginating = false) }
+            }
+        }
+    }
+
+    /** Sends [text]: the new text of the message being edited, a reply, or a new message. */
+    /** Stars or unstars a message (a copy is kept for the Starred list). */
+    fun star(event: TimelineEvent, chatName: String) {
+        val id = event.eventId ?: return
+        val starred = id in _state.value.starred
+        _state.update { it.copy(starred = if (starred) it.starred - id else it.starred + id) }
+        viewModelScope.launch {
+            try {
+                val core = holder.get()
+                if (starred) {
+                    core.unstarMessage(chat, id)
+                } else {
+                    val body = (event.content as? EventContent.Message)?.body ?: return@launch
+                    core.starMessage(
+                        StarredMessage(
+                            chat = chat,
+                            chatName = chatName,
+                            eventId = id,
+                            senderName = if (event.isOwn) null else event.senderName ?: event.senderId,
+                            isOwn = event.isOwn,
+                            timestampMs = event.timestampMs,
+                            body = body,
+                        ),
+                    )
+                }
+            } catch (e: CoreException) {
+                _state.update { it.copy(error = e.userMessage()) }
+            }
+        }
+    }
+
+    /** Deletes a message for the user only. */
+    fun deleteForMe(event: TimelineEvent) {
+        val id = event.eventId ?: return
+        hidden.value = hidden.value + id
+        viewModelScope.launch {
+            try {
+                holder.get().deleteForMe(chat, id)
+            } catch (e: CoreException) {
+                hidden.value = hidden.value - id
+                _state.update { it.copy(error = e.userMessage()) }
+            }
+        }
+    }
+
+    private var searchJob: Job? = null
+
+    /** Searches this chat (two letters at least). */
+    fun search(text: String) {
+        searchJob?.cancel()
+        if (text.trim().length < 2) {
+            _state.update { it.copy(searchHits = null, searching = false) }
+            return
+        }
+        _state.update { it.copy(searching = true) }
+        searchJob = viewModelScope.launch {
+            val hits = try {
+                holder.get().searchChat(chat, text.trim(), null, 50u).hits
+            } catch (_: CoreException) {
+                emptyList()
+            }
+            _state.update { it.copy(searchHits = hits, searching = false) }
+        }
+    }
+
+    fun clearSearch() {
+        searchJob?.cancel()
+        _state.update { it.copy(searchHits = null, searching = false) }
+    }
+
+    suspend fun imagePacks(): List<ImagePack> = opened.await().imagePacks()
+
+    fun sendSticker(image: PackImage) {
+        viewModelScope.launch {
+            try {
+                opened.await().sendSticker(image)
+            } catch (e: CoreException) {
+                _state.update { it.copy(error = e.userMessage()) }
+            }
+        }
+    }
+
+    fun setPrivateReply(reply: PrivateReply?) {
+        _state.update { it.copy(privateReply = reply, replyTo = null, editing = null) }
+    }
+
+    fun send(text: String, mentions: List<Mention> = emptyList()) {
+        if (text.isBlank()) return
+        val privateReply = _state.value.privateReply
+        if (privateReply != null && privateReply.event.eventId != null) {
+            _state.update { it.copy(privateReply = null) }
+            stopTyping()
+            viewModelScope.launch {
+                try {
+                    opened.await().sendPrivateReply(text, privateReply.fromChat.id, privateReply.event.eventId!!)
+                } catch (e: CoreException) {
+                    _state.update { it.copy(error = e.userMessage()) }
+                }
+            }
+            return
+        }
+        val replyTo = _state.value.replyTo?.eventId
+        val editing = _state.value.editing?.eventId
+        _state.update { it.copy(replyTo = null, editing = null) }
+        stopTyping()
+        viewModelScope.launch {
+            try {
+                val timeline = opened.await()
+                when {
+                    editing != null -> timeline.edit(editing, text, mentions)
+                    replyTo != null -> timeline.sendReply(text, replyTo, mentions)
+                    else -> timeline.sendText(text, mentions)
+                }
+            } catch (e: CoreException) {
+                _state.update { it.copy(error = e.userMessage()) }
+            }
+        }
+    }
+
+    fun startReply(event: TimelineEvent) {
+        if (event.canReply && event.eventId != null) _state.update { it.copy(replyTo = event, editing = null) }
+    }
+
+    fun retry(event: TimelineEvent) = local(event) { id -> retrySend(id) }
+
+    fun discard(event: TimelineEvent) = local(event) { id -> discardSend(id) }
+
+    private fun local(event: TimelineEvent, block: suspend ChatTimeline.(String) -> Unit) {
+        val id = event.localId ?: event.eventId ?: return
+        viewModelScope.launch {
+            try {
+                opened.await().block(id)
+            } catch (e: CoreException) {
+                _state.update { it.copy(error = e.userMessage()) }
+            }
+        }
+    }
+
+    fun pin(event: TimelineEvent, pinned: Boolean) {
+        pin(event.eventId ?: return, pinned)
+    }
+
+    fun pin(eventId: String, pinned: Boolean) {
+        viewModelScope.launch {
+            try {
+                opened.await().pin(eventId, pinned)
+                loadPinned()
+            } catch (e: CoreException) {
+                _state.update { it.copy(error = e.userMessage()) }
+            }
+        }
+    }
+
+    fun loadPinned() {
+        viewModelScope.launch {
+            try {
+                val pinned = opened.await().pinned()
+                _state.update { it.copy(pinned = pinned) }
+            } catch (_: CoreException) {
+            }
+        }
+    }
+
+    suspend fun editHistory(event: TimelineEvent): List<EditVersion> {
+        val id = event.eventId ?: return emptyList()
+        return try {
+            opened.await().editHistory(id)
+        } catch (e: CoreException) {
+            _state.update { it.copy(error = e.userMessage()) }
+            emptyList()
+        }
+    }
+
+    suspend fun eventSource(event: TimelineEvent): String? {
+        val id = event.eventId ?: return null
+        return try {
+            opened.await().eventSource(id)
+        } catch (e: CoreException) {
+            _state.update { it.copy(error = e.userMessage()) }
+            null
+        }
+    }
+
+    suspend fun members(query: String): List<Member> =
+        try {
+            opened.await().members(query, 8u)
+        } catch (_: CoreException) {
+            emptyList()
+        }
+
+    fun toggleSelected(event: TimelineEvent) {
+        val id = event.eventId ?: return
+        _state.update { it.copy(selected = if (id in it.selected) it.selected - id else it.selected + id) }
+    }
+
+    fun clearSelection() = _state.update { it.copy(selected = emptySet()) }
+
+    /** The selected messages, oldest first. */
+    fun selectedEvents(): List<TimelineEvent> {
+        val ids = _state.value.selected
+        return _state.value.rows.orEmpty().mapNotNull { (it as? TimelineRow.Bubble)?.event }.filter { it.eventId in ids }
+    }
+
+    fun deleteSelected() {
+        val events = selectedEvents().filter { it.canDelete }
+        clearSelection()
+        events.forEach(::delete)
+    }
+
+    fun startEdit(event: TimelineEvent) {
+        if (event.canEdit && event.eventId != null) _state.update { it.copy(editing = event, replyTo = null) }
+    }
+
+    fun cancelEdit() = _state.update { it.copy(editing = null) }
+
+    fun toggleReaction(event: TimelineEvent, key: String) = action(event) { id -> toggleReaction(id, key) }
+
+    fun delete(event: TimelineEvent) = action(event) { id -> delete(id) }
+
+    fun vote(event: TimelineEvent, answers: List<String>) = action(event) { id -> vote(id, answers) }
+
+    fun endPoll(event: TimelineEvent) = action(event) { id -> endPoll(id) }
+
+    fun sendPoll(question: String, answers: List<String>, maxSelections: Int, disclosed: Boolean) {
+        viewModelScope.launch {
+            try {
+                opened.await().sendPoll(question, answers, maxSelections.coerceAtLeast(1).toUInt(), disclosed)
+            } catch (e: CoreException) {
+                _state.update { it.copy(error = e.userMessage()) }
+            }
+        }
+    }
+
+    /** Shares a place (`name`: what it is, if given). */
+    fun sendLocation(latitude: Double, longitude: Double, name: String?) {
+        viewModelScope.launch {
+            try {
+                opened.await().sendLocation(latitude, longitude, name)
+            } catch (e: CoreException) {
+                _state.update { it.copy(error = e.userMessage()) }
+            }
+        }
+    }
+
+    /** Shares a contact card. */
+    fun sendContact(name: String, phone: String) {
+        viewModelScope.launch {
+            try {
+                opened.await().sendContact(name, listOf(phone))
+            } catch (e: CoreException) {
+                _state.update { it.copy(error = e.userMessage()) }
+            }
+        }
+    }
+
+    private fun action(event: TimelineEvent, block: suspend ChatTimeline.(String) -> Unit) {
+        val id = event.eventId ?: return
+        viewModelScope.launch {
+            try {
+                opened.await().block(id)
+            } catch (e: CoreException) {
+                _state.update { it.copy(error = e.userMessage()) }
+            }
+        }
+    }
+
+    /** The composer's text changed: tell the others we're typing (at most every few seconds). */
+    fun onComposerChanged(text: String) {
+        if (text.isBlank()) {
+            stopTyping()
+            return
+        }
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - typingSentAt > TYPING_REPEAT_MS) {
+            typingSentAt = now
+            viewModelScope.launch { sendTyping(true) }
+        }
+        stopTypingJob?.cancel()
+        stopTypingJob = viewModelScope.launch {
+            delay(TYPING_IDLE_MS)
+            stopTyping()
+        }
+    }
+
+    private fun stopTyping() {
+        stopTypingJob?.cancel()
+        if (typingSentAt == 0L) return
+        typingSentAt = 0L
+        viewModelScope.launch { sendTyping(false) }
+    }
+
+    private suspend fun sendTyping(typing: Boolean) {
+        try {
+            opened.await().setTyping(typing)
+        } catch (_: CoreException) {
+            // Best effort.
+        }
+    }
+
+    fun cancelReply() = _state.update { it.copy(replyTo = null) }
+
+    /** Called while the chat is visible and new items arrive; debounced. */
+    fun markAsRead() {
+        markReadJob?.cancel()
+        markReadJob = viewModelScope.launch {
+            delay(MARK_READ_DEBOUNCE_MS)
+            try {
+                opened.await().markAsRead()
+            } catch (_: CoreException) {
+                // Best effort; retried on the next update.
+            }
+        }
+    }
+
+    fun dismissError() = _state.update { it.copy(error = null) }
+
+    override fun onCleared() {
+        timeline?.close()
+    }
+
+    private companion object {
+        const val MARK_READ_DEBOUNCE_MS = 750L
+        const val TYPING_REPEAT_MS = 4_000L
+        const val TYPING_IDLE_MS = 5_000L
+    }
+}
+
+private const val GROUP_WINDOW_MS = 5 * 60 * 1000L
+
+private fun TimelineItem?.message(): TimelineEvent? {
+    val event = (this?.content as? TimelineItemContent.Event)?.event ?: return null
+    return event.takeIf { it.content is EventContent.Message }
+}
+
+private fun sameGroup(earlier: TimelineEvent?, later: TimelineEvent?): Boolean =
+    earlier != null && later != null && earlier.senderId == later.senderId &&
+        later.timestampMs.toLong() - earlier.timestampMs.toLong() in 0..GROUP_WINDOW_MS
+
+internal fun toRows(items: List<TimelineItem>, isDirect: Boolean): List<TimelineRow> {
+    val rows = ArrayList<TimelineRow>(items.size)
+    items.forEachIndexed { i, item ->
+        when (val content = item.content) {
+            is TimelineItemContent.Event -> when (val eventContent = content.event.content) {
+                is EventContent.State -> rows += TimelineRow.Notice(item.id, eventContent.change)
+                is EventContent.Message -> {
+                    val event = content.event
+                    val groupStart = !sameGroup(items.getOrNull(i - 1).message(), event)
+                    rows += TimelineRow.Bubble(
+                        key = item.id,
+                        event = event,
+                        groupStart = groupStart,
+                        groupEnd = !sameGroup(event, items.getOrNull(i + 1).message()),
+                        showSender = groupStart && !event.isOwn && !isDirect,
+                        avatarSlot = !event.isOwn && !isDirect,
+                    )
+                }
+            }
+            is TimelineItemContent.DateDivider -> rows += TimelineRow.DateDivider(item.id, content.timestampMs)
+            is TimelineItemContent.ReadMarker -> rows += TimelineRow.ReadMarker(item.id)
+            is TimelineItemContent.TimelineStart -> rows += TimelineRow.Start(item.id)
+        }
+    }
+    return rows
+}

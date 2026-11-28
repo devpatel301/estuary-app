@@ -1,0 +1,169 @@
+package chat.estuary.ui.settings
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import chat.estuary.R
+import chat.estuary.ui.common.BrandMark
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BackScaffold(title: String, onBack: () -> Unit, content: @Composable (PaddingValues) -> Unit) {
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back)) } },
+                title = { Text(title) },
+            )
+        },
+        content = content,
+    )
+}
+
+/** The app's version, what it keeps where, and the open-source libraries it is built from. */
+@Composable
+fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
+    val context = LocalContext.current
+    val version = remember {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty()
+    }
+    BackScaffold(stringResource(R.string.about_title), onBack) { padding ->
+        Column(Modifier.padding(padding).verticalScroll(rememberScrollState())) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth().padding(24.dp)) {
+                BrandMark()
+                Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 12.dp))
+                Text(stringResource(R.string.about_version, version), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text(
+                stringResource(R.string.about_privacy),
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+            )
+            Text(
+                stringResource(R.string.about_whatsapp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+            )
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.licenses_title)) },
+                supportingContent = { Text(stringResource(R.string.licenses_summary)) },
+                modifier = Modifier.clickable(onClick = onOpenLicenses),
+            )
+        }
+    }
+}
+
+private class Library(val name: String, val version: String, val license: String, val url: String, val texts: List<String>)
+
+private class Notices(val libraries: List<Library>, val texts: Map<String, String>)
+
+/** Reads the list made by tools/gen_licenses.py (assets/licenses.json). */
+private suspend fun loadNotices(context: android.content.Context): Notices = withContext(Dispatchers.IO) {
+    val json = JSONObject(context.assets.open("licenses.json").bufferedReader().use { it.readText() })
+    val texts = json.getJSONObject("texts").let { t -> t.keys().asSequence().associateWith { t.getString(it) } }
+    val array = json.getJSONArray("libraries")
+    val libraries = (0 until array.length()).map { i ->
+        val item = array.getJSONObject(i)
+        val refs = item.getJSONArray("texts")
+        Library(
+            name = item.getString("name"),
+            version = item.optString("version"),
+            license = item.optString("license"),
+            url = item.optString("url"),
+            texts = (0 until refs.length()).map { refs.getString(it) },
+        )
+    }
+    Notices(libraries, texts)
+}
+
+/** Every open-source library in the app with its licence; tap one for the full text. */
+@Composable
+fun LicensesScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val notices by produceState<Notices?>(null) { value = runCatching { loadNotices(context) }.getOrNull() }
+    var query by remember { mutableStateOf("") }
+    var open by remember { mutableStateOf<Library?>(null) }
+    BackScaffold(stringResource(R.string.licenses_title), onBack) { padding ->
+        val all = notices
+        if (all == null) {
+            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            return@BackScaffold
+        }
+        val shown = all.libraries.filter { query.isBlank() || it.name.contains(query.trim(), ignoreCase = true) }
+        LazyColumn(contentPadding = padding) {
+            item {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text(stringResource(R.string.licenses_search, all.libraries.size)) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
+            items(shown, key = { it.name + it.version }) { library ->
+                ListItem(
+                    headlineContent = { Text(if (library.version.isEmpty()) library.name else "${library.name} ${library.version}") },
+                    supportingContent = { Text(library.license) },
+                    modifier = Modifier.clickable { open = library },
+                )
+            }
+        }
+        open?.let { library ->
+            AlertDialog(
+                onDismissRequest = { open = null },
+                title = { Text(library.name) },
+                text = {
+                    Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
+                        if (library.url.isNotEmpty()) Text(library.url, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        library.texts.mapNotNull { all.texts[it] }.forEach { text ->
+                            Text(text, fontFamily = FontFamily.Monospace, fontSize = 11.sp, modifier = Modifier.padding(top = 12.dp))
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { open = null }) { Text(stringResource(R.string.action_close)) } },
+            )
+        }
+    }
+}

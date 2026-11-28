@@ -11,7 +11,6 @@ use async_trait::async_trait;
 use futures_util::{StreamExt, future, stream, stream::BoxStream};
 use matrix_sdk::ruma::{
     EventId, OwnedEventId, OwnedUserId,
-    api::client::receipt::create_receipt::v3::ReceiptType,
     events::room::message::{RoomMessageEventContent, RoomMessageEventContentWithoutRelation},
 };
 use matrix_sdk_ui::{
@@ -22,7 +21,43 @@ use matrix_sdk_ui::{
 use super::convert::{self, Names};
 use crate::{api::types::TimelineDiff, error::CoreError, networks::NetworkTimeline, runtime};
 
+/// The Markdown for `body` with mentions as matrix.to links, and the mentioned users.
+fn with_mentions(
+    body: &str,
+    mentions: &[crate::api::types::Mention],
+) -> (String, Option<matrix_sdk::ruma::events::Mentions>) {
+    let mut markdown = body.to_owned();
+    let mut users = Vec::new();
+    for mention in mentions {
+        let Ok(user) = matrix_sdk::ruma::OwnedUserId::try_from(mention.user_id.as_str()) else {
+            continue;
+        };
+        let name = mention.text.trim_start_matches('@').replace(['[', ']'], "");
+        markdown = markdown.replacen(
+            &mention.text,
+            &format!("[{name}](https://matrix.to/#/{user})"),
+            1,
+        );
+        users.push(user);
+    }
+    let mentions =
+        (!users.is_empty()).then(|| matrix_sdk::ruma::events::Mentions::with_user_ids(users));
+    (markdown, mentions)
+}
+
 impl MatrixTimeline {
+    /// The send handle of a message not sent yet.
+    async fn local_echo(
+        &self,
+        local_id: &str,
+    ) -> Result<Option<matrix_sdk::send_queue::SendHandle>, CoreError> {
+        Ok(self.timeline.items().await.iter().find_map(|item| {
+            item.as_event()
+                .filter(|e| e.transaction_id().map(|t| t.as_str()) == Some(local_id))
+                .and_then(|e| e.local_echo_send_handle())
+        }))
+    }
+
     /// The timeline item of a (sent) event.
     async fn item(
         &self,
@@ -195,23 +230,35 @@ impl NetworkTimeline for MatrixTimeline {
             .map_err(|e| CoreError::network(format!("cannot load older messages: {e}")))
     }
 
-    async fn send_text(&self, body: String) -> Result<(), CoreError> {
+    async fn send_text(
+        &self,
+        body: String,
+        mentions: Vec<crate::api::types::Mention>,
+    ) -> Result<(), CoreError> {
         // Queued with a local echo; delivery failures show up as the item's send state.
+        let (markdown, users) = with_mentions(&body, &mentions);
+        let mut content = RoomMessageEventContent::text_markdown(markdown);
+        content.mentions = users;
         self.timeline
-            .send(RoomMessageEventContent::text_markdown(body).into())
+            .send(content.into())
             .await
             .map(|_handle| ())
             .map_err(|e| CoreError::network(format!("cannot send message: {e}")))
     }
 
-    async fn send_reply(&self, body: String, in_reply_to: &str) -> Result<(), CoreError> {
+    async fn send_reply(
+        &self,
+        body: String,
+        in_reply_to: &str,
+        mentions: Vec<crate::api::types::Mention>,
+    ) -> Result<(), CoreError> {
         let target = EventId::parse(in_reply_to)
             .map_err(|e| CoreError::invalid_argument(format!("bad event id: {e}")))?;
+        let (markdown, users) = with_mentions(&body, &mentions);
+        let mut content = RoomMessageEventContentWithoutRelation::text_markdown(markdown);
+        content.mentions = users;
         self.timeline
-            .send_reply(
-                RoomMessageEventContentWithoutRelation::text_markdown(body),
-                target,
-            )
+            .send_reply(content, target)
             .await
             .map(|_handle| ())
             .map_err(|e| CoreError::network(format!("cannot send reply: {e}")))
@@ -236,11 +283,178 @@ impl NetworkTimeline for MatrixTimeline {
             now.max(latest),
             self.timeline.latest_event_id().await,
         );
-        match self.timeline.mark_as_read(ReceiptType::Read).await {
+        match self.timeline.mark_as_read(self.reads.receipt_type()).await {
             Ok(_) => self.reads.sent(&room),
             Err(e) => tracing::debug!("read receipt not sent yet: {e}"),
         }
         Ok(())
+    }
+
+    async fn retry_send(&self, local_id: &str) -> Result<(), CoreError> {
+        let handle = self
+            .local_echo(local_id)
+            .await?
+            .ok_or_else(|| CoreError::not_found("that message"))?;
+        handle
+            .unwedge()
+            .await
+            .map_err(|e| CoreError::network(format!("cannot send it again: {e}")))
+    }
+
+    async fn discard_send(&self, local_id: &str) -> Result<(), CoreError> {
+        let handle = self
+            .local_echo(local_id)
+            .await?
+            .ok_or_else(|| CoreError::not_found("that message"))?;
+        handle
+            .abort()
+            .await
+            .map(drop)
+            .map_err(|e| CoreError::storage(format!("cannot remove it: {e}")))
+    }
+
+    async fn pin(&self, event_id: &str, pinned: bool) -> Result<(), CoreError> {
+        let id = EventId::parse(event_id)
+            .map_err(|e| CoreError::invalid_argument(format!("bad event id: {e}")))?;
+        let room = self.timeline.room();
+        let result = if pinned {
+            room.pin_event(&id).await
+        } else {
+            room.unpin_event(&id).await
+        };
+        result
+            .map(drop)
+            .map_err(|e| CoreError::network(format!("cannot change the pins: {e}")))
+    }
+
+    async fn pinned(&self) -> Result<Vec<crate::api::types::PinnedMessage>, CoreError> {
+        let room = self.timeline.room();
+        let ids = room.pinned_event_ids().unwrap_or_default();
+        let mut pinned = Vec::with_capacity(ids.len());
+        for id in ids {
+            let event = room.load_or_fetch_event(&id, None).await.ok();
+            let parsed = event.as_ref().and_then(super::notify::message_of);
+            let sender_name = match &parsed {
+                Some(m) => match room.get_member_no_sync(&m.sender).await {
+                    Ok(Some(member)) => member.display_name().map(ToOwned::to_owned),
+                    _ => Some(m.sender.localpart().to_owned()),
+                },
+                None => None,
+            };
+            pinned.push(crate::api::types::PinnedMessage {
+                event_id: id.to_string(),
+                sender_name,
+                timestamp_ms: parsed.as_ref().map(|m| m.timestamp_ms),
+                body: parsed.map(|m| m.body),
+            });
+        }
+        Ok(pinned)
+    }
+
+    async fn event_source(&self, event_id: &str) -> Result<String, CoreError> {
+        let item = self.item(event_id).await?;
+        let raw = item
+            .original_json()
+            .ok_or_else(|| CoreError::not_found("the source of that message"))?;
+        let value: serde_json::Value = serde_json::from_str(raw.json().get())
+            .map_err(|e| CoreError::storage(e.to_string()))?;
+        let mut source = serde_json::to_string_pretty(&value).unwrap_or_default();
+        if let Some(edit) = item.latest_edit_json()
+            && let Ok(edit) = serde_json::from_str::<serde_json::Value>(edit.json().get())
+        {
+            source.push_str("\n\n// Latest edit\n");
+            source.push_str(&serde_json::to_string_pretty(&edit).unwrap_or_default());
+        }
+        Ok(source)
+    }
+
+    async fn edit_history(
+        &self,
+        event_id: &str,
+    ) -> Result<Vec<crate::api::types::EditVersion>, CoreError> {
+        use matrix_sdk::{
+            room::{IncludeRelations, RelationsOptions},
+            ruma::{
+                UInt,
+                events::{
+                    AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
+                    relation::RelationType, room::message::Relation,
+                },
+            },
+        };
+        let item = self.item(event_id).await?;
+        let mut versions = Vec::new();
+        // The first version.
+        if let Some(raw) = item.original_json()
+            && let Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(
+                SyncMessageLikeEvent::Original(original),
+            ))) = raw.deserialize()
+        {
+            versions.push(crate::api::types::EditVersion {
+                body: convert::msgtype_body(&original.content.msgtype),
+                timestamp_ms: convert::millis(original.origin_server_ts),
+            });
+        }
+        let id = EventId::parse(event_id)
+            .map_err(|e| CoreError::invalid_argument(format!("bad event id: {e}")))?;
+        let options = RelationsOptions {
+            include_relations: IncludeRelations::RelationsOfType(RelationType::Replacement),
+            limit: Some(UInt::from(50u32)),
+            ..Default::default()
+        };
+        let relations = self
+            .timeline
+            .room()
+            .relations(id, options)
+            .await
+            .map_err(|e| CoreError::network(format!("cannot load the edits: {e}")))?;
+        for event in relations.chunk {
+            if let Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(
+                SyncMessageLikeEvent::Original(edit),
+            ))) = event.raw().deserialize()
+                && let Some(Relation::Replacement(replacement)) = edit.content.relates_to
+            {
+                versions.push(crate::api::types::EditVersion {
+                    body: convert::msgtype_body(&replacement.new_content.msgtype),
+                    timestamp_ms: convert::millis(edit.origin_server_ts),
+                });
+            }
+        }
+        versions.sort_by_key(|v| v.timestamp_ms);
+        Ok(versions)
+    }
+
+    async fn members(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<crate::api::types::Member>, CoreError> {
+        use matrix_sdk::RoomMemberships;
+        let query = query.trim().trim_start_matches('@').to_lowercase();
+        let members = self
+            .timeline
+            .room()
+            .members(RoomMemberships::JOIN)
+            .await
+            .map_err(|e| CoreError::network(format!("cannot load the members: {e}")))?;
+        Ok(members
+            .iter()
+            .filter(|m| Some(m.user_id()) != self.own.as_deref())
+            .filter(|m| {
+                query.is_empty()
+                    || m.user_id().as_str().to_lowercase().contains(&query)
+                    || m.display_name()
+                        .is_some_and(|n| n.to_lowercase().contains(&query))
+            })
+            .take(limit)
+            .map(|m| crate::api::types::Member {
+                user_id: m.user_id().to_string(),
+                name: m
+                    .display_name()
+                    .map_or_else(|| m.user_id().localpart().to_owned(), ToOwned::to_owned),
+                avatar_url: m.avatar_url().map(ToString::to_string),
+            })
+            .collect())
     }
 
     async fn vote(&self, poll_id: &str, answers: Vec<String>) -> Result<(), CoreError> {
@@ -315,6 +529,14 @@ impl NetworkTimeline for MatrixTimeline {
             .await
             .map(drop)
             .map_err(|e| CoreError::network(format!("cannot send the poll: {e}")))
+    }
+
+    async fn image_packs(&self) -> Result<Vec<crate::api::types::ImagePack>, CoreError> {
+        super::extras::image_packs(self.timeline.room()).await
+    }
+
+    async fn send_sticker(&self, image: crate::api::types::PackImage) -> Result<(), CoreError> {
+        super::extras::send_sticker(&self.timeline, image).await
     }
 
     async fn send_media(&self, upload: crate::api::types::MediaUpload) -> Result<(), CoreError> {
@@ -408,6 +630,68 @@ impl NetworkTimeline for MatrixTimeline {
             .map_err(|e| CoreError::network(format!("cannot send the file: {e}")))
     }
 
+    async fn send_location(
+        &self,
+        latitude: f64,
+        longitude: f64,
+        description: Option<String>,
+    ) -> Result<(), CoreError> {
+        use matrix_sdk::ruma::events::room::message::{
+            LocationMessageEventContent, MessageType, RoomMessageEventContent,
+        };
+        let geo_uri = format!("geo:{latitude},{longitude}");
+        let body = description.unwrap_or_else(|| format!("Location was shared at {geo_uri}"));
+        let content = RoomMessageEventContent::new(MessageType::Location(
+            LocationMessageEventContent::new(body, geo_uri),
+        ));
+        self.timeline
+            .send(content.into())
+            .await
+            .map(drop)
+            .map_err(|e| CoreError::network(format!("cannot share the place: {e}")))
+    }
+
+    /// Matrix has no contact messages: the card goes as a `.vcf` file, which phones import.
+    async fn send_contact(&self, name: String, vcard: String) -> Result<(), CoreError> {
+        use matrix_sdk::{
+            attachment::{AttachmentInfo, BaseFileInfo},
+            ruma::UInt,
+        };
+        use matrix_sdk_ui::timeline::{AttachmentConfig, AttachmentSource};
+
+        let bytes = vcard.into_bytes();
+        let size = UInt::new(bytes.len() as u64);
+        let safe: String = name
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || c == ' ' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let config = AttachmentConfig {
+            info: Some(AttachmentInfo::File(BaseFileInfo { size })),
+            ..Default::default()
+        };
+        let mime = "text/vcard"
+            .parse::<mime::Mime>()
+            .unwrap_or(mime::TEXT_PLAIN);
+        self.timeline
+            .send_attachment(
+                AttachmentSource::Data {
+                    bytes,
+                    filename: format!("{}.vcf", safe.trim()),
+                },
+                mime,
+                config,
+            )
+            .use_send_queue()
+            .await
+            .map_err(|e| CoreError::network(format!("cannot share the contact: {e}")))
+    }
+
     async fn toggle_reaction(&self, event_id: &str, key: &str) -> Result<(), CoreError> {
         let item = self.item(event_id).await?;
         self.timeline
@@ -417,14 +701,20 @@ impl NetworkTimeline for MatrixTimeline {
             .map_err(|e| CoreError::network(format!("cannot react: {e}")))
     }
 
-    async fn edit(&self, event_id: &str, body: String) -> Result<(), CoreError> {
+    async fn edit(
+        &self,
+        event_id: &str,
+        body: String,
+        mentions: Vec<crate::api::types::Mention>,
+    ) -> Result<(), CoreError> {
         let item = self.item(event_id).await?;
+        let (markdown, users) = with_mentions(&body, &mentions);
+        let mut content = RoomMessageEventContentWithoutRelation::text_markdown(markdown);
+        content.mentions = users;
         self.timeline
             .edit(
                 &item.identifier(),
-                matrix_sdk::room::edit::EditedContent::RoomMessage(
-                    RoomMessageEventContentWithoutRelation::text_markdown(body),
-                ),
+                matrix_sdk::room::edit::EditedContent::RoomMessage(content),
             )
             .await
             .map_err(|e| CoreError::network(format!("cannot edit the message: {e}")))
@@ -439,6 +729,9 @@ impl NetworkTimeline for MatrixTimeline {
     }
 
     async fn set_typing(&self, typing: bool) -> Result<(), CoreError> {
+        if typing && !self.reads.sends_typing() {
+            return Ok(());
+        }
         self.timeline
             .room()
             .typing_notice(typing)

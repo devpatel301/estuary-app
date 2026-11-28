@@ -11,11 +11,13 @@
 
 mod address;
 mod convert;
+mod extras;
 mod index;
 pub(crate) mod login;
 mod notify;
 mod reads;
 mod session;
+mod settings;
 mod space;
 mod timeline;
 
@@ -53,7 +55,7 @@ use self::{
 };
 use super::{Network, NetworkSpace, NetworkSpaceView, NetworkTimeline};
 use crate::{
-    accounts::{AccountHandle, AccountRegistry, Backend, NewAccount, remove_dir},
+    accounts::{AccountHandle, AccountRegistry, Backend, NewAccount},
     api::{
         OAuthClientConfig,
         types::{
@@ -149,38 +151,6 @@ impl MatrixContext {
         let network = MatrixNetwork::start(client, new.handle().clone(), self.keys.clone()).await?;
         info!("signed in to Matrix");
         registry.add(new, network).await
-    }
-
-    /// Moves the single account of the milestone 2 layout (`<data_dir>/matrix/session.bin` plus
-    /// one store directory next to it) into the account registry, keeping the session and keys.
-    pub(crate) async fn migrate_legacy(&self, legacy_dir: &Path, registry: &Arc<AccountRegistry>) {
-        if !tokio::fs::try_exists(legacy_dir).await.unwrap_or(false) {
-            return;
-        }
-        let result = async {
-            let Some(mut saved) = SessionFile::new(legacy_dir).load(&self.keys).await else {
-                return Ok(false);
-            };
-            let new = registry.begin(NetworkKind::Matrix).await?;
-            tokio::fs::rename(
-                legacy_dir.join(&saved.store_dir),
-                new.handle().dir().join(STORE_DIR),
-            )
-            .await
-            .map_err(|e| CoreError::storage(format!("cannot move the Matrix store: {e}")))?;
-            saved.store_dir = STORE_DIR.to_owned();
-            SessionFile::new(new.handle().dir())
-                .save(&self.keys, &saved)
-                .await?;
-            new.commit().await.map(|()| true)
-        }
-        .await;
-        match result {
-            Ok(true) => info!("moved the Matrix account to the multi-account layout"),
-            Ok(false) => {}
-            Err(e) => warn!("cannot move the Matrix account to the new layout, sign in again: {e}"),
-        }
-        remove_dir(legacy_dir).await;
     }
 }
 
@@ -287,6 +257,10 @@ impl MatrixNetwork {
             runtime::spawn_guarded({
                 let (reads, client) = (reads.clone(), client.clone());
                 async move { reads.resend(client).await }
+            }),
+            runtime::spawn_guarded({
+                let (reads, index) = (reads.clone(), index.clone());
+                async move { reads.load_prefs(&index).await }
             }),
             runtime::spawn_guarded(index::run(client.clone(), index.clone())),
             runtime::spawn_guarded(notify::run(
@@ -408,6 +382,154 @@ impl Network for MatrixNetwork {
             .map_err(|e| CoreError::network(format!("cannot download the avatar: {e}")))
     }
 
+    async fn chat_details(
+        &self,
+        chat_id: &str,
+    ) -> Result<crate::api::types::ChatDetails, CoreError> {
+        settings::details(&self.client, &self.room(chat_id)?, self.handle.id()).await
+    }
+
+    async fn chat_members(
+        &self,
+        chat_id: &str,
+    ) -> Result<Vec<crate::api::types::ChatMember>, CoreError> {
+        settings::members(&self.client, &self.room(chat_id)?).await
+    }
+
+    async fn change_chat(
+        &self,
+        chat_id: &str,
+        change: crate::api::types::ChatChange,
+    ) -> Result<(), CoreError> {
+        settings::change(&self.client, &self.room(chat_id)?, change).await
+    }
+
+    async fn member_action(
+        &self,
+        chat_id: &str,
+        user_id: &str,
+        action: crate::api::types::MemberAction,
+    ) -> Result<(), CoreError> {
+        settings::member_action(&self.room(chat_id)?, user_id, action).await
+    }
+
+    async fn invite(&self, chat_id: &str, user_ids: Vec<String>) -> Result<(), CoreError> {
+        settings::invite(&self.room(chat_id)?, user_ids).await
+    }
+
+    async fn leave(&self, chat_id: &str) -> Result<(), CoreError> {
+        self.room(chat_id)?
+            .leave()
+            .await
+            .map_err(|e| CoreError::network(format!("cannot leave: {e}")))
+    }
+
+    async fn invite_link(&self, chat_id: &str, _reset: bool) -> Result<String, CoreError> {
+        Ok(settings::invite_link(&self.room(chat_id)?))
+    }
+
+    async fn block(&self, user_id: &str, blocked: bool) -> Result<(), CoreError> {
+        settings::block(&self.client, user_id, blocked).await
+    }
+
+    async fn blocked(&self) -> Result<Vec<crate::api::types::BlockedPerson>, CoreError> {
+        extras::blocked(&self.client).await
+    }
+
+    async fn user_info(
+        &self,
+        chat_id: &str,
+        user_id: &str,
+    ) -> Result<crate::api::types::UserInfo, CoreError> {
+        extras::user_info(&self.room(chat_id)?, user_id).await
+    }
+
+    async fn set_marked_unread(&self, chat_id: &str, unread: bool) -> Result<(), CoreError> {
+        self.room(chat_id)?
+            .set_unread_flag(unread)
+            .await
+            .map_err(|e| CoreError::network(format!("cannot mark it: {e}")))
+    }
+
+    async fn prefs(&self) -> Result<crate::api::types::AccountPrefs, CoreError> {
+        Ok(self.reads.prefs())
+    }
+
+    async fn set_prefs(&self, prefs: crate::api::types::AccountPrefs) -> Result<(), CoreError> {
+        self.reads.save_prefs(&self.index, prefs).await
+    }
+
+    async fn gallery(
+        &self,
+        chat_id: &str,
+        kind: crate::api::types::GalleryKind,
+        from: Option<String>,
+        limit: u32,
+    ) -> Result<crate::api::types::GalleryPage, CoreError> {
+        extras::gallery(&self.room(chat_id)?, kind, from, limit).await
+    }
+
+    async fn thread_list(
+        &self,
+        chat_id: &str,
+        from: Option<String>,
+    ) -> Result<crate::api::types::ThreadPage, CoreError> {
+        extras::thread_list(&self.room(chat_id)?, from).await
+    }
+
+    async fn link_preview(
+        &self,
+        chat_id: &str,
+        url: &str,
+        allow_encrypted: bool,
+    ) -> Result<Option<crate::api::types::LinkPreview>, CoreError> {
+        extras::link_preview(&self.room(chat_id)?, url, allow_encrypted).await
+    }
+
+    async fn start_live_location(
+        &self,
+        chat_id: &str,
+        duration_ms: u64,
+        description: Option<String>,
+    ) -> Result<(), CoreError> {
+        extras::start_live_location(&self.room(chat_id)?, duration_ms, description).await
+    }
+
+    async fn update_live_location(
+        &self,
+        chat_id: &str,
+        latitude: f64,
+        longitude: f64,
+    ) -> Result<(), CoreError> {
+        extras::update_live_location(&self.room(chat_id)?, latitude, longitude).await
+    }
+
+    async fn stop_live_location(&self, chat_id: &str) -> Result<(), CoreError> {
+        extras::stop_live_location(&self.room(chat_id)?).await
+    }
+
+    async fn report(
+        &self,
+        chat_id: &str,
+        event_id: Option<String>,
+        reason: String,
+    ) -> Result<(), CoreError> {
+        settings::report(&self.room(chat_id)?, event_id, reason).await
+    }
+
+    async fn own_profile(&self) -> Result<crate::api::types::OwnProfile, CoreError> {
+        settings::own_profile(&self.client).await
+    }
+
+    async fn set_own_profile(
+        &self,
+        name: Option<String>,
+        avatar: Option<String>,
+        about: Option<String>,
+    ) -> Result<(), CoreError> {
+        settings::set_own_profile(&self.client, name, avatar, about).await
+    }
+
     async fn is_muted(&self, chat_id: &str) -> Result<bool, CoreError> {
         let room = self.room(chat_id)?;
         Ok(matches!(
@@ -482,11 +604,40 @@ impl Network for MatrixNetwork {
     }
 
     async fn open_timeline(&self, chat_id: &str) -> Result<Arc<dyn NetworkTimeline>, CoreError> {
+        use matrix_sdk_ui::timeline::{RoomExt as _, TimelineFocus};
+        // All events, thread replies included: the app leaves those out of the chat itself
+        // (hiding them here left rooms with busy threads empty).
         let timeline = self
             .room(chat_id)?
-            .timeline()
+            .timeline_builder()
+            .with_focus(TimelineFocus::Live {
+                hide_threaded_events: false,
+            })
+            .build()
             .await
             .map_err(|e| CoreError::network(format!("cannot open timeline: {e}")))?;
+        Ok(Arc::new(timeline::MatrixTimeline::new(
+            timeline,
+            self.client.user_id().map(ToOwned::to_owned),
+            self.reads.clone(),
+        )))
+    }
+
+    async fn open_thread(
+        &self,
+        chat_id: &str,
+        root_event_id: &str,
+    ) -> Result<Arc<dyn NetworkTimeline>, CoreError> {
+        use matrix_sdk_ui::timeline::{RoomExt as _, TimelineFocus};
+        let thread_id = matrix_sdk::ruma::OwnedEventId::try_from(root_event_id)
+            .map_err(|e| CoreError::invalid_argument(format!("bad event id: {e}")))?;
+        let timeline = self
+            .room(chat_id)?
+            .timeline_builder()
+            .with_focus(TimelineFocus::Thread { thread_id })
+            .build()
+            .await
+            .map_err(|e| CoreError::network(format!("cannot open the thread: {e}")))?;
         Ok(Arc::new(timeline::MatrixTimeline::new(
             timeline,
             self.client.user_id().map(ToOwned::to_owned),
@@ -673,6 +824,14 @@ impl Network for MatrixNetwork {
             .create_room(request)
             .await
             .map_err(|e| room_error("cannot create the room", e))?;
+        if let Some(parent) = new.parent.as_deref()
+            && let Ok(parent_id) = matrix_sdk::ruma::RoomId::parse(parent)
+            && let Some(space) = self.client.get_room(&parent_id)
+            && let Err(e) =
+                settings::set_children(&space, &[room.room_id().to_string()], true).await
+        {
+            tracing::warn!("created a room but cannot add it to its space: {e}");
+        }
         let _ = room.display_name().await;
         Ok(chat_summary(&room, self.handle.id()).await)
     }

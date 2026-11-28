@@ -24,8 +24,9 @@ use crate::{
     store::Database,
 };
 
-const MIGRATIONS: &[&str] = &[
-    r"
+// One schema for a fresh 0.1 install. From here on migrations are append-only: add a new entry
+// at the end, never edit or insert before an existing one (stores past it would skip it).
+const MIGRATIONS: &[&str] = &[r"
     CREATE TABLE identities (
         -- A JID form (phone number or LID, no device).
         wire TEXT PRIMARY KEY NOT NULL,
@@ -40,7 +41,19 @@ const MIGRATIONS: &[&str] = &[
         name TEXT,
         is_group INTEGER NOT NULL,
         last_activity_ms INTEGER,
-        unread_count INTEGER NOT NULL DEFAULT 0
+        unread_count INTEGER NOT NULL DEFAULT 0,
+        -- Pinned (favourite) and archived (low priority), as on the phone.
+        pinned INTEGER NOT NULL DEFAULT 0,
+        archived INTEGER NOT NULL DEFAULT 0,
+        -- The community a group belongs to.
+        parent TEXT,
+        -- Marked unread by the user (here or on the phone).
+        marked_unread INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE communities (
+        jid TEXT PRIMARY KEY NOT NULL,
+        name TEXT,
+        member_count INTEGER
     );
     CREATE TABLE messages (
         chat TEXT NOT NULL,
@@ -62,35 +75,24 @@ const MIGRATIONS: &[&str] = &[
         -- Incoming message whose read receipt has not been sent yet.
         receipt_pending INTEGER NOT NULL DEFAULT 0,
         -- For media: the encoded message carrying media key, direct path and hashes, so the file
-        -- can be downloaded later (or re-requested once its URL expired). Milestone 6.
+        -- can be downloaded later (or re-requested once its URL expired). For polls: the poll
+        -- with the secret its votes are encrypted with.
         media BLOB,
+        -- The searchable text, indexed by messages_fts.
+        search_text TEXT GENERATED ALWAYS AS (
+            CASE json_extract(body, '$.type')
+                WHEN 'text' THEN json_extract(body, '$.text')
+                WHEN 'media' THEN json_extract(body, '$.caption')
+                WHEN 'poll' THEN json_extract(body, '$.question')
+            END
+        ) VIRTUAL,
+        -- JSON of StoredReply: the message this one quotes.
+        reply_to TEXT,
         -- Message ids are unique per chat and sender.
         UNIQUE (chat, sender, id)
     );
     CREATE INDEX messages_by_time ON messages (chat, timestamp_ms);
-    CREATE TABLE contacts (
-        -- Identity id.
-        jid TEXT PRIMARY KEY NOT NULL,
-        -- Name in the user's address book (app state sync, history sync).
-        full_name TEXT,
-        -- Name the contact chose for themselves.
-        push_name TEXT
-    );
-    CREATE TABLE meta (
-        key TEXT PRIMARY KEY NOT NULL,
-        value TEXT NOT NULL
-    );
-",
-    // Full-text search (milestone 4): the searchable text of each message, indexed by FTS5 and kept
-    // in step by triggers. The tokenizer must match `search::TOKENIZER`.
-    r"
-    ALTER TABLE messages ADD COLUMN search_text TEXT GENERATED ALWAYS AS (
-        CASE json_extract(body, '$.type')
-            WHEN 'text' THEN json_extract(body, '$.text')
-            WHEN 'media' THEN json_extract(body, '$.caption')
-            WHEN 'poll' THEN json_extract(body, '$.question')
-        END
-    ) VIRTUAL;
+    -- Full-text search, kept in step by triggers. The tokenizer must match `search::TOKENIZER`.
     CREATE VIRTUAL TABLE messages_fts USING fts5(
         search_text, content = 'messages', content_rowid = 'rowid',
         tokenize = 'unicode61 remove_diacritics 2'
@@ -107,24 +109,19 @@ const MIGRATIONS: &[&str] = &[
             VALUES ('delete', old.rowid, old.search_text);
         INSERT INTO messages_fts (rowid, search_text) VALUES (new.rowid, new.search_text);
     END;
-    INSERT INTO messages_fts (messages_fts) VALUES ('rebuild');
-",
-    // Pins and archive (favourites / low priority), communities, replies.
-    r"
-    ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
-    ALTER TABLE chats ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
-    -- The community a group belongs to.
-    ALTER TABLE chats ADD COLUMN parent TEXT;
-    CREATE TABLE communities (
+    CREATE TABLE contacts (
+        -- Identity id.
         jid TEXT PRIMARY KEY NOT NULL,
-        name TEXT,
-        member_count INTEGER
+        -- Name in the user's address book (app state sync, history sync).
+        full_name TEXT,
+        -- Name the contact chose for themselves.
+        push_name TEXT
     );
-    -- JSON of StoredReply: the message this one quotes.
-    ALTER TABLE messages ADD COLUMN reply_to TEXT;
-",
-    // Who read our messages, and when.
-    r"
+    CREATE TABLE meta (
+        key TEXT PRIMARY KEY NOT NULL,
+        value TEXT NOT NULL
+    );
+    -- Who read our messages, and when.
     CREATE TABLE receipts (
         chat TEXT NOT NULL,
         id TEXT NOT NULL,
@@ -133,16 +130,12 @@ const MIGRATIONS: &[&str] = &[
         timestamp_ms INTEGER NOT NULL,
         PRIMARY KEY (chat, id, reader)
     ) WITHOUT ROWID;
-",
-    // Muted chats (from the phone): no notifications until `until_ms`, or ever if -1.
-    r"
+    -- Muted chats (from the phone): no notifications until `until_ms`, or ever if -1.
     CREATE TABLE mutes (
         chat TEXT PRIMARY KEY,
         until_ms INTEGER NOT NULL
     ) WITHOUT ROWID;
-",
-    // Poll votes, decrypted: each voter's current choice (answer names, JSON).
-    r"
+    -- Poll votes, decrypted: each voter's current choice (answer names, JSON).
     CREATE TABLE poll_votes (
         chat TEXT NOT NULL,
         poll TEXT NOT NULL,
@@ -151,10 +144,21 @@ const MIGRATIONS: &[&str] = &[
         timestamp_ms INTEGER NOT NULL,
         PRIMARY KEY (chat, poll, voter)
     ) WITHOUT ROWID;
-",
-    // Reactions: one per sender and message. Migrations are append-only: never insert one
-    // before an existing entry, or stores already past it would run the wrong step.
-    r"
+    CREATE TABLE pins (
+        chat TEXT NOT NULL,
+        id TEXT NOT NULL,
+        timestamp_ms INTEGER NOT NULL,
+        PRIMARY KEY (chat, id)
+    ) WITHOUT ROWID;
+    -- Earlier versions of edited messages.
+    CREATE TABLE edits (
+        chat TEXT NOT NULL,
+        id TEXT NOT NULL,
+        body TEXT NOT NULL,
+        timestamp_ms INTEGER NOT NULL
+    );
+    CREATE INDEX edits_message ON edits (chat, id);
+    -- Reactions: one per sender and message.
     CREATE TABLE reactions (
         chat TEXT NOT NULL,
         target TEXT NOT NULL,
@@ -163,8 +167,28 @@ const MIGRATIONS: &[&str] = &[
         timestamp_ms INTEGER NOT NULL,
         PRIMARY KEY (chat, target, sender)
     ) WITHOUT ROWID;
-",
-];
+"];
+
+/// The link preview a text message came with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct StoredLinkPreview {
+    pub(crate) url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) description: Option<String>,
+    /// A small JPEG of the page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) thumbnail: Option<Vec<u8>>,
+}
+
+/// A shared contact card as stored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct StoredContact {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) name: Option<String>,
+    pub(crate) vcard: String,
+}
 
 /// Message content as stored. Kept independent of both the wire format and the UniFFI types.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -172,11 +196,13 @@ const MIGRATIONS: &[&str] = &[
 pub(crate) enum StoredBody {
     Text {
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preview: Option<StoredLinkPreview>,
     },
     Media {
         kind: StoredMedia,
         caption: Option<String>,
-        /// File details; `None` for rows stored before they were kept (filled in later).
+        /// File details, when the message had them.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         info: Option<StoredMediaInfo>,
     },
@@ -187,6 +213,22 @@ pub(crate) enum StoredBody {
         options: Vec<String>,
         #[serde(default)]
         max_selections: u32,
+    },
+    /// A place (one without coordinates is `Media` of kind `Location`).
+    Location {
+        latitude: f64,
+        longitude: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        address: Option<String>,
+        /// A live location (its updates go to the phone only).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        live: bool,
+    },
+    /// Contact cards (ones without a vCard are `Media` of kind `Contact`).
+    Contacts {
+        contacts: Vec<StoredContact>,
     },
     /// Couldn't be decrypted yet; WhatsApp retries, and the real message replaces this.
     Pending,
@@ -389,6 +431,7 @@ pub(crate) struct ChatRow {
     pub(crate) unread_count: u32,
     pub(crate) pinned: bool,
     pub(crate) archived: bool,
+    pub(crate) marked_unread: bool,
     pub(crate) latest: Option<MessageRow>,
 }
 
@@ -644,11 +687,23 @@ impl MessageStore {
         let changed = self
             .db
             .call(move |conn| {
-                conn.execute(
+                let tx = conn.transaction()?;
+                // Keep the text it had, for the edit history.
+                if edited {
+                    tx.execute(
+                        "INSERT INTO edits (chat, id, body, timestamp_ms)
+                         SELECT chat, id, body, CAST(strftime('%s', 'now') AS INTEGER) * 1000
+                         FROM messages WHERE chat = ?1 AND id = ?2",
+                        params![chat_owned, id],
+                    )?;
+                }
+                let changed = tx.execute(
                     "UPDATE messages SET body = ?3, edited = ?4, media = NULL
                      WHERE chat = ?1 AND id = ?2",
                     params![chat_owned, id, json, edited],
-                )
+                )?;
+                tx.commit()?;
+                Ok(changed)
             })
             .await?;
         if changed > 0 {
@@ -860,6 +915,7 @@ impl MessageStore {
                      JOIN messages m ON m.rowid = messages_fts.rowid
                      LEFT JOIN contacts k ON k.jid = m.sender
                      WHERE messages_fts MATCH ?1 AND m.timestamp_ms < ?2
+                       AND (?4 IS NULL OR m.chat = ?4)
                      ORDER BY m.timestamp_ms DESC, m.rowid DESC LIMIT ?3",
                     search::snippet_sql("messages_fts")
                 ))?;
@@ -867,7 +923,8 @@ impl MessageStore {
                     params![
                         query.expression,
                         query.before_ms.unwrap_or(i64::MAX),
-                        query.limit
+                        query.limit,
+                        query.chat_id
                     ],
                     |row| {
                         Ok(FoundMessage {
@@ -965,6 +1022,92 @@ impl MessageStore {
             self.changed(jid);
         }
         Ok(())
+    }
+
+    /// The phone number (digits) of a person known by `id` (a phone-number or LID identity).
+    pub(crate) async fn phone_of(&self, id: &str) -> Result<Option<String>, CoreError> {
+        let digits = |wire: &str| -> String {
+            wire.split(['@', ':'])
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .filter(char::is_ascii_digit)
+                .collect()
+        };
+        if id.ends_with("@s.whatsapp.net") {
+            return Ok(Some(digits(id)).filter(|d| !d.is_empty()));
+        }
+        let id = id.to_owned();
+        let wire: Option<String> = self
+            .db
+            .call(move |conn| {
+                conn.query_row(
+                    "SELECT wire FROM identities WHERE id = ?1 AND wire LIKE '%@s.whatsapp.net' LIMIT 1",
+                    [id],
+                    |row| row.get(0),
+                )
+                .optional()
+            })
+            .await?;
+        Ok(wire.map(|w| digits(&w)).filter(|d| !d.is_empty()))
+    }
+
+    /// Marks a chat as unread (or not).
+    pub(crate) async fn set_marked_unread(&self, jid: &str, unread: bool) -> Result<(), CoreError> {
+        let jid_owned = jid.to_owned();
+        let changed = self
+            .db
+            .call(move |conn| {
+                conn.execute(
+                    "UPDATE chats SET marked_unread = ?2 WHERE jid = ?1 AND marked_unread IS NOT ?2",
+                    params![jid_owned, unread],
+                )
+            })
+            .await?;
+        if changed > 0 {
+            self.changed(jid);
+        }
+        Ok(())
+    }
+
+    /// The chat's pictures and videos, files or links, newest first (before `before_ms`).
+    pub(crate) async fn gallery(
+        &self,
+        chat: &str,
+        kind: crate::api::types::GalleryKind,
+        before_ms: Option<i64>,
+        limit: u32,
+    ) -> Result<Vec<MessageRow>, CoreError> {
+        use crate::api::types::GalleryKind;
+        let condition = match kind {
+            GalleryKind::Media => {
+                "json_extract(m.body, '$.type') = 'media'
+                 AND json_extract(m.body, '$.kind') IN ('image', 'video')"
+            }
+            GalleryKind::Files => {
+                "json_extract(m.body, '$.type') = 'media'
+                 AND json_extract(m.body, '$.kind') IN ('document', 'audio')"
+            }
+            GalleryKind::Links => {
+                "json_extract(m.body, '$.type') = 'text'
+                 AND (json_extract(m.body, '$.text') LIKE '%https://%'
+                      OR json_extract(m.body, '$.text') LIKE '%http://%')"
+            }
+        };
+        let chat = chat.to_owned();
+        self.db
+            .call(move |conn| {
+                let mut stmt = conn.prepare(&format!(
+                    "{MESSAGE_QUERY} WHERE m.chat = ?1 AND m.timestamp_ms < ?2 AND {condition}
+                     ORDER BY m.timestamp_ms DESC, m.rowid DESC LIMIT ?3"
+                ))?;
+                stmt.query_map(
+                    params![chat, before_ms.unwrap_or(i64::MAX), limit],
+                    message_row,
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .await
     }
 
     /// Records the groups we're in (names, communities and which community each belongs to).
@@ -1198,6 +1341,128 @@ impl MessageStore {
             .await
     }
 
+    /// Pins or unpins a message.
+    pub(crate) async fn set_pin(
+        &self,
+        chat: &str,
+        id: &str,
+        pinned: bool,
+        timestamp_ms: i64,
+    ) -> Result<(), CoreError> {
+        let (chat_owned, id) = (chat.to_owned(), id.to_owned());
+        self.db
+            .call(move |conn| {
+                if pinned {
+                    conn.execute(
+                        "INSERT OR REPLACE INTO pins (chat, id, timestamp_ms) VALUES (?1, ?2, ?3)",
+                        params![chat_owned, id, timestamp_ms],
+                    )
+                } else {
+                    conn.execute(
+                        "DELETE FROM pins WHERE chat = ?1 AND id = ?2",
+                        params![chat_owned, id],
+                    )
+                }
+            })
+            .await?;
+        self.changed(chat);
+        Ok(())
+    }
+
+    /// The pinned messages of `chat`, oldest pin first.
+    pub(crate) async fn pins(&self, chat: &str) -> Result<Vec<String>, CoreError> {
+        let chat = chat.to_owned();
+        self.db
+            .call(move |conn| {
+                let mut stmt = conn
+                    .prepare_cached("SELECT id FROM pins WHERE chat = ?1 ORDER BY timestamp_ms")?;
+                stmt.query_map([chat], |r| r.get(0))?.collect()
+            })
+            .await
+    }
+
+    /// Earlier versions of message `id`: (body, when it was replaced).
+    pub(crate) async fn edits(
+        &self,
+        chat: &str,
+        id: &str,
+    ) -> Result<Vec<(StoredBody, i64)>, CoreError> {
+        let (chat, id) = (chat.to_owned(), id.to_owned());
+        self.db
+            .call(move |conn| {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT body, timestamp_ms FROM edits WHERE chat = ?1 AND id = ?2 ORDER BY rowid",
+                )?;
+                stmt.query_map(params![chat, id], |r| {
+                    let body: String = r.get(0)?;
+                    Ok((serde_json::from_str(&body).unwrap_or(StoredBody::Pending), r.get(1)?))
+                })?
+                .collect()
+            })
+            .await
+    }
+
+    /// The text body and time of message `id`.
+    pub(crate) async fn message_body(
+        &self,
+        chat: &str,
+        id: &str,
+    ) -> Result<Option<(StoredBody, i64, String)>, CoreError> {
+        let (chat, id) = (chat.to_owned(), id.to_owned());
+        self.db
+            .call(move |conn| {
+                conn.query_row(
+                    "SELECT body, timestamp_ms, sender FROM messages WHERE chat = ?1 AND id = ?2",
+                    params![chat, id],
+                    |r| {
+                        let body: String = r.get(0)?;
+                        Ok((
+                            serde_json::from_str(&body).unwrap_or(StoredBody::Pending),
+                            r.get(1)?,
+                            r.get(2)?,
+                        ))
+                    },
+                )
+                .optional()
+            })
+            .await
+    }
+
+    /// Removes a message (one that failed to send).
+    pub(crate) async fn delete_message(&self, chat: &str, id: &str) -> Result<(), CoreError> {
+        let (chat_owned, id) = (chat.to_owned(), id.to_owned());
+        self.db
+            .call(move |conn| {
+                conn.execute(
+                    "DELETE FROM messages WHERE chat = ?1 AND id = ?2",
+                    params![chat_owned, id],
+                )
+            })
+            .await?;
+        self.changed(chat);
+        Ok(())
+    }
+
+    /// Names of people by the number part of their JID (for showing mentions).
+    pub(crate) async fn names_by_number(
+        &self,
+        numbers: Vec<String>,
+    ) -> Result<Vec<(String, String)>, CoreError> {
+        let numbers =
+            serde_json::to_string(&numbers).map_err(|e| CoreError::storage(e.to_string()))?;
+        self.db
+            .call(move |conn| {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT substr(i.wire, 1, instr(i.wire, '@') - 1), COALESCE(k.full_name, k.push_name)
+                     FROM identities i JOIN contacts k ON k.jid = i.id
+                     WHERE substr(i.wire, 1, instr(i.wire, '@') - 1) IN (SELECT value FROM json_each(?1))
+                       AND COALESCE(k.full_name, k.push_name) IS NOT NULL",
+                )?;
+                stmt.query_map([numbers], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+            })
+            .await
+    }
+
     /// Stores the media reference of a message we sent, once uploaded.
     pub(crate) async fn set_media(
         &self,
@@ -1216,24 +1481,6 @@ impl MessageStore {
             .await?;
         self.changed(chat);
         Ok(())
-    }
-
-    /// Media messages stored before file details were kept: (chat, id, media reference).
-    pub(crate) async fn media_without_info(
-        &self,
-    ) -> Result<Vec<(String, String, Vec<u8>)>, CoreError> {
-        self.db
-            .call(|conn| {
-                let mut stmt = conn.prepare(
-                    "SELECT chat, id, media FROM messages
-                     WHERE media IS NOT NULL AND json_extract(body, '$.type') = 'media'
-                       AND json_extract(body, '$.info') IS NULL
-                     LIMIT 200",
-                )?;
-                stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                    .collect()
-            })
-            .await
     }
 
     /// Adds file details to a stored media message.
@@ -1255,6 +1502,29 @@ impl MessageStore {
             })
             .await
             .map(drop)
+    }
+
+    /// Adds the link preview to text message `id` (made after it was shown).
+    pub(crate) async fn set_preview(
+        &self,
+        chat: &str,
+        id: &str,
+        preview: StoredLinkPreview,
+    ) -> Result<(), CoreError> {
+        let preview =
+            serde_json::to_string(&preview).map_err(|e| CoreError::storage(e.to_string()))?;
+        let (chat_owned, id) = (chat.to_owned(), id.to_owned());
+        self.db
+            .call(move |conn| {
+                conn.execute(
+                    "UPDATE messages SET body = json_set(body, '$.preview', json(?3))
+                     WHERE chat = ?1 AND id = ?2",
+                    params![chat_owned, id, preview],
+                )
+            })
+            .await?;
+        self.changed(chat);
+        Ok(())
     }
 
     /// Sets (or with `None` removes) `sender`'s reaction to message `target`.
@@ -1515,7 +1785,8 @@ impl MessageStore {
             .call(|conn| {
                 conn.execute_batch(
                     "DELETE FROM messages; DELETE FROM chats; DELETE FROM contacts; DELETE FROM receipts;
-                     DELETE FROM reactions; DELETE FROM poll_votes;
+                     DELETE FROM reactions; DELETE FROM poll_votes; DELETE FROM pins;
+                     DELETE FROM edits;
                      DELETE FROM identities;",
                 )
             })
@@ -1529,7 +1800,7 @@ const CHAT_QUERY: &str = "SELECT c.jid, COALESCE(c.name, k.full_name, k.push_nam
                                  (SELECT i.wire FROM identities i
                                   WHERE i.id = c.jid AND i.wire LIKE '%@s.whatsapp.net' LIMIT 1),
                                  c.is_group, c.last_activity_ms, c.unread_count, c.pinned,
-                                 c.archived
+                                 c.archived, c.marked_unread
                           FROM chats c LEFT JOIN contacts k ON k.jid = c.jid";
 
 const MESSAGE_QUERY: &str = "SELECT m.rowid, m.id, m.sender,
@@ -1756,7 +2027,8 @@ fn clear_unread(conn: &Connection, chat: &str) -> rusqlite::Result<bool> {
         [chat],
     )?;
     let changed = conn.execute(
-        "UPDATE chats SET unread_count = 0 WHERE jid = ?1 AND unread_count > 0",
+        "UPDATE chats SET unread_count = 0, marked_unread = 0
+         WHERE jid = ?1 AND (unread_count > 0 OR marked_unread)",
         [chat],
     )?;
     Ok(changed > 0)
@@ -1772,6 +2044,7 @@ fn chat_row(row: &Row<'_>) -> rusqlite::Result<ChatRow> {
         unread_count: row.get(5)?,
         pinned: row.get(6)?,
         archived: row.get(7)?,
+        marked_unread: row.get(8)?,
         latest: None,
     })
 }
@@ -1835,7 +2108,10 @@ mod tests {
             sender_name: Some("One".into()),
             from_me,
             timestamp_ms: ts,
-            body: StoredBody::Text { text: id.into() },
+            body: StoredBody::Text {
+                text: id.into(),
+                preview: None,
+            },
             media: None,
             status: if from_me {
                 Status::Sending
@@ -1890,7 +2166,10 @@ mod tests {
         assert_eq!(chats[0].unread_count, 2);
         assert_eq!(
             chats[0].latest.as_ref().unwrap().body,
-            StoredBody::Text { text: "b".into() }
+            StoredBody::Text {
+                text: "b".into(),
+                preview: None
+            }
         );
 
         store
@@ -1975,6 +2254,7 @@ mod tests {
 
     fn query(text: &str) -> MessageQuery {
         MessageQuery {
+            chat_id: None,
             expression: search::match_expression(text).unwrap(),
             before_ms: None,
             limit: 10,
@@ -1993,32 +2273,24 @@ mod tests {
 
     #[tokio::test]
     async fn search_follows_edits_deletions_and_merges() {
-        assert!(MIGRATIONS[1].contains(search::TOKENIZER));
+        assert!(MIGRATIONS[0].contains(search::TOKENIZER));
         let path =
             std::env::temp_dir().join(format!("estuary-wa-search-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&path);
-        // A message stored before the index existed is indexed by the migration.
-        let old = Database::open(path.clone(), &MIGRATIONS[..1])
-            .await
-            .unwrap();
-        old.call(|conn| {
-            conn.execute(
-                "INSERT INTO messages (chat, id, sender, from_me, timestamp_ms, body, status,
-                     wire_chat, wire_sender)
-                 VALUES ('c', 'old', 'c', 0, 5, '{\"type\":\"text\",\"text\":\"Café olé\"}', 10,
-                     'c', 'c')",
-                [],
-            )
-        })
-        .await
-        .unwrap();
-        drop(old);
         let store = MessageStore::open(path).await.unwrap();
+        // Accents and case don't matter.
+        let mut cafe = message(PN, "old", 5, false);
+        cafe.body = StoredBody::Text {
+            text: "Café olé".into(),
+            preview: None,
+        };
+        store.insert(cafe, true).await.unwrap();
         assert_eq!(found(&store, "cafe").await, ["old"]);
 
         let mut text = message(PN, "a", 10, false);
         text.body = StoredBody::Text {
             text: "See you at the station".into(),
+            preview: None,
         };
         store.insert(text, true).await.unwrap();
         let mut photo = message(PN, "b", 20, false);
@@ -2037,6 +2309,7 @@ mod tests {
         assert_eq!(hits[1].snippet.iter().filter(|s| s.highlighted).count(), 1);
         let older = store
             .search(MessageQuery {
+                chat_id: None,
                 before_ms: Some(20),
                 ..query("station")
             })
@@ -2050,7 +2323,8 @@ mod tests {
                     PN,
                     "a",
                     StoredBody::Text {
-                        text: "at the airport".into()
+                        text: "at the airport".into(),
+                        preview: None,
                     }
                 )
                 .await
@@ -2067,6 +2341,7 @@ mod tests {
         let mut lid_message = message(&lid_id, "c", 30, false);
         lid_message.body = StoredBody::Text {
             text: "airport pickup".into(),
+            preview: None,
         };
         store.insert(lid_message, true).await.unwrap();
         store.resolve(vec![PN.into(), LID.into()]).await.unwrap();

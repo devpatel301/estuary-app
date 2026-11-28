@@ -203,6 +203,328 @@ pub struct TimelineEvent {
     pub can_delete: bool,
     /// The sender's avatar, for [`crate::api::EstuaryCore::load_avatar`].
     pub sender_avatar: Option<String>,
+    /// Replies in a thread started at this message (Matrix).
+    pub thread: Option<ThreadInfo>,
+    /// The thread this message is a reply in (its first message's event id); the chat itself
+    /// leaves these out, the thread shows them.
+    pub thread_root: Option<String>,
+    /// Id of a message not sent yet, for `retry_send` / `discard_send` when sending failed.
+    pub local_id: Option<String>,
+    /// The link preview the sender attached (WhatsApp). Matrix previews come from
+    /// [`crate::api::EstuaryCore::link_preview`].
+    pub link_preview: Option<LinkPreview>,
+}
+
+/// A thread's summary on its first message.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ThreadInfo {
+    pub replies: u32,
+    pub latest_sender: Option<String>,
+    pub latest_text: Option<String>,
+}
+
+/// Someone mentioned in a message being sent: their id and the text standing for them in the
+/// body (e.g. "@Alice").
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Mention {
+    pub user_id: String,
+    pub text: String,
+}
+
+/// A member of a chat.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Member {
+    pub user_id: String,
+    pub name: String,
+    pub avatar_url: Option<String>,
+}
+
+/// A pinned message.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PinnedMessage {
+    pub event_id: String,
+    pub sender_name: Option<String>,
+    pub body: Option<MessageBody>,
+    pub timestamp_ms: Option<u64>,
+}
+
+/// What someone may do in a chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ChatRole {
+    /// Matrix room creator (room version 12+), WhatsApp group creator.
+    Owner,
+    Admin,
+    Moderator,
+    Member,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum MemberState {
+    Joined,
+    Invited,
+    Banned,
+    /// Asked to join (Matrix knock, WhatsApp membership request).
+    Requested,
+}
+
+/// Someone in a chat, with their role.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ChatMember {
+    pub user_id: String,
+    pub name: String,
+    pub avatar_url: Option<String>,
+    pub role: ChatRole,
+    /// Matrix power level (WhatsApp: 100 owner, 50 admin, 0 member).
+    pub level: i64,
+    pub state: MemberState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum NotificationLevel {
+    All,
+    /// Matrix only.
+    MentionsAndKeywords,
+    Mute,
+}
+
+/// Who may join a Matrix room.
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum JoinRule {
+    Public,
+    Knock,
+    Invite,
+    /// Members of these spaces (room ids) may join.
+    Restricted {
+        spaces: Vec<String>,
+    },
+    /// Members of these spaces may ask to join.
+    KnockRestricted {
+        spaces: Vec<String>,
+    },
+}
+
+/// Who may read a Matrix room's history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum HistoryVisibility {
+    /// Anyone, even without joining.
+    WorldReadable,
+    /// All members, also messages from before they joined.
+    Shared,
+    /// From when they were invited.
+    Invited,
+    /// From when they joined.
+    Joined,
+}
+
+/// A Matrix room's power levels: what level each action needs.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PowerLevels {
+    pub users_default: i64,
+    pub events_default: i64,
+    pub state_default: i64,
+    pub invite: i64,
+    pub kick: i64,
+    pub ban: i64,
+    pub redact: i64,
+    /// For "@room" mentions.
+    pub room_notification: i64,
+    /// Levels set for specific event types (e.g. "m.room.name").
+    pub events: Vec<PowerRequirement>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PowerRequirement {
+    pub key: String,
+    pub level: i64,
+}
+
+/// Which servers may take part in a Matrix room.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ServerAcl {
+    pub allow: Vec<String>,
+    pub deny: Vec<String>,
+    pub allow_ip_literals: bool,
+}
+
+/// What the user may change in a chat (so the app only offers what's allowed).
+#[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
+pub struct ChatAbilities {
+    pub send: bool,
+    pub rename: bool,
+    pub change_topic: bool,
+    pub change_avatar: bool,
+    pub invite: bool,
+    pub kick: bool,
+    pub ban: bool,
+    pub change_roles: bool,
+    pub change_join_rule: bool,
+    pub change_history: bool,
+    pub change_guest_access: bool,
+    pub enable_encryption: bool,
+    pub change_aliases: bool,
+    pub change_server_acl: bool,
+    pub upgrade: bool,
+    pub pin: bool,
+    pub delete_others: bool,
+    /// WhatsApp group settings (edit info, send messages, add members, approvals, timer).
+    pub change_group_settings: bool,
+    /// Spaces and communities: add and remove rooms (groups).
+    pub manage_rooms: bool,
+}
+
+/// Everything the chat info screen shows.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ChatDetails {
+    pub chat: ChatRef,
+    pub name: String,
+    pub topic: Option<String>,
+    pub avatar_url: Option<String>,
+    pub is_direct: bool,
+    /// A Matrix space or a WhatsApp community.
+    pub is_space: bool,
+    pub is_encrypted: bool,
+    pub member_count: u64,
+    pub own_role: ChatRole,
+    pub own_level: i64,
+    pub can: ChatAbilities,
+    pub notifications: NotificationLevel,
+    /// The other person of a direct chat, and whether the user blocked them.
+    pub peer_id: Option<String>,
+    pub peer_blocked: Option<bool>,
+    pub created_ms: Option<u64>,
+    // Matrix rooms.
+    pub room_version: Option<String>,
+    pub canonical_alias: Option<String>,
+    pub alt_aliases: Vec<String>,
+    pub join_rule: Option<JoinRule>,
+    pub history_visibility: Option<HistoryVisibility>,
+    pub guest_access: Option<bool>,
+    pub in_directory: Option<bool>,
+    pub power_levels: Option<PowerLevels>,
+    pub server_acl: Option<ServerAcl>,
+    // WhatsApp groups.
+    pub only_admins_send: Option<bool>,
+    pub only_admins_edit_info: Option<bool>,
+    pub only_admins_add: Option<bool>,
+    pub approval_required: Option<bool>,
+    /// Disappearing messages timer, 0 when off.
+    pub disappearing_seconds: Option<u32>,
+}
+
+/// A change to a chat's details or settings.
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum ChatChange {
+    Name {
+        name: String,
+    },
+    Topic {
+        topic: String,
+    },
+    /// A picture file (JPEG or PNG; square works best).
+    Avatar {
+        path: String,
+        mimetype: String,
+    },
+    RemoveAvatar,
+    Notifications {
+        level: NotificationLevel,
+    },
+    JoinRule {
+        rule: JoinRule,
+    },
+    HistoryVisibility {
+        visibility: HistoryVisibility,
+    },
+    GuestAccess {
+        allowed: bool,
+    },
+    Directory {
+        listed: bool,
+    },
+    EnableEncryption,
+    /// Main address ("#room:server"); the alias is created if needed. `None` removes it.
+    CanonicalAlias {
+        alias: Option<String>,
+    },
+    /// The level needed for `key` ("invite", "events_default", "m.room.name", …).
+    PowerRequirement {
+        key: String,
+        level: i64,
+    },
+    ServerAcl {
+        acl: ServerAcl,
+    },
+    /// Replaces the room with a new one of `version`.
+    Upgrade {
+        version: String,
+    },
+    OnlyAdminsSend {
+        on: bool,
+    },
+    OnlyAdminsEditInfo {
+        on: bool,
+    },
+    OnlyAdminsAdd {
+        on: bool,
+    },
+    ApprovalRequired {
+        on: bool,
+    },
+    Disappearing {
+        seconds: u32,
+    },
+    /// Spaces and communities: add rooms (groups) the user is in.
+    AddRooms {
+        chat_ids: Vec<String>,
+    },
+    /// Spaces and communities: take rooms (groups) out; they carry on on their own.
+    RemoveRooms {
+        chat_ids: Vec<String>,
+    },
+    /// Matrix spaces: show a room to members as suggested.
+    Suggested {
+        chat_id: String,
+        suggested: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum MemberAction {
+    Kick {
+        reason: Option<String>,
+    },
+    Ban {
+        reason: Option<String>,
+    },
+    Unban,
+    /// Admin, moderator or member (WhatsApp: admin or member).
+    SetRole {
+        role: ChatRole,
+    },
+    /// A Matrix power level.
+    SetLevel {
+        level: i64,
+    },
+    /// Let someone who asked to join in (or not).
+    AnswerRequest {
+        approve: bool,
+    },
+}
+
+/// The user's own profile on an account.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct OwnProfile {
+    pub name: Option<String>,
+    pub avatar_url: Option<String>,
+    /// WhatsApp "About"; Matrix status message (presence).
+    pub about: Option<String>,
+}
+
+/// One version of an edited message, oldest first.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct EditVersion {
+    pub body: MessageBody,
+    pub timestamp_ms: u64,
 }
 
 /// Everyone who reacted with one emoji.
@@ -278,11 +600,203 @@ pub enum MessageBody {
         #[serde(default)]
         poll: Option<PollInfo>,
     },
+    /// A place, to show with a link to a maps app. `description`: its name or address.
+    Location {
+        latitude: f64,
+        longitude: f64,
+        #[serde(default)]
+        description: Option<String>,
+        /// A live location: shared until then (Unix ms); the place is the latest one known.
+        #[serde(default)]
+        live_until_ms: Option<u64>,
+    },
+    /// Shared contact cards.
+    Contact {
+        contacts: Vec<ContactCard>,
+    },
     Redacted,
     UnableToDecrypt,
     Unsupported {
         event_type: String,
     },
+}
+
+/// A web page's title, description and picture, shown under a message with its link.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, uniffi::Record)]
+pub struct LinkPreview {
+    pub url: String,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub site_name: Option<String>,
+    /// The picture to load with `load_avatar` (Matrix: an `mxc://` URL).
+    pub image_url: Option<String>,
+    /// A small JPEG of the page sent along with the message (WhatsApp).
+    pub image: Option<Vec<u8>>,
+}
+
+/// What others learn about the user on one account.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct AccountPrefs {
+    /// Others see when the user has read their messages (Matrix: private receipts when off).
+    pub send_read_receipts: bool,
+    /// Others see when the user is typing.
+    pub send_typing: bool,
+}
+
+/// A WhatsApp privacy setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum PrivacyKey {
+    LastSeen,
+    Online,
+    ProfilePhoto,
+    About,
+    Groups,
+    ReadReceipts,
+    Calls,
+}
+
+/// Who may see (or do) it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum PrivacyChoice {
+    Everyone,
+    Contacts,
+    /// My contacts except a list (kept as it is; edited on the phone).
+    ContactsExcept,
+    Nobody,
+    /// Online: the same people as Last seen.
+    MatchLastSeen,
+    /// Calls: people the user knows.
+    Known,
+    /// Read receipts: on.
+    On,
+    /// Read receipts: off.
+    Off,
+    /// A value this app doesn't know.
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PrivacySetting {
+    pub key: PrivacyKey,
+    pub value: PrivacyChoice,
+    /// The values it can take.
+    pub options: Vec<PrivacyChoice>,
+}
+
+/// What a chat's member profile shows.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct UserInfo {
+    pub user_id: String,
+    pub name: Option<String>,
+    pub avatar_url: Option<String>,
+    /// WhatsApp About; Matrix status message.
+    pub about: Option<String>,
+    /// WhatsApp: their number (`+…`).
+    pub phone: Option<String>,
+    /// Their role in the chat it was opened from.
+    pub role: Option<ChatRole>,
+    /// Matrix power level there.
+    pub level: Option<i64>,
+    pub is_blocked: bool,
+}
+
+/// Someone the user blocked (Matrix: ignores).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct BlockedPerson {
+    pub user_id: String,
+    pub name: Option<String>,
+}
+
+/// A message the user starred, as it was then.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct StarredMessage {
+    pub chat: ChatRef,
+    pub chat_name: Option<String>,
+    pub event_id: String,
+    pub sender_name: Option<String>,
+    pub is_own: bool,
+    pub timestamp_ms: u64,
+    pub body: MessageBody,
+}
+
+/// What a chat's gallery lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum GalleryKind {
+    /// Pictures and videos.
+    Media,
+    /// Documents and audio.
+    Files,
+    /// Messages with web links.
+    Links,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct GalleryItem {
+    pub event_id: String,
+    pub sender_name: Option<String>,
+    pub is_own: bool,
+    pub timestamp_ms: u64,
+    pub body: MessageBody,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct GalleryPage {
+    pub items: Vec<GalleryItem>,
+    /// Pass back for older items; `None` at the start of the chat.
+    pub next: Option<String>,
+}
+
+/// One thread of a Matrix room, for the room's list of threads.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ThreadSummary {
+    pub root_event_id: String,
+    pub root_sender_name: Option<String>,
+    pub root_body: Option<MessageBody>,
+    pub root_ms: u64,
+    pub reply_count: u64,
+    pub latest_sender_name: Option<String>,
+    pub latest_body: Option<MessageBody>,
+    pub latest_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ThreadPage {
+    pub threads: Vec<ThreadSummary>,
+    pub next: Option<String>,
+}
+
+/// One picture of an image pack (Matrix custom stickers and emoji).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PackImage {
+    pub shortcode: String,
+    /// `mxc://` URL (load with `load_avatar`).
+    pub url: String,
+    pub body: Option<String>,
+    pub mimetype: Option<String>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub size: Option<u64>,
+    pub is_sticker: bool,
+    pub is_emoticon: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ImagePack {
+    pub id: String,
+    pub name: String,
+    pub avatar_url: Option<String>,
+    pub images: Vec<PackImage>,
+}
+
+/// A shared contact: the name and numbers from its vCard, and the card itself (to add it to the
+/// address book).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, uniffi::Record)]
+pub struct ContactCard {
+    pub name: String,
+    pub phones: Vec<String>,
+    /// The numbers that are on WhatsApp (digits only), to message them there.
+    pub whatsapp_ids: Vec<String>,
+    pub vcard: String,
 }
 
 /// A file to send, prepared by the app (compressed, with a JPEG thumbnail for pictures and
@@ -504,6 +1018,8 @@ pub struct SpaceChild {
     pub topic: Option<String>,
     pub avatar_url: Option<String>,
     pub member_count: u64,
+    /// Matrix: the space shows it to members first.
+    pub suggested: bool,
     pub is_space: bool,
     /// Rooms in it, for sub-spaces.
     pub children_count: u64,
@@ -548,6 +1064,9 @@ pub struct NewRoom {
     /// People to invite (Matrix user IDs, phone numbers).
     #[uniffi(default = [])]
     pub invite: Vec<String>,
+    /// The space (community) to create it in.
+    #[uniffi(default = None)]
+    pub parent: Option<String>,
 }
 
 /// A public room in a Matrix server's room directory.

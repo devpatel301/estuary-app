@@ -16,10 +16,12 @@
 
 mod community;
 mod convert;
+mod extras;
 mod history;
 mod http;
 mod markup;
 pub(crate) mod messages;
+mod settings;
 mod timeline;
 
 use std::{
@@ -87,6 +89,8 @@ const MESSAGES_DB: &str = "messages.db";
 /// Keys in the message store's `meta` table: what we show for the account while unlinked.
 const META_NUMBER: &str = "number";
 const META_PUSH_NAME: &str = "push_name";
+/// When this device was linked: messages from before it aren't notified.
+const META_LINKED_AT: &str = "linked_at";
 /// Set once the mutes made before Estuary stored them were downloaded.
 const META_MUTES_SYNCED: &str = "mutes_synced";
 
@@ -292,7 +296,6 @@ impl WhatsAppNetwork {
                 spaces_tx,
             )),
             runtime::spawn_guarded(import_history(network.me.clone(), history_rx)),
-            runtime::spawn_guarded(backfill_media_info(network.store.clone())),
         ]);
         Ok(network)
     }
@@ -502,6 +505,13 @@ impl WhatsAppNetwork {
                 match link.registry.add(new, network).await {
                     Ok(account) => {
                         info!("linked a WhatsApp account");
+                        let _ = self
+                            .store
+                            .set_meta(
+                                META_LINKED_AT,
+                                chrono::Utc::now().timestamp_millis().to_string(),
+                            )
+                            .await;
                         link.listener
                             .on_event(WhatsAppLinkEvent::Linked { account });
                     }
@@ -523,6 +533,13 @@ impl WhatsAppNetwork {
                 *locked(&self.own_id) = None;
                 self.refresh_account().await;
                 info!("relinked a WhatsApp account");
+                let _ = self
+                    .store
+                    .set_meta(
+                        META_LINKED_AT,
+                        chrono::Utc::now().timestamp_millis().to_string(),
+                    )
+                    .await;
                 link.listener.on_event(WhatsAppLinkEvent::Linked {
                     account: self.account.borrow().clone(),
                 });
@@ -620,8 +637,9 @@ impl WhatsAppNetwork {
                     self.fail_link("WhatsApp refused to link this device");
                 } else if !self.signing_out.load(Ordering::SeqCst) {
                     warn!(reason = ?logout.reason, "WhatsApp unlinked this device");
+                    let message = format!("{UNLINKED} (WhatsApp said: {:?})", logout.reason);
                     let this = self.clone();
-                    runtime::handle().spawn(async move { this.drop_session(UNLINKED).await });
+                    runtime::handle().spawn(async move { this.drop_session(&message).await });
                 }
             }
             Event::StreamReplaced(_) => self.set_connection(ConnectionState::Error {
@@ -638,6 +656,16 @@ impl WhatsAppNetwork {
                 let message = "WhatsApp no longer accepts this version of Estuary".to_owned();
                 self.fail_link(&message);
                 self.set_connection(ConnectionState::Error { message });
+            }
+            // Logged out while we were away (unlinked on the phone, account locked): like an
+            // unlink, so the account shows Relink instead of a connection error forever.
+            Event::ConnectFailure(failure)
+                if failure.reason.is_logged_out() && locked(&self.link).is_none() =>
+            {
+                warn!(reason = ?failure.reason, "WhatsApp logged this device out");
+                let message = format!("{UNLINKED} (WhatsApp said: {:?})", failure.reason);
+                let this = self.clone();
+                runtime::handle().spawn(async move { this.drop_session(&message).await });
             }
             Event::ConnectFailure(failure) if !failure.reason.should_reconnect() => {
                 let message = format!("WhatsApp refused the connection ({:?})", failure.reason);
@@ -929,6 +957,11 @@ impl WhatsAppNetwork {
             Incoming::Revoke { target } => {
                 self.store.edit(&chat, &target, StoredBody::Revoked).await?;
             }
+            Incoming::Pin { target, pinned } => {
+                self.store
+                    .set_pin(&chat, &target, pinned, info.timestamp.timestamp_millis())
+                    .await?;
+            }
             Incoming::PollVote {
                 poll,
                 enc_payload,
@@ -1023,7 +1056,19 @@ impl WhatsAppNetwork {
         let timestamp_ms = info.timestamp.timestamp_millis();
         let now_ms = chrono::Utc::now().timestamp_millis();
         // Offline messages are delivered on reconnect; anything older is history.
-        if timestamp_ms < now_ms - 24 * 60 * 60 * 1000 || self.incoming.receiver_count() == 0 {
+        // Not what arrived before the device was linked (the backlog right after linking).
+        let linked_at = self
+            .store
+            .meta(META_LINKED_AT)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(0);
+        if timestamp_ms < now_ms - 24 * 60 * 60 * 1000
+            || timestamp_ms < linked_at
+            || self.incoming.receiver_count() == 0
+        {
             return;
         }
         match self.store.is_muted(chat, now_ms).await {
@@ -1237,25 +1282,46 @@ impl WhatsAppNetwork {
         chat: &str,
         text: String,
         reply_to: Option<&str>,
+        mentions: &[crate::api::types::Mention],
     ) -> Result<(), CoreError> {
+        // Mentions go out as "@<number>" in the text plus the mentioned JIDs.
+        let mut text = text;
+        let mut mentioned = Vec::new();
+        for mention in mentions {
+            if let Ok(jid) = mention.user_id.parse::<Jid>() {
+                text = text.replacen(&mention.text, &format!("@{}", jid.user), 1);
+                mentioned.push(jid.to_string());
+            }
+        }
         let client = self.client()?;
         let to: Jid = chat
             .parse()
             .map_err(|e| CoreError::invalid_argument(format!("bad chat id: {e}")))?;
         let own = self.own_id().await?;
         let (message, stored_reply) = match reply_to {
-            None => (wa::Message::text(text.clone()), None),
+            None if mentioned.is_empty() => (wa::Message::text(text.clone()), None),
+            None => (
+                wa::Message::text_with_context(
+                    text.clone(),
+                    wa::ContextInfo {
+                        mentioned_jid: mentioned.clone(),
+                        ..Default::default()
+                    },
+                ),
+                None,
+            ),
             Some(target) => {
                 let quoted = self
                     .store
                     .quoted(chat, target)
                     .await?
                     .ok_or_else(|| CoreError::not_found("the message to reply to"))?;
-                let context = whatsapp_rust::wacore::proto_helpers::build_quote_context(
+                let mut context = whatsapp_rust::wacore::proto_helpers::build_quote_context(
                     target,
                     quoted.wire_sender.clone(),
                     &wa::Message::text(quote_text(&quoted.body)),
                 );
+                context.mentioned_jid = mentioned.clone();
                 (
                     wa::Message::text_with_context(text.clone(), context),
                     Some(StoredReply {
@@ -1277,7 +1343,10 @@ impl WhatsAppNetwork {
                     sender_name: None,
                     from_me: true,
                     timestamp_ms: chrono::Utc::now().timestamp_millis(),
-                    body: StoredBody::Text { text: text.clone() },
+                    body: StoredBody::Text {
+                        text: text.clone(),
+                        preview: None,
+                    },
                     media: None,
                     status: Status::Sending,
                     wire_chat: chat.to_owned(),
@@ -1288,6 +1357,35 @@ impl WhatsAppNetwork {
                 false,
             )
             .await?;
+        // WhatsApp expects the sender to attach the preview of a link (the bubble shows at once;
+        // the preview takes a moment).
+        let mut message = message;
+        if let Some(link) = crate::og::first_link(&text)
+            && let Some(page) = crate::og::fetch(http_client(), link).await
+        {
+            let mut extended = message
+                .extended_text_message
+                .as_option()
+                .cloned()
+                .unwrap_or_else(|| wa::message::ExtendedTextMessage {
+                    text: Some(text.clone()),
+                    ..Default::default()
+                });
+            extended.matched_text = Some(link.to_owned());
+            extended.title = page.title.clone();
+            extended.description = page.description.clone();
+            message.conversation = None;
+            message.extended_text_message = whatsapp_rust::prelude::MessageField::some(extended);
+            let preview = self::messages::StoredLinkPreview {
+                url: link.to_owned(),
+                title: page.title,
+                description: page.description,
+                thumbnail: None,
+            };
+            if let Err(e) = self.store.set_preview(chat, &id, preview).await {
+                warn!("cannot keep the link preview: {e}");
+            }
+        }
         let sent = client
             .send_message_with_options(
                 to,
@@ -1457,6 +1555,156 @@ impl WhatsAppNetwork {
             )
             .await
             .map(drop)
+    }
+
+    /// Shares a place.
+    pub(crate) async fn send_location(
+        &self,
+        chat: &str,
+        latitude: f64,
+        longitude: f64,
+        description: Option<String>,
+    ) -> Result<(), CoreError> {
+        use whatsapp_rust::prelude::MessageField;
+        let message = wa::Message {
+            location_message: MessageField::some(wa::message::LocationMessage {
+                degrees_latitude: Some(latitude),
+                degrees_longitude: Some(longitude),
+                name: description.clone(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let body = StoredBody::Location {
+            latitude,
+            longitude,
+            name: description,
+            address: None,
+            live: false,
+        };
+        self.send_built(chat, message, body).await
+    }
+
+    /// Shares a contact card.
+    pub(crate) async fn send_contact(
+        &self,
+        chat: &str,
+        name: String,
+        vcard: String,
+    ) -> Result<(), CoreError> {
+        use whatsapp_rust::prelude::MessageField;
+        let message = wa::Message {
+            contact_message: MessageField::some(wa::message::ContactMessage {
+                display_name: Some(name.clone()),
+                vcard: Some(vcard.clone()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let body = StoredBody::Contacts {
+            contacts: vec![self::messages::StoredContact {
+                name: Some(name),
+                vcard,
+            }],
+        };
+        self.send_built(chat, message, body).await
+    }
+
+    /// Replies in direct chat `chat` to message `target` of group `from_chat` ("Reply
+    /// privately").
+    pub(crate) async fn send_private_reply(
+        &self,
+        chat: &str,
+        text: String,
+        from_chat: &str,
+        target: &str,
+    ) -> Result<(), CoreError> {
+        let quoted = self
+            .store
+            .quoted(from_chat, target)
+            .await?
+            .ok_or_else(|| CoreError::not_found("the message to reply to"))?;
+        let mut context = whatsapp_rust::wacore::proto_helpers::build_quote_context(
+            target,
+            quoted.wire_sender.clone(),
+            &wa::Message::text(quote_text(&quoted.body)),
+        );
+        context.remote_jid = Some(from_chat.to_owned());
+        let message = wa::Message::text_with_context(text.clone(), context);
+        let reply = StoredReply {
+            id: target.to_owned(),
+            sender: Some(quoted.sender),
+            from_me: quoted.from_me,
+            body: Some(quoted.body),
+        };
+        let body = StoredBody::Text {
+            text,
+            preview: None,
+        };
+        self.send_built_reply(chat, message, body, Some(reply))
+            .await
+    }
+
+    /// Sends `message`, shown at once (as `body`) while it goes out.
+    async fn send_built(
+        &self,
+        chat: &str,
+        message: wa::Message,
+        body: StoredBody,
+    ) -> Result<(), CoreError> {
+        self.send_built_reply(chat, message, body, None).await
+    }
+
+    async fn send_built_reply(
+        &self,
+        chat: &str,
+        message: wa::Message,
+        body: StoredBody,
+        reply_to: Option<StoredReply>,
+    ) -> Result<(), CoreError> {
+        let client = self.client()?;
+        let to: Jid = chat
+            .parse()
+            .map_err(|e| CoreError::invalid_argument(format!("bad chat id: {e}")))?;
+        let own = self.own_id().await?;
+        let id = client.generate_message_id();
+        self.store
+            .insert(
+                NewMessage {
+                    chat: chat.to_owned(),
+                    id: id.clone(),
+                    sender: own.clone(),
+                    sender_name: None,
+                    from_me: true,
+                    timestamp_ms: chrono::Utc::now().timestamp_millis(),
+                    body,
+                    media: None,
+                    status: Status::Sending,
+                    wire_chat: chat.to_owned(),
+                    wire_sender: own,
+                    is_group: to.is_group(),
+                    reply_to,
+                },
+                false,
+            )
+            .await?;
+        let sent = client
+            .send_message_with_options(
+                to,
+                message,
+                SendOptions::default().with_message_id(id.clone()),
+            )
+            .await;
+        match sent {
+            Ok(_) => self.store.set_status(chat, &id, Status::Sent, None).await,
+            Err(e) => {
+                let message = e.to_string();
+                self.store
+                    .set_status(chat, &id, Status::Failed, Some(message.clone()))
+                    .await?;
+                Err(CoreError::network(format!("message not sent: {message}")))
+            }
+        }
     }
 
     /// Sends a file: shown at once as being sent, then uploaded (encrypted) and sent.
@@ -1707,6 +1955,202 @@ impl WhatsAppNetwork {
         }
     }
 
+    /// The key WhatsApp addresses one of the chat's messages by.
+    async fn message_key(&self, chat: &str, id: &str) -> Result<(Jid, wa::MessageKey), CoreError> {
+        let quoted = self
+            .store
+            .quoted(chat, id)
+            .await?
+            .ok_or_else(|| CoreError::not_found("that message"))?;
+        let to: Jid = chat
+            .parse()
+            .map_err(|e| CoreError::invalid_argument(format!("bad chat id: {e}")))?;
+        let key = wa::MessageKey {
+            remote_jid: Some(chat.to_owned()),
+            from_me: Some(quoted.from_me),
+            id: Some(id.to_owned()),
+            participant: (to.is_group() && !quoted.from_me).then(|| quoted.wire_sender.clone()),
+        };
+        Ok((to, key))
+    }
+
+    /// Pins (for a week, WhatsApp's default) or unpins a message for everyone.
+    pub(crate) async fn pin(&self, chat: &str, id: &str, pinned: bool) -> Result<(), CoreError> {
+        let (to, key) = self.message_key(chat, id).await?;
+        let client = self.client()?;
+        let result = if pinned {
+            client
+                .pin_message(to, key, whatsapp_rust::send::PinDuration::Days7)
+                .await
+        } else {
+            client.unpin_message(to, key).await
+        };
+        result.map_err(|e| CoreError::network(format!("cannot change the pins: {e}")))?;
+        self.store
+            .set_pin(chat, id, pinned, chrono::Utc::now().timestamp_millis())
+            .await
+    }
+
+    pub(crate) async fn pinned(
+        &self,
+        chat: &str,
+    ) -> Result<Vec<crate::api::types::PinnedMessage>, CoreError> {
+        let mut pinned = Vec::new();
+        for id in self.store.pins(chat).await? {
+            let found = self.store.message_body(chat, &id).await?;
+            let sender_name = match &found {
+                Some((_, _, sender)) => self.store.contact_name(sender).await.ok().flatten(),
+                None => None,
+            };
+            pinned.push(crate::api::types::PinnedMessage {
+                body: found
+                    .as_ref()
+                    .map(|(body, ..)| convert::message_body(body, Some((chat, &id)))),
+                timestamp_ms: found
+                    .as_ref()
+                    .and_then(|(_, ts, _)| u64::try_from(*ts).ok()),
+                sender_name,
+                event_id: id,
+            });
+        }
+        Ok(pinned)
+    }
+
+    /// Every version of message `id`, oldest first.
+    pub(crate) async fn edit_history(
+        &self,
+        chat: &str,
+        id: &str,
+    ) -> Result<Vec<crate::api::types::EditVersion>, CoreError> {
+        let Some((current, sent_ms, _)) = self.store.message_body(chat, id).await? else {
+            return Ok(Vec::new());
+        };
+        let earlier = self.store.edits(chat, id).await?;
+        // Version i was replaced at edits[i].1, so version i+1 dates from then.
+        let mut times = vec![sent_ms];
+        times.extend(earlier.iter().map(|(_, at)| *at));
+        let bodies = earlier
+            .into_iter()
+            .map(|(body, _)| body)
+            .chain(std::iter::once(current));
+        Ok(bodies
+            .zip(times)
+            .map(|(body, at)| crate::api::types::EditVersion {
+                body: convert::message_body(&body, None),
+                timestamp_ms: u64::try_from(at).unwrap_or_default(),
+            })
+            .collect())
+    }
+
+    /// Sends a message that failed again (with the same id, so it isn't duplicated).
+    pub(crate) async fn retry_send(&self, chat: &str, id: &str) -> Result<(), CoreError> {
+        use whatsapp_rust::buffa::Message as _;
+        let client = self.client()?;
+        let to: Jid = chat
+            .parse()
+            .map_err(|e| CoreError::invalid_argument(format!("bad chat id: {e}")))?;
+        let (body, ..) = self
+            .store
+            .message_body(chat, id)
+            .await?
+            .ok_or_else(|| CoreError::not_found("that message"))?;
+        let message = match body {
+            StoredBody::Text { text, .. } => wa::Message::text(text),
+            _ => {
+                let blob = self.store.media_blob(chat, id).await?.ok_or_else(|| {
+                    CoreError::unsupported("this file must be sent again from the start")
+                })?;
+                wa::Message::decode_from_slice(&blob).map_err(|e| {
+                    CoreError::storage(format!("cannot read the stored message: {e}"))
+                })?
+            }
+        };
+        self.store
+            .set_status(chat, id, Status::Sending, None)
+            .await?;
+        match client
+            .send_message_with_options(
+                to,
+                message,
+                SendOptions::default().with_message_id(id.to_owned()),
+            )
+            .await
+        {
+            Ok(_) => self.store.set_status(chat, id, Status::Sent, None).await,
+            Err(e) => {
+                let message = e.to_string();
+                self.store
+                    .set_status(chat, id, Status::Failed, Some(message.clone()))
+                    .await?;
+                Err(CoreError::network(format!("message not sent: {message}")))
+            }
+        }
+    }
+
+    /// Group members matching `query` (direct chats: the other person).
+    pub(crate) async fn members(
+        &self,
+        chat: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<crate::api::types::Member>, CoreError> {
+        let jid: Jid = chat
+            .parse()
+            .map_err(|e| CoreError::invalid_argument(format!("bad chat id: {e}")))?;
+        let query = query.trim().trim_start_matches('@').to_lowercase();
+        let own = self.own_id().await.ok();
+        let mut people: Vec<(Jid, Option<Jid>)> = Vec::new();
+        if jid.is_group() {
+            let metadata = self
+                .client()?
+                .groups()
+                .get_metadata(&jid)
+                .await
+                .map_err(|e| CoreError::network(format!("cannot load the members: {e}")))?;
+            people.extend(
+                metadata
+                    .participants
+                    .into_iter()
+                    .map(|p| (p.jid, p.phone_number)),
+            );
+        } else {
+            people.push((jid, None));
+        }
+        let mut members = Vec::new();
+        for (wire, phone) in people {
+            let id = self
+                .identity(&wire.to_non_ad(), phone.as_ref())
+                .await
+                .unwrap_or_else(|_| wire.to_string());
+            if Some(&id) == own.as_ref() {
+                continue;
+            }
+            let name = match self.store.contact_name(&id).await {
+                Ok(Some(name)) => name,
+                _ => person_label(
+                    phone.as_ref().map(ToString::to_string).as_deref(),
+                    &wire.to_string(),
+                ),
+            };
+            let digits = wire.user.to_string();
+            if !query.is_empty()
+                && !name.to_lowercase().contains(&query)
+                && !digits.contains(&query)
+            {
+                continue;
+            }
+            members.push(crate::api::types::Member {
+                user_id: wire.to_string(),
+                name,
+                avatar_url: Some(phone.map_or_else(|| wire.to_string(), |p| p.to_string())),
+            });
+            if members.len() >= limit {
+                break;
+            }
+        }
+        Ok(members)
+    }
+
     /// Reacts to message `target` with `key`, or takes the reaction back if it is the same.
     pub(crate) async fn toggle_reaction(
         &self,
@@ -1735,7 +2179,6 @@ impl WhatsAppNetwork {
             from_me: Some(quoted.from_me),
             id: Some(target.to_owned()),
             participant: (to.is_group() && !quoted.from_me).then(|| quoted.wire_sender.clone()),
-            ..Default::default()
         };
         client
             .send_reaction(to, message_key, emoji)
@@ -1768,7 +2211,14 @@ impl WhatsAppNetwork {
             .await
             .map_err(|e| CoreError::network(format!("cannot edit the message: {e}")))?;
         self.store
-            .edit(chat, id, StoredBody::Text { text })
+            .edit(
+                chat,
+                id,
+                StoredBody::Text {
+                    text,
+                    preview: None,
+                },
+            )
             .await
             .map(drop)
     }
@@ -1791,6 +2241,9 @@ impl WhatsAppNetwork {
 
     /// Tells the chat we are typing (or stopped).
     pub(crate) async fn send_typing(&self, chat: &str, typing: bool) -> Result<(), CoreError> {
+        if typing && !self.sends_typing().await {
+            return Ok(());
+        }
         let client = self.client()?;
         let to: Jid = chat
             .parse()
@@ -1983,6 +2436,128 @@ impl Network for WhatsAppNetwork {
             .await
             .map_err(|e| CoreError::network(format!("cannot download the profile picture: {e}")))?;
         Ok(Some(bytes.to_vec()))
+    }
+
+    async fn chat_details(
+        &self,
+        chat_id: &str,
+    ) -> Result<crate::api::types::ChatDetails, CoreError> {
+        self.chat_details_impl(chat_id).await
+    }
+
+    async fn chat_members(
+        &self,
+        chat_id: &str,
+    ) -> Result<Vec<crate::api::types::ChatMember>, CoreError> {
+        self.chat_members_impl(chat_id).await
+    }
+
+    async fn change_chat(
+        &self,
+        chat_id: &str,
+        change: crate::api::types::ChatChange,
+    ) -> Result<(), CoreError> {
+        let this = self
+            .me
+            .upgrade()
+            .ok_or_else(|| CoreError::not_signed_in("account removed"))?;
+        this.change_chat_impl(chat_id, change).await
+    }
+
+    async fn member_action(
+        &self,
+        chat_id: &str,
+        user_id: &str,
+        action: crate::api::types::MemberAction,
+    ) -> Result<(), CoreError> {
+        self.member_action_impl(chat_id, user_id, action).await
+    }
+
+    async fn invite(&self, chat_id: &str, user_ids: Vec<String>) -> Result<(), CoreError> {
+        self.invite_impl(chat_id, user_ids).await
+    }
+
+    async fn leave(&self, chat_id: &str) -> Result<(), CoreError> {
+        self.leave_impl(chat_id).await
+    }
+
+    async fn invite_link(&self, chat_id: &str, reset: bool) -> Result<String, CoreError> {
+        self.invite_link_impl(chat_id, reset).await
+    }
+
+    async fn block(&self, user_id: &str, blocked: bool) -> Result<(), CoreError> {
+        self.block_impl(user_id, blocked).await
+    }
+
+    async fn blocked(&self) -> Result<Vec<crate::api::types::BlockedPerson>, CoreError> {
+        self.blocked_impl().await
+    }
+
+    async fn user_info(
+        &self,
+        chat_id: &str,
+        user_id: &str,
+    ) -> Result<crate::api::types::UserInfo, CoreError> {
+        self.user_info_impl(chat_id, user_id).await
+    }
+
+    async fn open_direct(&self, user_id: &str) -> Result<ChatSummary, CoreError> {
+        self.open_direct_impl(user_id).await
+    }
+
+    async fn set_marked_unread(&self, chat_id: &str, unread: bool) -> Result<(), CoreError> {
+        self.set_marked_unread_impl(chat_id, unread).await
+    }
+
+    async fn prefs(&self) -> Result<crate::api::types::AccountPrefs, CoreError> {
+        self.prefs_impl().await
+    }
+
+    async fn set_prefs(&self, prefs: crate::api::types::AccountPrefs) -> Result<(), CoreError> {
+        self.set_prefs_impl(prefs).await
+    }
+
+    async fn privacy(&self) -> Result<Vec<crate::api::types::PrivacySetting>, CoreError> {
+        self.privacy_impl().await
+    }
+
+    async fn set_privacy(
+        &self,
+        key: crate::api::types::PrivacyKey,
+        value: crate::api::types::PrivacyChoice,
+    ) -> Result<(), CoreError> {
+        self.set_privacy_impl(key, value).await
+    }
+
+    async fn star(&self, chat_id: &str, event_id: &str, starred: bool) -> Result<(), CoreError> {
+        self.star_impl(chat_id, event_id, starred).await
+    }
+
+    async fn delete_for_me(&self, chat_id: &str, event_id: &str) -> Result<bool, CoreError> {
+        self.delete_for_me_impl(chat_id, event_id).await
+    }
+
+    async fn gallery(
+        &self,
+        chat_id: &str,
+        kind: crate::api::types::GalleryKind,
+        from: Option<String>,
+        limit: u32,
+    ) -> Result<crate::api::types::GalleryPage, CoreError> {
+        self.gallery_impl(chat_id, kind, from, limit).await
+    }
+
+    async fn own_profile(&self) -> Result<crate::api::types::OwnProfile, CoreError> {
+        self.own_profile_impl().await
+    }
+
+    async fn set_own_profile(
+        &self,
+        name: Option<String>,
+        avatar: Option<String>,
+        about: Option<String>,
+    ) -> Result<(), CoreError> {
+        self.set_own_profile_impl(name, avatar, about).await
     }
 
     async fn is_muted(&self, chat_id: &str) -> Result<bool, CoreError> {
@@ -2183,12 +2758,26 @@ impl Network for WhatsAppNetwork {
             })?;
             participants.push(GroupParticipantOptions::new(Jid::pn(digits.as_str())));
         }
-        let created = client
-            .groups()
-            .create_group(GroupCreateOptions::new(name.clone()).with_participants(participants))
-            .await
-            .map_err(|e| CoreError::network(format!("cannot create the group: {e}")))?;
-        let jid = created.metadata.id.to_non_ad().to_string();
+        let jid = if let Some(parent) = new.parent.as_deref() {
+            // A group of a community.
+            let parent: Jid = parent
+                .parse()
+                .map_err(|e| CoreError::invalid_argument(format!("bad community id: {e}")))?;
+            let people: Vec<Jid> = participants.iter().map(|p| p.jid.clone()).collect();
+            let created = client
+                .community()
+                .create_subgroup(name.clone(), &people, parent)
+                .await
+                .map_err(|e| CoreError::network(format!("cannot create the group: {e}")))?;
+            created.metadata.id.to_non_ad().to_string()
+        } else {
+            let created = client
+                .groups()
+                .create_group(GroupCreateOptions::new(name.clone()).with_participants(participants))
+                .await
+                .map_err(|e| CoreError::network(format!("cannot create the group: {e}")))?;
+            created.metadata.id.to_non_ad().to_string()
+        };
         self.joined_group(&jid, &name, None).await?;
         let row = self
             .store
@@ -2309,32 +2898,6 @@ fn http_client() -> &'static reqwest::Client {
     })
 }
 
-/// Adds file details to media messages stored before they were kept.
-async fn backfill_media_info(store: MessageStore) {
-    use whatsapp_rust::buffa::Message as _;
-    loop {
-        let rows = match store.media_without_info().await {
-            Ok(rows) if !rows.is_empty() => rows,
-            Ok(_) => return,
-            Err(e) => {
-                warn!("cannot read stored media: {e}");
-                return;
-            }
-        };
-        for (chat, id, blob) in rows {
-            let info = wa::Message::decode_from_slice(&blob)
-                .ok()
-                .and_then(|m| convert::media_info(&m))
-                // Unreadable: mark it anyway, so it isn't looked at again.
-                .unwrap_or_default();
-            if let Err(e) = store.set_media_info(&chat, &id, info).await {
-                warn!("cannot update stored media: {e}");
-                return;
-            }
-        }
-    }
-}
-
 /// Messages asked from the phone per on-demand history request.
 const HISTORY_PAGE: i32 = 50;
 
@@ -2376,7 +2939,7 @@ pub(crate) fn chat_summary(account_id: &Arc<str>, row: ChatRow) -> ChatSummary {
         last_activity_ms: row.last_activity_ms.and_then(|ms| u64::try_from(ms).ok()),
         unread_count: row.unread_count,
         mention_count: 0,
-        is_marked_unread: false,
+        is_marked_unread: row.marked_unread,
         is_favourite: row.pinned,
         is_low_priority: row.archived,
         preview,

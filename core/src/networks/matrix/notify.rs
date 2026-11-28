@@ -210,11 +210,16 @@ impl Notifier {
     }
 }
 
-struct Message {
-    event_id: OwnedEventId,
-    sender: OwnedUserId,
-    timestamp_ms: u64,
-    body: MessageBody,
+pub(super) struct Message {
+    pub(super) event_id: OwnedEventId,
+    pub(super) sender: OwnedUserId,
+    pub(super) timestamp_ms: u64,
+    pub(super) body: MessageBody,
+}
+
+/// `event` as a message (text, media, sticker), for pinned message previews.
+pub(super) fn message_of(event: &TimelineEvent) -> Option<Message> {
+    message(event)
 }
 
 /// `event` as a notifiable message: a new message or sticker (not an edit).

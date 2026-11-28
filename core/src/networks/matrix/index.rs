@@ -135,6 +135,7 @@ impl MessageIndex {
                             m.timestamp_ms, {}
                      FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid
                      WHERE messages_fts MATCH ?1 AND m.timestamp_ms < ?2
+                       AND (?4 IS NULL OR m.room_id = ?4)
                      ORDER BY m.timestamp_ms DESC, m.id DESC LIMIT ?3",
                     search::snippet_sql("messages_fts")
                 ))?;
@@ -142,7 +143,8 @@ impl MessageIndex {
                     params![
                         query.expression,
                         query.before_ms.unwrap_or(i64::MAX),
-                        query.limit
+                        query.limit,
+                        query.chat_id
                     ],
                     |row| {
                         let sender: String = row.get(2)?;
@@ -293,6 +295,30 @@ impl MessageIndex {
             })
             .await
             .map(|row| row.is_some())
+    }
+
+    /// A setting kept with the index (e.g. the account's privacy choices).
+    pub(super) async fn meta(&self, key: &'static str) -> Result<Option<String>, CoreError> {
+        self.db
+            .call(move |conn| {
+                conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
+                    row.get::<_, String>(0)
+                })
+                .optional()
+            })
+            .await
+    }
+
+    pub(super) async fn set_meta(&self, key: &'static str, value: String) -> Result<(), CoreError> {
+        self.db
+            .call(move |conn| {
+                conn.execute(
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+                    params![key, value],
+                )
+            })
+            .await
+            .map(drop)
     }
 
     async fn set_backfilled(&self) -> Result<(), CoreError> {
@@ -585,6 +611,7 @@ mod tests {
     async fn find(index: &MessageIndex, text: &str) -> Vec<(String, String)> {
         index
             .search(MessageQuery {
+                chat_id: None,
                 expression: search::match_expression(text).unwrap(),
                 before_ms: None,
                 limit: 10,
@@ -683,6 +710,7 @@ mod tests {
         assert!(find(&index, "noon").await.is_empty());
         let hit = index
             .search(MessageQuery {
+                chat_id: None,
                 expression: search::match_expression("one").unwrap(),
                 before_ms: None,
                 limit: 10,

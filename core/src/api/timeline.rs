@@ -4,7 +4,9 @@ use futures_util::StreamExt;
 
 use super::{
     TaskHandle,
-    types::{MediaUpload, TimelineListener, TypingListener},
+    types::{
+        EditVersion, MediaUpload, Member, Mention, PinnedMessage, TimelineListener, TypingListener,
+    },
 };
 use crate::{error::CoreError, networks::NetworkTimeline, runtime};
 
@@ -42,22 +44,70 @@ impl ChatTimeline {
         runtime::run(async move { inner.paginate_backwards(PAGINATION_EVENTS).await }).await
     }
 
-    /// Sends a plain-text message. It appears immediately as a local echo.
-    pub async fn send_text(&self, body: String) -> Result<(), CoreError> {
+    /// Sends a message (Markdown on Matrix). `mentions` are the people tagged in it. It appears
+    /// immediately as a local echo.
+    pub async fn send_text(&self, body: String, mentions: Vec<Mention>) -> Result<(), CoreError> {
         if body.trim().is_empty() {
             return Err(CoreError::invalid_argument("message is empty"));
         }
         let inner = self.inner.clone();
-        runtime::run(async move { inner.send_text(body).await }).await
+        runtime::run(async move { inner.send_text(body, mentions).await }).await
     }
 
-    /// Sends a plain-text reply to the event `in_reply_to`, which quotes it.
-    pub async fn send_reply(&self, body: String, in_reply_to: String) -> Result<(), CoreError> {
+    /// Sends a reply to the event `in_reply_to`, which quotes it.
+    pub async fn send_reply(
+        &self,
+        body: String,
+        in_reply_to: String,
+        mentions: Vec<Mention>,
+    ) -> Result<(), CoreError> {
         if body.trim().is_empty() {
             return Err(CoreError::invalid_argument("message is empty"));
         }
         let inner = self.inner.clone();
-        runtime::run(async move { inner.send_reply(body, &in_reply_to).await }).await
+        runtime::run(async move { inner.send_reply(body, &in_reply_to, mentions).await }).await
+    }
+
+    /// Sends a message whose sending failed again.
+    pub async fn retry_send(&self, local_id: String) -> Result<(), CoreError> {
+        let inner = self.inner.clone();
+        runtime::run(async move { inner.retry_send(&local_id).await }).await
+    }
+
+    /// Removes a message whose sending failed.
+    pub async fn discard_send(&self, local_id: String) -> Result<(), CoreError> {
+        let inner = self.inner.clone();
+        runtime::run(async move { inner.discard_send(&local_id).await }).await
+    }
+
+    /// Pins or unpins a message for everyone in the chat.
+    pub async fn pin(&self, event_id: String, pinned: bool) -> Result<(), CoreError> {
+        let inner = self.inner.clone();
+        runtime::run(async move { inner.pin(&event_id, pinned).await }).await
+    }
+
+    /// The pinned messages.
+    pub async fn pinned(&self) -> Result<Vec<PinnedMessage>, CoreError> {
+        let inner = self.inner.clone();
+        runtime::run(async move { inner.pinned().await }).await
+    }
+
+    /// The message's source (JSON), for "view source".
+    pub async fn event_source(&self, event_id: String) -> Result<String, CoreError> {
+        let inner = self.inner.clone();
+        runtime::run(async move { inner.event_source(&event_id).await }).await
+    }
+
+    /// All versions of an edited message, oldest first.
+    pub async fn edit_history(&self, event_id: String) -> Result<Vec<EditVersion>, CoreError> {
+        let inner = self.inner.clone();
+        runtime::run(async move { inner.edit_history(&event_id).await }).await
+    }
+
+    /// Members matching `query` (name or id), for mentions; at most `limit`.
+    pub async fn members(&self, query: String, limit: u32) -> Result<Vec<Member>, CoreError> {
+        let inner = self.inner.clone();
+        runtime::run(async move { inner.members(&query, limit as usize).await }).await
     }
 
     pub async fn mark_as_read(&self) -> Result<(), CoreError> {
@@ -105,6 +155,71 @@ impl ChatTimeline {
         .await
     }
 
+    /// Shares a place (`description`: its name or address, if any).
+    pub async fn send_location(
+        &self,
+        latitude: f64,
+        longitude: f64,
+        description: Option<String>,
+    ) -> Result<(), CoreError> {
+        if !(-90.0..=90.0).contains(&latitude) || !(-180.0..=180.0).contains(&longitude) {
+            return Err(CoreError::invalid_argument("not a place on Earth"));
+        }
+        let description = description
+            .map(|d| d.trim().to_owned())
+            .filter(|d| !d.is_empty());
+        let inner = self.inner.clone();
+        runtime::run(async move { inner.send_location(latitude, longitude, description).await })
+            .await
+    }
+
+    /// Replies here (a direct chat) to message `event_id` of group `from_chat`: WhatsApp's
+    /// "Reply privately".
+    pub async fn send_private_reply(
+        &self,
+        body: String,
+        from_chat: String,
+        event_id: String,
+    ) -> Result<(), CoreError> {
+        let body = body.trim().to_owned();
+        if body.is_empty() {
+            return Err(CoreError::invalid_argument("nothing to send"));
+        }
+        let inner = self.inner.clone();
+        runtime::run(async move { inner.send_private_reply(body, from_chat, event_id).await }).await
+    }
+
+    /// Image packs usable here (Matrix custom stickers and emoji).
+    pub async fn image_packs(&self) -> Result<Vec<super::types::ImagePack>, CoreError> {
+        let inner = self.inner.clone();
+        runtime::run(async move { inner.image_packs().await }).await
+    }
+
+    /// Sends a sticker from an image pack.
+    pub async fn send_sticker(&self, image: super::types::PackImage) -> Result<(), CoreError> {
+        let inner = self.inner.clone();
+        runtime::run(async move { inner.send_sticker(image).await }).await
+    }
+
+    /// Shares a contact: `name` and their `phones`.
+    pub async fn send_contact(&self, name: String, phones: Vec<String>) -> Result<(), CoreError> {
+        let phones: Vec<String> = phones
+            .into_iter()
+            .map(|p| p.trim().to_owned())
+            .filter(|p| !p.is_empty())
+            .collect();
+        let name = match name.trim() {
+            "" => phones
+                .first()
+                .cloned()
+                .ok_or_else(|| CoreError::invalid_argument("a contact needs a name or a number"))?,
+            name => name.to_owned(),
+        };
+        let vcard = crate::vcard::build(&name, &phones);
+        let inner = self.inner.clone();
+        runtime::run(async move { inner.send_contact(name, vcard).await }).await
+    }
+
     /// Sends a file the app prepared. Pictures and videos show at once (as being sent).
     pub async fn send_media(&self, upload: MediaUpload) -> Result<(), CoreError> {
         let inner = self.inner.clone();
@@ -118,12 +233,17 @@ impl ChatTimeline {
     }
 
     /// Replaces the text of the user's message `event_id` (see `TimelineEvent::can_edit`).
-    pub async fn edit(&self, event_id: String, body: String) -> Result<(), CoreError> {
+    pub async fn edit(
+        &self,
+        event_id: String,
+        body: String,
+        mentions: Vec<Mention>,
+    ) -> Result<(), CoreError> {
         if body.trim().is_empty() {
             return Err(CoreError::invalid_argument("message is empty"));
         }
         let inner = self.inner.clone();
-        runtime::run(async move { inner.edit(&event_id, body).await }).await
+        runtime::run(async move { inner.edit(&event_id, body, mentions).await }).await
     }
 
     /// Deletes the user's message `event_id` for everyone (see `TimelineEvent::can_delete`).

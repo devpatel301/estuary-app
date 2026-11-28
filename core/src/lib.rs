@@ -27,11 +27,13 @@ mod error;
 mod inbox;
 mod logging;
 mod networks;
+mod og;
 mod platform;
 mod runtime;
 mod search;
 mod secrets;
 mod store;
 mod util;
+mod vcard;
 
 pub use error::CoreError;

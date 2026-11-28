@@ -26,7 +26,7 @@ use tracing::warn;
 use crate::{
     api::types::{
         ChatKind, ChatRef, ChatSummary, InboxListener, InboxPage, InboxQuery, MessageSearchHit,
-        MessageSearchPage, NetworkKind, SpaceListListener, SpaceSummary,
+        MessageSearchPage, NetworkKind, SpaceListListener, SpaceSummary, StarredMessage,
     },
     error::CoreError,
     networks::{Network, NetworkSpace},
@@ -35,8 +35,9 @@ use crate::{
     store::Database,
 };
 
-const MIGRATIONS: &[&str] = &[
-    r"
+// One schema for a fresh 0.1 install. From here on migrations are append-only: add a new entry
+// at the end, never edit or insert before an existing one (stores past it would skip it).
+const MIGRATIONS: &[&str] = &[r"
     CREATE TABLE chats (
         account_id TEXT NOT NULL,
         chat_id TEXT NOT NULL,
@@ -53,6 +54,9 @@ const MIGRATIONS: &[&str] = &[
         -- JSON of ChatPreview and ChatInvite.
         preview TEXT,
         invite TEXT,
+        -- Element X style filters (Matrix tags; WhatsApp pin and archive).
+        is_favourite INTEGER NOT NULL DEFAULT 0,
+        is_low_priority INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (account_id, chat_id)
     ) WITHOUT ROWID;
     CREATE INDEX chats_by_activity ON chats (last_activity_ms);
@@ -72,13 +76,28 @@ const MIGRATIONS: &[&str] = &[
         child_id TEXT NOT NULL,
         PRIMARY KEY (account_id, space_id, child_id)
     ) WITHOUT ROWID;
-",
-    // Favourites and low priority (Element X style filters).
-    r"
-    ALTER TABLE chats ADD COLUMN is_favourite INTEGER NOT NULL DEFAULT 0;
-    ALTER TABLE chats ADD COLUMN is_low_priority INTEGER NOT NULL DEFAULT 0;
-",
-];
+    -- Starred messages (a copy, so they show without loading the chat).
+    CREATE TABLE starred (
+        account_id TEXT NOT NULL,
+        chat_id TEXT NOT NULL,
+        event_id TEXT NOT NULL,
+        network TEXT NOT NULL,
+        chat_name TEXT,
+        sender_name TEXT,
+        is_own INTEGER NOT NULL,
+        timestamp_ms INTEGER NOT NULL,
+        body TEXT NOT NULL,
+        starred_ms INTEGER NOT NULL,
+        PRIMARY KEY (account_id, chat_id, event_id)
+    ) WITHOUT ROWID;
+    -- Messages deleted for the user only, where the network can't (Matrix).
+    CREATE TABLE hidden (
+        account_id TEXT NOT NULL,
+        chat_id TEXT NOT NULL,
+        event_id TEXT NOT NULL,
+        PRIMARY KEY (account_id, chat_id, event_id)
+    ) WITHOUT ROWID;
+"];
 
 /// Lets bursts of writes (initial sync, history import) settle before subscriptions query again.
 const REFRESH_DELAY: Duration = Duration::from_millis(100);
@@ -182,6 +201,18 @@ impl Inbox {
         before_ms: Option<u64>,
         limit: u32,
     ) -> Result<MessageSearchPage, CoreError> {
+        self.search_in(networks, None, text, before_ms, limit).await
+    }
+
+    /// Like [`Self::search_messages`], only in chat `chat_id` when given (pass its network).
+    pub(crate) async fn search_in(
+        &self,
+        networks: Vec<Arc<dyn Network>>,
+        chat_id: Option<String>,
+        text: &str,
+        before_ms: Option<u64>,
+        limit: u32,
+    ) -> Result<MessageSearchPage, CoreError> {
         let Some(expression) = search::match_expression(text) else {
             return Ok(MessageSearchPage {
                 hits: Vec::new(),
@@ -194,6 +225,7 @@ impl Inbox {
             expression,
             before_ms: before_ms.map(|ms| i64::try_from(ms).unwrap_or(i64::MAX)),
             limit: limit + 1,
+            chat_id,
         };
         let results = futures_util::future::join_all(networks.iter().map(|network| {
             let query = &query;
@@ -716,6 +748,130 @@ fn escape_like(text: &str) -> String {
         escaped.push(c);
     }
     escaped
+}
+
+/// Starred and hidden messages.
+impl Inbox {
+    pub(crate) async fn star(&self, message: StarredMessage) -> Result<(), CoreError> {
+        let body = serde_json::to_string(&message.body)
+            .map_err(|e| CoreError::storage(format!("cannot keep the message: {e}")))?;
+        self.db
+            .call(move |conn| {
+                conn.execute(
+                    "INSERT OR REPLACE INTO starred (account_id, chat_id, event_id, network,
+                         chat_name, sender_name, is_own, timestamp_ms, body, starred_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    params![
+                        message.chat.account_id,
+                        message.chat.id,
+                        message.event_id,
+                        network_name(message.chat.network),
+                        message.chat_name,
+                        message.sender_name,
+                        message.is_own,
+                        i64::try_from(message.timestamp_ms).unwrap_or(i64::MAX),
+                        body,
+                        chrono::Utc::now().timestamp_millis(),
+                    ],
+                )
+            })
+            .await
+            .map(drop)
+    }
+
+    pub(crate) async fn unstar(&self, chat: ChatRef, event_id: String) -> Result<(), CoreError> {
+        self.db
+            .call(move |conn| {
+                conn.execute(
+                    "DELETE FROM starred WHERE account_id = ?1 AND chat_id = ?2 AND event_id = ?3",
+                    params![chat.account_id, chat.id, event_id],
+                )
+            })
+            .await
+            .map(drop)
+    }
+
+    /// Starred messages, newest first; of one chat, or of all.
+    pub(crate) async fn starred(
+        &self,
+        chat: Option<ChatRef>,
+    ) -> Result<Vec<StarredMessage>, CoreError> {
+        self.db
+            .call(move |conn| {
+                let (account, id) = chat
+                    .map(|c| (Some(c.account_id), Some(c.id)))
+                    .unwrap_or((None, None));
+                let mut stmt = conn.prepare_cached(
+                    "SELECT account_id, chat_id, event_id, network, chat_name, sender_name, is_own,
+                            timestamp_ms, body
+                     FROM starred
+                     WHERE (?1 IS NULL OR account_id = ?1) AND (?2 IS NULL OR chat_id = ?2)
+                     ORDER BY timestamp_ms DESC LIMIT 500",
+                )?;
+                let rows = stmt
+                    .query_map(params![account, id], |row| {
+                        let body: String = row.get(8)?;
+                        Ok((
+                            ChatRef {
+                                account_id: row.get(0)?,
+                                network: network_kind(row, 3)?,
+                                id: row.get(1)?,
+                            },
+                            row.get::<_, String>(2)?,
+                            row.get::<_, Option<String>>(4)?,
+                            row.get::<_, Option<String>>(5)?,
+                            row.get::<_, bool>(6)?,
+                            row.get::<_, i64>(7)?,
+                            body,
+                        ))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(rows
+                    .into_iter()
+                    .filter_map(
+                        |(chat, event_id, chat_name, sender_name, is_own, ts, body)| {
+                            Some(StarredMessage {
+                                chat,
+                                chat_name,
+                                event_id,
+                                sender_name,
+                                is_own,
+                                timestamp_ms: u64::try_from(ts).unwrap_or(0),
+                                body: serde_json::from_str(&body).ok()?,
+                            })
+                        },
+                    )
+                    .collect())
+            })
+            .await
+    }
+
+    /// Hides a message from the user (deleted for them only).
+    pub(crate) async fn hide(&self, chat: ChatRef, event_id: String) -> Result<(), CoreError> {
+        self.db
+            .call(move |conn| {
+                conn.execute(
+                    "INSERT OR IGNORE INTO hidden (account_id, chat_id, event_id) VALUES (?1, ?2, ?3)",
+                    params![chat.account_id, chat.id, event_id],
+                )
+            })
+            .await
+            .map(drop)
+    }
+
+    pub(crate) async fn hidden(&self, chat: ChatRef) -> Result<Vec<String>, CoreError> {
+        self.db
+            .call(move |conn| {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT event_id FROM hidden WHERE account_id = ?1 AND chat_id = ?2",
+                )?;
+                stmt.query_map(params![chat.account_id, chat.id], |row| {
+                    row.get::<_, String>(0)
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .await
+    }
 }
 
 #[cfg(test)]

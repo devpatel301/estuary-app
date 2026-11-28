@@ -136,6 +136,7 @@ fn child(account_id: &Arc<str>, room: &SpaceRoom) -> SpaceChild {
         avatar_url: room.avatar_url.as_ref().map(ToString::to_string),
         member_count: room.num_joined_members,
         is_space: room.room_type == Some(RoomType::Space),
+        suggested: room.suggested,
         children_count: room.children_count,
         membership: match room.state {
             Some(RoomState::Joined) => Membership::Joined,

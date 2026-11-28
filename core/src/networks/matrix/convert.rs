@@ -22,6 +22,20 @@ use crate::api::types::{
     TimelineItem, TimelineItemContent,
 };
 
+/// The plain text of a text message (for thread summaries and previews).
+pub(super) fn plain_text(body: &MessageBody) -> Option<String> {
+    match body {
+        MessageBody::Text { text, .. }
+        | MessageBody::Emote { text, .. }
+        | MessageBody::Notice { text, .. } => Some(text.clone()),
+        MessageBody::Media { caption, .. } if !caption.is_empty() => Some(caption.clone()),
+        MessageBody::Poll { question, .. } => Some(question.clone()),
+        MessageBody::Location { description, .. } => description.clone(),
+        MessageBody::Contact { contacts } => contacts.first().map(|c| c.name.clone()),
+        _ => None,
+    }
+}
+
 /// A message's formatted body as sanitized HTML: only the tags and attributes the Matrix spec
 /// suggests (no scripts, styles, event handlers or unknown tags; links limited to safe schemes),
 /// without the reply fallback.
@@ -161,7 +175,35 @@ fn timeline_event(event: &EventTimelineItem, own: Option<&UserId>, names: &Names
         event.content(),
         SdkContent::MsgLike(m) if matches!(m.kind, MsgLikeKind::Redacted)
     );
+    let thread = match event.content() {
+        SdkContent::MsgLike(m) => m.thread_summary.as_ref().map(|summary| {
+            let latest = match &summary.latest_event {
+                TimelineDetails::Ready(latest) => Some(latest),
+                _ => None,
+            };
+            crate::api::types::ThreadInfo {
+                replies: summary.num_replies,
+                latest_sender: latest.map(|e| {
+                    display_name(&e.sender_profile)
+                        .unwrap_or_else(|| e.sender.localpart().to_owned())
+                }),
+                latest_text: latest.and_then(|e| match event_content(&e.content) {
+                    EventContent::Message { body } => plain_text(&body),
+                    EventContent::State { .. } => None,
+                }),
+            }
+        }),
+        _ => None,
+    };
+    let thread_root = match event.content() {
+        SdkContent::MsgLike(m) => m.thread_root.as_ref().map(ToString::to_string),
+        _ => None,
+    };
     TimelineEvent {
+        thread,
+        thread_root,
+        local_id: event.transaction_id().map(ToString::to_string),
+        link_preview: None,
         reactions,
         can_edit: event.is_editable(),
         can_delete: event.is_own() && !redacted,
@@ -274,6 +316,28 @@ pub(super) fn poll_body(
             ended,
             can_end: own_poll && !ended,
         }),
+    }
+}
+
+/// A place from its `geo:` URI (`geo:lat,lon[,alt][;u=…]`); the body describes it unless it is
+/// the usual "Location was shared at geo:…" fallback.
+fn location_body(geo_uri: &str, body: &str) -> MessageBody {
+    let coordinates = geo_uri.strip_prefix("geo:").and_then(|rest| {
+        let mut parts = rest.split(';').next()?.split(',');
+        let latitude = parts.next()?.trim().parse::<f64>().ok()?;
+        let longitude = parts.next()?.trim().parse::<f64>().ok()?;
+        Some((latitude, longitude))
+    });
+    match coordinates {
+        Some((latitude, longitude)) => MessageBody::Location {
+            latitude,
+            longitude,
+            description: Some(body.trim())
+                .filter(|b| !b.is_empty() && !b.contains("geo:"))
+                .map(str::to_owned),
+            live_until_ms: None,
+        },
+        None => media(MediaKind::Location, body),
     }
 }
 
@@ -420,7 +484,7 @@ pub(super) fn msgtype_body(msgtype: &MessageType) -> MessageBody {
             media.size = info.and_then(|i| i.size).map(u64::from);
             media_body(MediaKind::File, c.caption(), media)
         }
-        MessageType::Location(c) => media(MediaKind::Location, &c.body),
+        MessageType::Location(c) => location_body(&c.geo_uri, &c.body),
         // Verification requests and custom msgtypes all carry a fallback body.
         other => MessageBody::Text {
             text: other.body().to_owned(),
@@ -446,7 +510,28 @@ fn message_body(kind: &MsgLikeKind) -> MessageBody {
         MsgLikeKind::Other(other) => MessageBody::Unsupported {
             event_type: other.event_type().to_string(),
         },
-        MsgLikeKind::LiveLocation(_) => media(MediaKind::Location, ""),
+        MsgLikeKind::LiveLocation(state) => {
+            let until = millis(state.ts())
+                .saturating_add(u64::try_from(state.timeout().as_millis()).unwrap_or(u64::MAX));
+            let description = state.description().unwrap_or_default();
+            match state.latest_location() {
+                Some(latest) => match location_body(latest.geo_uri(), description) {
+                    MessageBody::Location {
+                        latitude,
+                        longitude,
+                        description,
+                        ..
+                    } => MessageBody::Location {
+                        latitude,
+                        longitude,
+                        description,
+                        live_until_ms: Some(if state.is_live() { until } else { 1 }),
+                    },
+                    other => other,
+                },
+                None => media(MediaKind::Location, description),
+            }
+        }
     }
 }
 

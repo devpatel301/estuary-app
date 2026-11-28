@@ -8,7 +8,7 @@ use whatsapp_rust::{
     wacore_binary::JidExt,
 };
 
-use super::messages::{StoredBody, StoredMedia, StoredMediaInfo};
+use super::messages::{StoredBody, StoredContact, StoredLinkPreview, StoredMedia, StoredMediaInfo};
 use crate::api::types::{MediaInfo, MediaKind, MessageBody, PollAnswer, PollInfo};
 
 /// Separates the parts of a WhatsApp media source: `[t␟]chat␟id`.
@@ -93,6 +93,8 @@ pub(crate) enum Incoming {
     Edit { target: String, body: StoredBody },
     /// The sender deleted their message `target` for everyone.
     Revoke { target: String },
+    /// The sender pinned or unpinned message `target` for everyone.
+    Pin { target: String, pinned: bool },
     /// The sender voted in poll `poll` (encrypted with the poll's secret).
     PollVote {
         poll: String,
@@ -125,6 +127,15 @@ pub(crate) fn incoming(message: &wa::Message) -> Incoming {
                 None => Incoming::Ignore,
             },
             _ => Incoming::Ignore,
+        };
+    }
+    if let Some(pin) = base.pin_in_chat_message.as_option()
+        && let Some(target) = pin.key.as_option().and_then(|key| key.id.clone())
+    {
+        use wa::message::pin_in_chat_message::Type;
+        return Incoming::Pin {
+            target,
+            pinned: matches!(pin.r#type, Some(Type::PinForAll)),
         };
     }
     if let Some(update) = base.poll_update_message.as_option()
@@ -204,7 +215,7 @@ pub(crate) fn quote(message: &wa::Message) -> Option<Quote> {
 /// Plain text standing for `body` inside a reply's quote.
 pub(crate) fn quote_text(body: &StoredBody) -> String {
     match body {
-        StoredBody::Text { text } => text.clone(),
+        StoredBody::Text { text, .. } => text.clone(),
         StoredBody::Media { caption, kind, .. } => caption.clone().unwrap_or_else(|| {
             match kind {
                 StoredMedia::Image => "Photo",
@@ -218,8 +229,30 @@ pub(crate) fn quote_text(body: &StoredBody) -> String {
             .to_owned()
         }),
         StoredBody::Poll { question, .. } => question.clone(),
+        StoredBody::Location { name, address, .. } => name
+            .clone()
+            .or_else(|| address.clone())
+            .unwrap_or_else(|| "Location".to_owned()),
+        StoredBody::Contacts { contacts } => contacts
+            .first()
+            .and_then(|c| c.name.clone())
+            .map_or_else(|| "Contact".to_owned(), |n| format!("Contact: {n}")),
         StoredBody::Pending | StoredBody::Revoked | StoredBody::Unsupported { .. } => String::new(),
     }
+}
+
+/// The link preview the sender attached to a text message.
+fn link_preview(base: &wa::Message) -> Option<StoredLinkPreview> {
+    let m = base.extended_text_message.as_option()?;
+    let url = m.matched_text.clone().filter(|u| !u.is_empty())?;
+    let title = m.title.clone().filter(|t| !t.trim().is_empty());
+    let description = m.description.clone().filter(|d| !d.trim().is_empty());
+    (title.is_some() || description.is_some()).then(|| StoredLinkPreview {
+        url,
+        title,
+        description,
+        thumbnail: m.jpeg_thumbnail.clone().filter(|t| !t.is_empty()),
+    })
 }
 
 /// The displayable content of a message, or `None` for messages that are not shown on their own
@@ -229,6 +262,7 @@ pub(crate) fn body(message: &wa::Message) -> Option<StoredBody> {
     if let Some(text) = base.text_content() {
         return Some(StoredBody::Text {
             text: text.to_owned(),
+            preview: link_preview(base),
         });
     }
     let info = media_info(message);
@@ -258,19 +292,58 @@ pub(crate) fn body(message: &wa::Message) -> Option<StoredBody> {
         return media(StoredMedia::Sticker, None);
     }
     if let Some(m) = base.location_message.as_option() {
+        if let (Some(latitude), Some(longitude)) = (m.degrees_latitude, m.degrees_longitude) {
+            return Some(StoredBody::Location {
+                latitude,
+                longitude,
+                name: m.name.clone().filter(|s| !s.trim().is_empty()),
+                address: m.address.clone().filter(|s| !s.trim().is_empty()),
+                live: false,
+            });
+        }
         return media(
             StoredMedia::Location,
             m.name.as_ref().or(m.address.as_ref()),
         );
     }
-    if base.live_location_message.is_set() {
+    if let Some(m) = base.live_location_message.as_option() {
+        if let (Some(latitude), Some(longitude)) = (m.degrees_latitude, m.degrees_longitude) {
+            return Some(StoredBody::Location {
+                latitude,
+                longitude,
+                name: m.caption.clone().filter(|s| !s.trim().is_empty()),
+                address: None,
+                live: true,
+            });
+        }
         return media(StoredMedia::Location, None);
     }
     if let Some(m) = base.contact_message.as_option() {
+        if let Some(vcard) = m.vcard.clone() {
+            return Some(StoredBody::Contacts {
+                contacts: vec![StoredContact {
+                    name: m.display_name.clone(),
+                    vcard,
+                }],
+            });
+        }
         return media(StoredMedia::Contact, m.display_name.as_ref());
     }
-    if base.contacts_array_message.is_set() {
-        return media(StoredMedia::Contact, None);
+    if let Some(m) = base.contacts_array_message.as_option() {
+        let contacts: Vec<StoredContact> = m
+            .contacts
+            .iter()
+            .filter_map(|c| {
+                Some(StoredContact {
+                    name: c.display_name.clone(),
+                    vcard: c.vcard.clone()?,
+                })
+            })
+            .collect();
+        if !contacts.is_empty() {
+            return Some(StoredBody::Contacts { contacts });
+        }
+        return media(StoredMedia::Contact, m.display_name.as_ref());
     }
     for poll in [
         &base.poll_creation_message,
@@ -315,7 +388,7 @@ fn unsupported_kind(message: &wa::Message) -> Option<&'static str> {
 /// The unified view of a stored body; `at` (chat, message id) makes its file downloadable.
 pub(crate) fn message_body(body: &StoredBody, at: Option<(&str, &str)>) -> MessageBody {
     match body {
-        StoredBody::Text { text } => MessageBody::Text {
+        StoredBody::Text { text, .. } => MessageBody::Text {
             text: text.clone(),
             html: super::markup::to_html(text),
         },
@@ -384,6 +457,28 @@ pub(crate) fn message_body(body: &StoredBody, at: Option<(&str, &str)>) -> Messa
             }),
         },
         StoredBody::Pending => MessageBody::UnableToDecrypt,
+        StoredBody::Location {
+            latitude,
+            longitude,
+            name,
+            address,
+            live,
+        } => MessageBody::Location {
+            // WhatsApp's live locations update on the phone only: 0 = live, end unknown.
+            live_until_ms: live.then_some(0),
+            latitude: *latitude,
+            longitude: *longitude,
+            description: match (name, address) {
+                (Some(name), Some(address)) => Some(format!("{name}\n{address}")),
+                (name, address) => name.clone().or_else(|| address.clone()),
+            },
+        },
+        StoredBody::Contacts { contacts } => MessageBody::Contact {
+            contacts: contacts
+                .iter()
+                .map(|c| crate::vcard::parse(&c.vcard, c.name.as_deref()))
+                .collect(),
+        },
         StoredBody::Revoked => MessageBody::Redacted,
         StoredBody::Unsupported { kind } => MessageBody::Unsupported {
             event_type: kind.clone(),
@@ -480,7 +575,10 @@ mod tests {
         };
         assert_eq!(
             incoming(&text),
-            Incoming::New(StoredBody::Text { text: "hi".into() })
+            Incoming::New(StoredBody::Text {
+                text: "hi".into(),
+                preview: None
+            })
         );
 
         let revoke = wa::Message {

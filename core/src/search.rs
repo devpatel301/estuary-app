@@ -35,6 +35,8 @@ pub(crate) struct MessageQuery {
     pub(crate) before_ms: Option<i64>,
     /// At most this many matches, newest first.
     pub(crate) limit: u32,
+    /// Only in this chat.
+    pub(crate) chat_id: Option<String>,
 }
 
 /// One message matching a [`MessageQuery`].

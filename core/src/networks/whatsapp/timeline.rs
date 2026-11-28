@@ -193,6 +193,7 @@ impl NetworkTimeline for WhatsAppTimeline {
                             own.as_deref(),
                         );
                         count_votes(&mut new_items, &votes, own.as_deref());
+                        show_mentions(&store, &mut new_items).await;
                         let diffs = if first {
                             vec![TimelineDiff::Reset {
                                 items: new_items.clone(),
@@ -265,14 +266,56 @@ impl NetworkTimeline for WhatsAppTimeline {
         Ok(!more)
     }
 
-    async fn send_text(&self, body: String) -> Result<(), CoreError> {
-        self.network()?.send_text(&self.chat, body, None).await
+    async fn send_text(
+        &self,
+        body: String,
+        mentions: Vec<crate::api::types::Mention>,
+    ) -> Result<(), CoreError> {
+        self.network()?
+            .send_text(&self.chat, body, None, &mentions)
+            .await
     }
 
-    async fn send_reply(&self, body: String, in_reply_to: &str) -> Result<(), CoreError> {
+    async fn send_reply(
+        &self,
+        body: String,
+        in_reply_to: &str,
+        mentions: Vec<crate::api::types::Mention>,
+    ) -> Result<(), CoreError> {
         self.network()?
-            .send_text(&self.chat, body, Some(in_reply_to))
+            .send_text(&self.chat, body, Some(in_reply_to), &mentions)
             .await
+    }
+
+    async fn retry_send(&self, local_id: &str) -> Result<(), CoreError> {
+        self.network()?.retry_send(&self.chat, local_id).await
+    }
+
+    async fn discard_send(&self, local_id: &str) -> Result<(), CoreError> {
+        self.store.delete_message(&self.chat, local_id).await
+    }
+
+    async fn pin(&self, event_id: &str, pinned: bool) -> Result<(), CoreError> {
+        self.network()?.pin(&self.chat, event_id, pinned).await
+    }
+
+    async fn pinned(&self) -> Result<Vec<crate::api::types::PinnedMessage>, CoreError> {
+        self.network()?.pinned(&self.chat).await
+    }
+
+    async fn edit_history(
+        &self,
+        event_id: &str,
+    ) -> Result<Vec<crate::api::types::EditVersion>, CoreError> {
+        self.network()?.edit_history(&self.chat, event_id).await
+    }
+
+    async fn members(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<crate::api::types::Member>, CoreError> {
+        self.network()?.members(&self.chat, query, limit).await
     }
 
     async fn mark_as_read(&self) -> Result<(), CoreError> {
@@ -299,13 +342,44 @@ impl NetworkTimeline for WhatsAppTimeline {
         self.network()?.send_media(&self.chat, upload).await
     }
 
+    async fn send_location(
+        &self,
+        latitude: f64,
+        longitude: f64,
+        description: Option<String>,
+    ) -> Result<(), CoreError> {
+        self.network()?
+            .send_location(&self.chat, latitude, longitude, description)
+            .await
+    }
+
+    async fn send_contact(&self, name: String, vcard: String) -> Result<(), CoreError> {
+        self.network()?.send_contact(&self.chat, name, vcard).await
+    }
+
+    async fn send_private_reply(
+        &self,
+        body: String,
+        from_chat: String,
+        event_id: String,
+    ) -> Result<(), CoreError> {
+        self.network()?
+            .send_private_reply(&self.chat, body, &from_chat, &event_id)
+            .await
+    }
+
     async fn toggle_reaction(&self, event_id: &str, key: &str) -> Result<(), CoreError> {
         self.network()?
             .toggle_reaction(&self.chat, event_id, key)
             .await
     }
 
-    async fn edit(&self, event_id: &str, body: String) -> Result<(), CoreError> {
+    async fn edit(
+        &self,
+        event_id: &str,
+        body: String,
+        _mentions: Vec<crate::api::types::Mention>,
+    ) -> Result<(), CoreError> {
         self.network()?.edit_text(&self.chat, event_id, body).await
     }
 
@@ -474,6 +548,69 @@ fn build_items(
     items
 }
 
+/// "@919876543210" in texts as "@Name" (bold), for people we know.
+async fn show_mentions(store: &MessageStore, items: &mut [TimelineItem]) {
+    let numbers_in = |text: &str| -> Vec<String> {
+        text.match_indices('@')
+            .filter_map(|(at, _)| {
+                let digits: String = text[at + 1..]
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect();
+                (digits.len() >= 5).then_some(digits)
+            })
+            .collect()
+    };
+    let mut numbers: Vec<String> = Vec::new();
+    for item in items.iter() {
+        if let TimelineItemContent::Event { event } = &item.content
+            && let EventContent::Message {
+                body: MessageBody::Text { text, .. },
+            } = &event.content
+        {
+            numbers.extend(numbers_in(text));
+        }
+    }
+    if numbers.is_empty() {
+        return;
+    }
+    numbers.sort();
+    numbers.dedup();
+    let names: HashMap<String, String> = store
+        .names_by_number(numbers)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    if names.is_empty() {
+        return;
+    }
+    for item in items {
+        let TimelineItemContent::Event { event } = &mut item.content else {
+            continue;
+        };
+        let EventContent::Message {
+            body: MessageBody::Text { text, html },
+        } = &mut event.content
+        else {
+            continue;
+        };
+        let found: Vec<String> = numbers_in(text)
+            .into_iter()
+            .filter(|n| names.contains_key(n))
+            .collect();
+        if found.is_empty() {
+            continue;
+        }
+        let mut shown = html.take().unwrap_or_else(|| super::markup::escape(text));
+        for number in found {
+            let name = super::markup::escape(&names[&number]);
+            shown = shown.replace(&format!("@{number}"), &format!("<b>@{name}</b>"));
+        }
+        *html = Some(shown);
+    }
+}
+
 /// Fills in polls' vote counts (and the user's own choice).
 fn count_votes(
     items: &mut [TimelineItem],
@@ -579,6 +716,22 @@ fn event(
             && matches!(row.body, StoredBody::Text { .. })
             && chrono::Utc::now().timestamp_millis() - row.timestamp_ms < EDIT_WINDOW_MS,
         can_delete: row.from_me && sent && shown,
+        thread: None,
+        thread_root: None,
+        local_id: matches!(row.status, Status::Sending | Status::Failed).then(|| row.id.clone()),
+        link_preview: match &row.body {
+            StoredBody::Text {
+                preview: Some(p), ..
+            } => Some(crate::api::types::LinkPreview {
+                url: p.url.clone(),
+                title: p.title.clone(),
+                description: p.description.clone(),
+                site_name: None,
+                image_url: None,
+                image: p.thumbnail.clone(),
+            }),
+            _ => None,
+        },
         sender_avatar: (!row.from_me).then(|| {
             row.sender_phone
                 .clone()
@@ -604,7 +757,10 @@ mod tests {
             sender_phone: None,
             from_me: false,
             timestamp_ms,
-            body: StoredBody::Text { text: id.into() },
+            body: StoredBody::Text {
+                text: id.into(),
+                preview: None,
+            },
             edited: false,
             status: Status::Received,
             error: None,

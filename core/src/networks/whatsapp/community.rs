@@ -165,6 +165,7 @@ impl CommunityView {
                 avatar_url: Some(group.id.clone()),
                 member_count: group.members.map_or(0, u64::from),
                 is_space: false,
+                suggested: false,
                 children_count: 0,
                 membership: if joined {
                     Membership::Joined

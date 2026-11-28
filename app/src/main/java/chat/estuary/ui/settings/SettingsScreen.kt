@@ -1,0 +1,457 @@
+package chat.estuary.ui.settings
+
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import chat.estuary.EstuaryApplication
+import chat.estuary.R
+import chat.estuary.core.Account
+import chat.estuary.core.AccountDetails
+import chat.estuary.core.ConnectionState
+import chat.estuary.core.CoreException
+import chat.estuary.core.CoreHolder
+import chat.estuary.core.CoreState
+import chat.estuary.core.NetworkKind
+import chat.estuary.core.userMessage
+import chat.estuary.ui.common.InitialsAvatar
+import chat.estuary.ui.common.coreViewModel
+import chat.estuary.ui.common.networkName
+import chat.estuary.ui.theme.ColorSource
+import chat.estuary.ui.theme.SeedPresets
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+class SettingsViewModel(private val holder: CoreHolder) : ViewModel() {
+
+    val accounts: StateFlow<List<Account>> = holder.state
+        .map { (it as? CoreState.Running)?.accounts.orEmpty() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _signingOut = MutableStateFlow<Set<String>>(emptySet())
+
+    /** Ids of accounts with a sign-out in flight. */
+    val signingOut: StateFlow<Set<String>> = _signingOut.asStateFlow()
+
+    private val _errors = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    /** Last sign-out error per account id. */
+    val errors: StateFlow<Map<String, String>> = _errors.asStateFlow()
+
+    /** The account disappears from [accounts] once done; without accounts the app shows onboarding. */
+    fun signOut(accountId: String) {
+        if (accountId in _signingOut.value) return
+        _signingOut.update { it + accountId }
+        _errors.update { it - accountId }
+        viewModelScope.launch {
+            try {
+                holder.get().signOut(accountId)
+            } catch (e: CoreException) {
+                _errors.update { it + (accountId to e.userMessage()) }
+            } finally {
+                _signingOut.update { it - accountId }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(
+    onBack: () -> Unit,
+    onAddAccount: () -> Unit,
+    onRelinkWhatsApp: (accountId: String) -> Unit,
+    onOpenDiagnostics: () -> Unit,
+    onOpenAppearance: () -> Unit,
+    onOpenSecurity: (accountId: String) -> Unit,
+    onOpenProfile: (accountId: String, network: NetworkKind) -> Unit = { _, _ -> },
+    modifier: Modifier = Modifier,
+    onOpenPrivacy: (accountId: String, network: NetworkKind) -> Unit = { _, _ -> },
+    onOpenStarred: () -> Unit = {},
+    onOpenAbout: () -> Unit = {},
+) {
+    val viewModel = coreViewModel { SettingsViewModel(it) }
+    val accounts by viewModel.accounts.collectAsStateWithLifecycle()
+    val signingOut by viewModel.signingOut.collectAsStateWithLifecycle()
+    val errors by viewModel.errors.collectAsStateWithLifecycle()
+    var expanded by rememberSaveable { mutableStateOf<String?>(null) }
+    var confirmSignOut by rememberSaveable { mutableStateOf<String?>(null) }
+
+    Scaffold(
+        modifier = modifier,
+        topBar = {
+            TopAppBar(
+                title = { Text(stringResource(R.string.settings_title)) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back))
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            SectionTitle(stringResource(R.string.settings_accounts))
+            SettingsCard {
+                accounts.forEachIndexed { index, account ->
+                    if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                    AccountRow(
+                        account = account,
+                        expanded = expanded == account.id,
+                        onToggle = { expanded = if (expanded == account.id) null else account.id },
+                        signingOut = account.id in signingOut,
+                        error = errors[account.id],
+                        onRelink = { onRelinkWhatsApp(account.id) },
+                        onSecurity = { onOpenSecurity(account.id) },
+                        onProfile = { onOpenProfile(account.id, account.network) },
+                        onPrivacy = { onOpenPrivacy(account.id, account.network) },
+                        onSignOut = { confirmSignOut = account.id },
+                    )
+                }
+                if (accounts.isNotEmpty()) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.settings_add_account)) },
+                    leadingContent = { Icon(Icons.Default.Add, contentDescription = null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable(onClick = onAddAccount),
+                )
+            }
+
+            SectionTitle(stringResource(R.string.settings_appearance))
+            SettingsCard {
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.settings_appearance_open)) },
+                    supportingContent = { Text(stringResource(R.string.settings_appearance_summary)) },
+                    leadingContent = { Icon(painterResource(R.drawable.ic_palette), contentDescription = null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable(onClick = onOpenAppearance),
+                )
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.starred_title)) },
+                    supportingContent = { Text(stringResource(R.string.starred_summary)) },
+                    leadingContent = { Icon(Icons.Default.Star, contentDescription = null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable(onClick = onOpenStarred),
+                )
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.about_title)) },
+                    supportingContent = { Text(stringResource(R.string.about_summary)) },
+                    leadingContent = { Icon(Icons.Default.Info, contentDescription = null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable(onClick = onOpenAbout),
+                )
+            }
+
+            SectionTitle(stringResource(R.string.settings_background))
+            SettingsCard { BackgroundAccessRows() }
+
+            SectionTitle(stringResource(R.string.settings_about))
+            SettingsCard {
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.settings_diagnostics)) },
+                    supportingContent = { Text(stringResource(R.string.settings_diagnostics_summary)) },
+                    leadingContent = { Icon(Icons.Default.Info, contentDescription = null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable(onClick = onOpenDiagnostics),
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+
+    val pending = confirmSignOut?.let { id -> accounts.firstOrNull { it.id == id } }
+    if (pending != null) {
+        AlertDialog(
+            onDismissRequest = { confirmSignOut = null },
+            title = {
+                Text(
+                    when (pending.network) {
+                        NetworkKind.MATRIX -> stringResource(R.string.settings_sign_out_title_matrix, pending.userId)
+                        NetworkKind.WHATS_APP -> stringResource(R.string.settings_unlink_title_whatsapp, pending.userId)
+                    },
+                )
+            },
+            text = {
+                Text(
+                    when (pending.network) {
+                        NetworkKind.MATRIX -> stringResource(R.string.settings_sign_out_message)
+                        NetworkKind.WHATS_APP -> stringResource(R.string.settings_unlink_message)
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmSignOut = null
+                    viewModel.signOut(pending.id)
+                }) { Text(signOutLabel(pending.network)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmSignOut = null }) { Text(stringResource(R.string.action_cancel)) }
+            },
+        )
+    }
+}
+
+/** An account in one line (avatar, name, network and status); tap to show details and actions. */
+@Composable
+private fun AccountRow(
+    account: Account,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    signingOut: Boolean,
+    error: String?,
+    onRelink: () -> Unit,
+    onSecurity: () -> Unit,
+    onSignOut: () -> Unit,
+    onProfile: () -> Unit = {},
+    onPrivacy: () -> Unit = {},
+) {
+    val chevron by animateFloatAsState(if (expanded) 180f else 0f, label = "chevron")
+    Column {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggle)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+        ) {
+            InitialsAvatar(
+                name = account.displayName ?: account.userId,
+                id = account.userId,
+                size = 44.dp,
+                network = account.network,
+            )
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    account.displayName ?: account.userId,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    StatusDot(account.connection)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (account.displayName != null) account.userId else networkName(account.network),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Icon(
+                Icons.Default.KeyboardArrowDown,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.rotate(chevron),
+            )
+        }
+        AnimatedVisibility(expanded) {
+            Column(Modifier.padding(start = 74.dp, end = 16.dp, bottom = 8.dp)) {
+                Detail(stringResource(R.string.settings_network), networkName(account.network))
+                if (account.displayName != null) Detail(stringResource(R.string.settings_address), account.userId)
+                when (val details = account.details) {
+                    is AccountDetails.Matrix -> {
+                        Detail(stringResource(R.string.settings_homeserver), details.homeserverUrl)
+                        Detail(stringResource(R.string.settings_device), details.deviceId)
+                    }
+                    is AccountDetails.WhatsApp -> if (details.deviceId != 0u) {
+                        Detail(stringResource(R.string.settings_linked_device), details.deviceId.toString())
+                    }
+                }
+                Detail(stringResource(R.string.settings_connection), connectionLabel(account.connection))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = 4.dp),
+                ) {
+                    if (account.connection !is ConnectionState.SignedOut) {
+                        TextButton(onClick = onProfile) {
+                            Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.profile_title))
+                        }
+                        TextButton(onClick = onPrivacy) {
+                            Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.privacy_title))
+                        }
+                    }
+                    if (account.network == NetworkKind.MATRIX) {
+                        TextButton(onClick = onSecurity) {
+                            Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.settings_security))
+                        }
+                    }
+                    if (account.network == NetworkKind.WHATS_APP && account.connection is ConnectionState.SignedOut) {
+                        TextButton(onClick = onRelink) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.settings_relink))
+                        }
+                    }
+                    if (signingOut) {
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    } else {
+                        TextButton(onClick = onSignOut) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ExitToApp,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(signOutLabel(account.network), color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+                error?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Detail(label: String, value: String) {
+    Column(Modifier.padding(vertical = 4.dp)) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@Composable
+private fun StatusDot(connection: ConnectionState) {
+    val colors = MaterialTheme.colorScheme
+    val color = when (connection) {
+        ConnectionState.Connected -> Color(0xFF2E9E5B)
+        ConnectionState.Connecting, ConnectionState.Offline -> colors.outline
+        is ConnectionState.SignedOut, is ConnectionState.Error -> colors.error
+    }
+    Box(Modifier.size(8.dp).background(color, CircleShape))
+}
+
+@Composable
+private fun SettingsCard(content: @Composable () -> Unit) {
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column { content() }
+    }
+}
+
+@Composable
+private fun signOutLabel(network: NetworkKind): String = when (network) {
+    NetworkKind.MATRIX -> stringResource(R.string.settings_sign_out)
+    NetworkKind.WHATS_APP -> stringResource(R.string.settings_unlink)
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.fillMaxWidth().padding(start = 8.dp, top = 12.dp),
+    )
+}
+
+@Composable
+private fun connectionLabel(state: ConnectionState): String = when (state) {
+    ConnectionState.Connected -> stringResource(R.string.connection_connected)
+    ConnectionState.Connecting -> stringResource(R.string.connection_connecting)
+    ConnectionState.Offline -> stringResource(R.string.connection_offline)
+    is ConnectionState.SignedOut -> stringResource(R.string.connection_signed_out)
+    is ConnectionState.Error -> stringResource(R.string.connection_error, state.message)
+}

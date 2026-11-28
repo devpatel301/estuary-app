@@ -6,6 +6,11 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Scanning QR codes (matrix.to and WhatsApp links); asked for when the scanner opens. -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Sharing where you are, only when you choose to. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <!-- Sharing live location (Matrix), while the user chose to. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <!-- Voice messages; asked for the first time the record button is held. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
@@ -20,7 +25,7 @@
 
     <application
         android:name=".EstuaryApplication"
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
@@ -51,6 +56,25 @@
 
                 <data android:scheme="com.example.estuary" />
             </intent-filter>
+            <!-- Sharing from other apps: text, files, or several files. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <!-- Direct Share: recent chats in other apps' share sheets. -->
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
         <!-- Keeps the messaging connections open while the app is off screen (Android 15+ cuts
              background network within seconds). specialUse, not dataSync: dataSync is limited to
@@ -72,6 +96,10 @@
             </intent-filter>
         </receiver>
         <!-- Plays voice notes and audio; a foreground service only while something plays. -->
+        <service
+            android:name=".service.LiveLocationService"
+            android:exported="false"
+            android:foregroundServiceType="location" />
         <service
             android:name=".media.PlaybackService"
             android:exported="true"

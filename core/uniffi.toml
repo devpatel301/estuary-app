@@ -1,7 +1,7 @@
 # Kotlin binding generation settings for estuary-core.
 # Reference: https://mozilla.github.io/uniffi-rs/latest/kotlin/configuration.html
 [bindings.kotlin]
-package_name = "com.example.estuary.core"
+package_name = "chat.estuary.core"
 cdylib_name = "estuary_core"
 # Use android.system.SystemCleaner on API 34+ and JNA's cleaner below that (minSdk is 31).
 android = true
