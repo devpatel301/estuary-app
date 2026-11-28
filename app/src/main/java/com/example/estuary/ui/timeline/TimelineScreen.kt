@@ -1,5 +1,11 @@
 package com.example.estuary.ui.timeline
 
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.animation.animateColorAsState
 import android.content.Intent
 import android.content.res.Resources
 import android.provider.Settings
@@ -145,6 +151,71 @@ fun TimelineScreen(
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
     val app = context.applicationContext as EstuaryApplication
+
+    // Attachments: pick, preview (captions, editing, HD), then send in the background.
+    var attaching by remember { mutableStateOf(false) }
+    var creatingPoll by remember { mutableStateOf(false) }
+    if (creatingPoll) {
+        CreatePollDialog(
+            canHideResults = chat.network == com.example.estuary.core.NetworkKind.MATRIX,
+            onDismiss = { creatingPoll = false },
+            onCreate = { question, answers, multiple, disclosed ->
+                creatingPoll = false
+                viewModel.sendPoll(question, answers, multiple, disclosed)
+            },
+        )
+    }
+    var picked by remember { mutableStateOf<List<android.net.Uri>?>(null) }
+    var cameraUri by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<android.net.Uri?>(null) }
+    val pickMedia = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(30),
+    ) { uris -> if (uris.isNotEmpty()) picked = uris }
+    val pickFiles = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris -> if (uris.isNotEmpty()) picked = uris }
+    val takePicture = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.TakePicture(),
+    ) { ok -> if (ok) cameraUri?.let { picked = listOf(it) } }
+    val openCamera = {
+        val file = java.io.File(context.cacheDir, "core/outgoing/camera_${System.currentTimeMillis()}.jpg")
+        file.parentFile?.mkdirs()
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+        cameraUri = uri
+        takePicture.launch(uri)
+    }
+    val cameraPermission = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { granted -> if (granted) openCamera() }
+    if (attaching) {
+        AttachSheet(
+            onDismiss = { attaching = false },
+            onGallery = {
+                pickMedia.launch(
+                    androidx.activity.result.PickVisualMediaRequest(
+                        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageAndVideo,
+                    ),
+                )
+            },
+            onCamera = {
+                val granted = androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) ==
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+                if (granted) openCamera() else cameraPermission.launch(android.Manifest.permission.CAMERA)
+            },
+            onFile = { pickFiles.launch(arrayOf("*/*")) },
+            onPoll = { creatingPoll = true },
+        )
+    }
+    picked?.let { uris ->
+        com.example.estuary.ui.media.SendMediaDialog(
+            uris = uris,
+            onDismiss = { picked = null },
+            onSend = { drafts, hd ->
+                picked = null
+                com.example.estuary.ui.media.sendDrafts(app, chat, drafts, hd, state.replyTo?.eventId)
+                viewModel.cancelReply()
+            },
+        )
+    }
     val target = remember(chat, name, isDirect) { ChatTarget(chat, name, isDirect) }
     val scope = rememberCoroutineScope()
     val bubbleHint = stringResource(R.string.bubble_needs_approval)
@@ -176,7 +247,15 @@ fun TimelineScreen(
                 },
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        InitialsAvatar(name = name, id = chat.id, size = 36.dp, network = chat.network)
+                        val summary by viewModel.summary.collectAsStateWithLifecycle()
+                        InitialsAvatar(
+                            name = name,
+                            id = chat.id,
+                            size = 36.dp,
+                            network = chat.network,
+                            avatarUrl = summary?.avatarUrl,
+                            accountId = chat.accountId,
+                        )
                         Spacer(Modifier.width(12.dp))
                         Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
@@ -205,11 +284,22 @@ fun TimelineScreen(
             )
         },
         bottomBar = {
+            val typing by viewModel.typing.collectAsStateWithLifecycle()
             Composer(
                 onSend = viewModel::send,
                 inBubble = inBubble,
                 replyTo = state.replyTo,
                 onCancelReply = viewModel::cancelReply,
+                editing = state.editing,
+                onCancelEdit = viewModel::cancelEdit,
+                onTextChange = viewModel::onComposerChanged,
+                typing = typing,
+                isDirect = isDirect,
+                onAttach = { attaching = true },
+                onVoice = { recording ->
+                    com.example.estuary.ui.media.sendVoice(app, chat, recording, state.replyTo?.eventId)
+                    viewModel.cancelReply()
+                },
             )
         },
         snackbarHost = { SnackbarHost(snackbar) },
@@ -221,7 +311,7 @@ fun TimelineScreen(
             }
             return@Scaffold
         }
-        TimelineList(rows, state, padding, viewModel)
+        TimelineList(rows, state, padding, viewModel, chat)
     }
 }
 
@@ -236,6 +326,7 @@ private fun TimelineList(
     state: TimelineUiState,
     padding: PaddingValues,
     viewModel: TimelineViewModel,
+    chat: ChatRef,
 ) {
     val listState = rememberLazyListState()
     val newestFirst = remember(rows) { rows.asReversed() }
@@ -253,10 +344,54 @@ private fun TimelineList(
     }
     // The chat is on screen: new messages count as read.
     LaunchedEffect(rows.lastOrNull()?.key) { viewModel.markAsRead() }
+    // A new message at the bottom: follow it if we sent it or were already at the bottom.
+    val newest = newestFirst.firstOrNull()
+    LaunchedEffect(newest?.key) {
+        val own = (newest as? TimelineRow.Bubble)?.event?.isOwn == true
+        if (newest != null && (own || listState.firstVisibleItemIndex <= 1)) listState.animateScrollToItem(0)
+    }
+    var actionsFor by remember { mutableStateOf<TimelineEvent?>(null) }
+    var viewer by remember { mutableStateOf<com.example.estuary.ui.media.ViewerItem?>(null) }
+    viewer?.let { com.example.estuary.ui.media.MediaViewer(it, onDismiss = { viewer = null }) }
+    actionsFor?.let { event ->
+        MessageActionsSheet(
+            event = event,
+            onDismiss = { actionsFor = null },
+            onReact = { viewModel.toggleReaction(event, it) },
+            onReply = { viewModel.startReply(event) },
+            onEdit = { viewModel.startEdit(event) },
+            onDelete = { viewModel.delete(event) },
+        )
+    }
 
+    var highlighted by remember { mutableStateOf<String?>(null) }
     val scrollToEvent: (String) -> Unit = { eventId ->
         val index = newestFirst.indexOfFirst { it is TimelineRow.Bubble && it.event.eventId == eventId }
-        if (index >= 0) scope.launch { listState.animateScrollToItem(index) }
+        if (index >= 0) {
+            scope.launch {
+                listState.animateScrollToItem(index, -listState.layoutInfo.viewportSize.height / 3)
+                highlighted = eventId
+                kotlinx.coroutines.delay(HIGHLIGHT_MS)
+                if (highlighted == eventId) highlighted = null
+            }
+        }
+    }
+
+    // Opened from a search result: load older messages until it is there, then scroll to it.
+    val app = LocalContext.current.applicationContext as EstuaryApplication
+    val focus by app.pendingFocus.collectAsStateWithLifecycle()
+    LaunchedEffect(focus, rows.size, state.reachedStart, state.paginating) {
+        val (focusChat, eventId) = focus ?: return@LaunchedEffect
+        if (focusChat != chat) return@LaunchedEffect
+        val found = newestFirst.any { it is TimelineRow.Bubble && it.event.eventId == eventId }
+        when {
+            found -> {
+                app.pendingFocus.value = null
+                scrollToEvent(eventId)
+            }
+            state.reachedStart -> app.pendingFocus.value = null
+            !state.paginating -> viewModel.loadOlder()
+        }
     }
 
     LazyColumn(
@@ -283,13 +418,34 @@ private fun TimelineList(
     ) {
         items(newestFirst, key = { it.key }, contentType = { it::class }) { row ->
             when (row) {
-                is TimelineRow.Bubble -> MessageBubble(
-                    row = row,
-                    reveal = { reveal.value },
-                    revealWidth = revealWidth,
-                    onReply = viewModel::startReply,
-                    onQuoteClick = scrollToEvent,
-                )
+                is TimelineRow.Bubble -> Box(
+                    Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            animateColorAsState(
+                                if (row.event.eventId == highlighted) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                } else {
+                                    Color.Transparent
+                                },
+                                label = "highlight",
+                            ).value,
+                        ),
+                ) {
+                    MessageBubble(
+                        row = row,
+                        reveal = { reveal.value },
+                        revealWidth = revealWidth,
+                        onReply = viewModel::startReply,
+                        onQuoteClick = scrollToEvent,
+                        onLongPress = { actionsFor = it },
+                        onToggleReaction = viewModel::toggleReaction,
+                        accountId = chat.accountId,
+                        onOpenMedia = { viewer = it },
+                        onVote = viewModel::vote,
+                        onEndPoll = viewModel::endPoll,
+                    )
+                }
                 is TimelineRow.Notice -> CenteredNote(stateChangeText(row.change))
                 is TimelineRow.DateDivider -> DateChip(formatDateDivider(row.timestampMs))
                 is TimelineRow.ReadMarker -> ReadMarker()
@@ -311,9 +467,13 @@ private const val PAGINATION_THRESHOLD = 10
 /** How far the messages slide to show their times. */
 private val TIME_REVEAL_WIDTH = 72.dp
 
+/** Room left of others' messages in groups for the sender's picture. */
+private val AVATAR_SLOT = 38.dp
+
 /** How far a message is swiped to reply. */
 private val REPLY_SWIPE = 64.dp
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun MessageBubble(
     row: TimelineRow.Bubble,
@@ -321,6 +481,12 @@ private fun MessageBubble(
     revealWidth: Float,
     onReply: (TimelineEvent) -> Unit,
     onQuoteClick: (String) -> Unit,
+    onLongPress: (TimelineEvent) -> Unit,
+    onToggleReaction: (TimelineEvent, String) -> Unit,
+    accountId: String,
+    onOpenMedia: (com.example.estuary.ui.media.ViewerItem) -> Unit,
+    onVote: (TimelineEvent, List<String>) -> Unit,
+    onEndPoll: (TimelineEvent) -> Unit,
 ) {
     val event = row.event
     val own = event.isOwn
@@ -370,6 +536,16 @@ private fun MessageBubble(
                     .graphicsLayer { alpha = (-reveal() / revealWidth).coerceIn(0f, 1f) },
             )
         }
+        if (row.avatarSlot && row.groupEnd) {
+            InitialsAvatar(
+                name = event.senderName ?: event.senderId,
+                id = event.senderId,
+                size = 30.dp,
+                avatarUrl = event.senderAvatar,
+                accountId = accountId,
+                modifier = Modifier.align(Alignment.BottomStart).padding(bottom = 2.dp),
+            )
+        }
         if (canReply) {
             Icon(
                 painterResource(R.drawable.ic_reply),
@@ -392,7 +568,10 @@ private fun MessageBubble(
                 .fillMaxWidth()
                 // Own messages slide over to make room for the times; received ones stay put.
                 .offset { IntOffset(((if (own) reveal() else 0f) + swipe.value).roundToInt(), 0) }
-                .padding(start = if (own) 48.dp else 0.dp, end = if (own) 0.dp else 48.dp),
+                .padding(
+                    start = if (own) 48.dp else if (row.avatarSlot) AVATAR_SLOT else 0.dp,
+                    end = if (own) 0.dp else 48.dp,
+                ),
         ) {
             if (row.showSender) {
                 Text(
@@ -430,11 +609,21 @@ private fun MessageBubble(
                 shape = shape,
                 color = container,
                 contentColor = onContainer,
-                modifier = Modifier.widthIn(max = 520.dp).then(replyGesture),
+                modifier = Modifier
+                    .widthIn(max = 520.dp)
+                    .then(replyGesture)
+                    .combinedClickable(onClick = {}, onLongClick = { onLongPress(event) }),
             ) {
                 Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 6.dp)) {
                     event.inReplyTo?.let { reply -> ReplyQuote(reply, onClick = { onQuoteClick(reply.eventId) }) }
-                    BubbleBody(event.content, event.senderName ?: event.senderId)
+                    BubbleBody(
+                        event.content,
+                        event.senderName ?: event.senderId,
+                        accountId,
+                        onOpenMedia,
+                        onVote = { onVote(event, it) },
+                        onEndPoll = { onEndPoll(event) },
+                    )
                     BubbleFooter(
                         event.timestampMs,
                         event.isEdited,
@@ -443,6 +632,9 @@ private fun MessageBubble(
                         showTime = appearance.messageTimes == MessageTimes.InBubbles,
                     )
                 }
+            }
+            if (event.reactions.isNotEmpty()) {
+                ReactionChips(event.reactions) { key -> onToggleReaction(event, key) }
             }
             if (event.readBy.isNotEmpty()) SeenBy(event.readBy)
         }
@@ -552,19 +744,26 @@ private fun ReplyQuote(reply: ReplyPreview, onClick: () -> Unit) {
 }
 
 @Composable
-private fun BubbleBody(content: com.example.estuary.core.EventContent, senderName: String) {
+private fun BubbleBody(
+    content: com.example.estuary.core.EventContent,
+    senderName: String,
+    accountId: String,
+    onOpenMedia: (com.example.estuary.ui.media.ViewerItem) -> Unit,
+    onVote: (List<String>) -> Unit,
+    onEndPoll: () -> Unit,
+) {
     val body = (content as? com.example.estuary.core.EventContent.Message)?.body ?: return
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     when (body) {
-        is MessageBody.Text -> SelectionContainer {
-            Text(body.text, style = MaterialTheme.typography.bodyLarge)
-        }
-        is MessageBody.Emote -> Text(
-            "* $senderName ${body.text}",
-            style = MaterialTheme.typography.bodyLarge,
+        is MessageBody.Text -> MessageText(body.text, body.html, MaterialTheme.typography.bodyLarge)
+        is MessageBody.Emote -> MessageText(
+            body.text,
+            body.html,
+            MaterialTheme.typography.bodyLarge,
             fontStyle = FontStyle.Italic,
+            prefix = "* $senderName ",
         )
-        is MessageBody.Notice -> Text(body.text, style = MaterialTheme.typography.bodyLarge, color = muted)
+        is MessageBody.Notice -> MessageText(body.text, body.html, MaterialTheme.typography.bodyLarge, color = muted)
         is MessageBody.Redacted,
         is MessageBody.UnableToDecrypt,
         is MessageBody.Unsupported,
@@ -574,9 +773,8 @@ private fun BubbleBody(content: com.example.estuary.core.EventContent, senderNam
             fontStyle = FontStyle.Italic,
             color = muted,
         )
-        is MessageBody.Media,
-        is MessageBody.Poll,
-        -> Text(messageBodyText(body), style = MaterialTheme.typography.bodyLarge)
+        is MessageBody.Media -> com.example.estuary.ui.media.MediaContent(body, accountId, onOpenMedia)
+        is MessageBody.Poll -> PollContent(body, onVote, onEndPoll)
     }
 }
 
@@ -667,14 +865,42 @@ private fun Composer(
     inBubble: Boolean,
     replyTo: TimelineEvent?,
     onCancelReply: () -> Unit,
+    editing: TimelineEvent?,
+    onCancelEdit: () -> Unit,
+    onTextChange: (String) -> Unit,
+    typing: List<String>,
+    isDirect: Boolean,
+    onAttach: () -> Unit,
+    onVoice: (com.example.estuary.media.Recording) -> Unit,
 ) {
     var text by rememberSaveable { mutableStateOf("") }
+    val context = LocalContext.current
+    val recorder = remember { com.example.estuary.media.VoiceRecorder(context) }
+    var recording by remember { mutableStateOf(false) }
+    var cancelling by remember { mutableStateOf(false) }
+    var elapsed by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
+    val recordScope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+    val micPermission = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { }
+    LaunchedEffect(recording) {
+        while (recording) {
+            elapsed = recorder.elapsedMs
+            kotlinx.coroutines.delay(200)
+        }
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { recorder.cancel() } }
+    // Editing starts with the message's text; cancelling clears it again.
+    LaunchedEffect(editing?.eventId) {
+        text = editing?.plainText().orEmpty()
+    }
     val colors = MaterialTheme.colorScheme
     val insets = if (inBubble) WindowInsets.ime else WindowInsets.navigationBars.union(WindowInsets.ime)
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
-    LaunchedEffect(replyTo) {
-        if (replyTo != null) {
+    LaunchedEffect(replyTo, editing) {
+        if (replyTo != null || editing != null) {
             focus.requestFocus()
             keyboard?.show()
         }
@@ -688,16 +914,41 @@ private fun Composer(
     Column(
         Modifier
             .fillMaxWidth()
+            // Opaque, so messages scrolled underneath don't show through the floating field.
+            .background(colors.background)
             .windowInsetsPadding(insets)
             .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 10.dp),
     ) {
+        AnimatedVisibility(visible = typing.isNotEmpty()) {
+            Text(
+                typingText(typing, isDirect),
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 12.dp, bottom = 4.dp),
+            )
+        }
         AnimatedVisibility(visible = replyTo != null) {
             replyTo?.let { ReplyBar(it, onCancelReply) }
         }
+        AnimatedVisibility(visible = editing != null) {
+            editing?.let { EditBar(onCancelEdit) }
+        }
         Row(verticalAlignment = Alignment.Bottom) {
-            BasicTextField(
+            if (editing == null) {
+                IconButton(onClick = onAttach, modifier = Modifier.size(44.dp)) {
+                    Icon(painterResource(R.drawable.ic_attach), stringResource(R.string.composer_attach), tint = colors.onSurfaceVariant)
+                }
+            }
+            if (recording) {
+                RecordingBar(elapsed, cancelling, Modifier.weight(1f))
+            } else BasicTextField(
                 value = text,
-                onValueChange = { text = it },
+                onValueChange = {
+                    text = it
+                    onTextChange(it)
+                },
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
                 cursorBrush = SolidColor(colors.primary),
                 maxLines = 6,
@@ -722,11 +973,7 @@ private fun Composer(
                     }
                 },
             )
-            AnimatedVisibility(
-                visible = text.isNotBlank(),
-                enter = fadeIn() + scaleIn(),
-                exit = fadeOut() + scaleOut(),
-            ) {
+            if (text.isNotBlank() || editing != null) {
                 FilledIconButton(onClick = send, modifier = Modifier.padding(start = 8.dp).size(44.dp)) {
                     Icon(
                         Icons.AutoMirrored.Filled.Send,
@@ -734,7 +981,135 @@ private fun Composer(
                         modifier = Modifier.size(20.dp),
                     )
                 }
+            } else {
+                // Hold to record; slide left to cancel; let go to send.
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .padding(start = 8.dp)
+                        .size(if (recording) 56.dp else 44.dp)
+                        .clip(CircleShape)
+                        .background(if (recording) colors.error else colors.primary)
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown()
+                                val allowed = androidx.core.content.ContextCompat.checkSelfPermission(
+                                    context,
+                                    android.Manifest.permission.RECORD_AUDIO,
+                                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                                if (!allowed) {
+                                    micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
+                                    return@awaitEachGesture
+                                }
+                                if (!recorder.start(recordScope)) return@awaitEachGesture
+                                recording = true
+                                cancelling = false
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                val cancelAt = 120.dp.toPx()
+                                while (true) {
+                                    val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                                    cancelling = change.position.x - down.position.x < -cancelAt
+                                    if (!change.pressed) break
+                                }
+                                recording = false
+                                if (cancelling) recorder.cancel() else recorder.stop()?.let(onVoice)
+                            }
+                        },
+                ) {
+                    Icon(painterResource(R.drawable.ic_mic), stringResource(R.string.composer_record), tint = colors.onPrimary)
+                }
             }
+        }
+    }
+}
+
+/** While recording: a red dot, the time, and how to cancel. */
+@Composable
+private fun RecordingBar(elapsedMs: Long, cancelling: Boolean, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier.heightIn(min = 44.dp).padding(horizontal = 12.dp),
+    ) {
+        Box(Modifier.size(10.dp).background(colors.error, CircleShape))
+        Text(
+            com.example.estuary.ui.media.formatDuration(elapsedMs),
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.padding(start = 8.dp),
+        )
+        Text(
+            stringResource(if (cancelling) R.string.recording_release_cancel else R.string.recording_slide_cancel),
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (cancelling) colors.error else colors.onSurfaceVariant,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+/** Attach: photos and videos, the camera, or any file. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AttachSheet(
+    onDismiss: () -> Unit,
+    onGallery: () -> Unit,
+    onCamera: () -> Unit,
+    onFile: () -> Unit,
+    onPoll: () -> Unit,
+) {
+    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.padding(bottom = 24.dp)) {
+            listOf(
+                Triple(R.drawable.ic_image, R.string.attach_gallery, onGallery),
+                Triple(R.drawable.ic_camera, R.string.attach_camera, onCamera),
+                Triple(R.drawable.ic_file, R.string.attach_file, onFile),
+                Triple(R.drawable.ic_poll, R.string.attach_poll, onPoll),
+            ).forEach { (icon, label, action) ->
+                androidx.compose.material3.ListItem(
+                    headlineContent = { Text(stringResource(label)) },
+                    leadingContent = { Icon(painterResource(icon), null) },
+                    colors = androidx.compose.material3.ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
+                    modifier = Modifier.clickable {
+                        onDismiss()
+                        action()
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** "Alice is typing…", "Alice and Bob are typing…", "Several people are typing…". */
+@Composable
+private fun typingText(names: List<String>, isDirect: Boolean): String = when {
+    isDirect || names.isEmpty() -> stringResource(R.string.typing_direct)
+    names.size == 1 -> stringResource(R.string.typing_one, names[0])
+    names.size == 2 -> stringResource(R.string.typing_two, names[0], names[1])
+    else -> stringResource(R.string.typing_many)
+}
+
+/** "Editing message" above the composer, with a way to cancel. */
+@Composable
+private fun EditBar(onCancel: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 6.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.surfaceContainer)
+            .padding(start = 12.dp),
+    ) {
+        Icon(Icons.Default.Edit, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+        Text(
+            stringResource(R.string.composer_editing),
+            style = MaterialTheme.typography.labelLarge,
+            color = colors.primary,
+            modifier = Modifier.weight(1f).padding(start = 8.dp),
+        )
+        IconButton(onClick = onCancel) {
+            Icon(Icons.Default.Close, stringResource(R.string.action_cancel))
         }
     }
 }
@@ -788,3 +1163,6 @@ private fun TimelineEvent.toNotificationLine(resources: Resources): Notification
         senderId = senderId,
     )
 }
+
+/** How long a message scrolled to stays highlighted. */
+private const val HIGHLIGHT_MS = 1600L

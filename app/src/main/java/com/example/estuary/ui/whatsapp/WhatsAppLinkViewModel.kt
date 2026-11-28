@@ -41,6 +41,8 @@ data class LinkUiState(
      */
     val usePhoneNumber: Boolean = true,
     val phoneNumber: String = "",
+    /** Country calling code, digits only (India by default). */
+    val countryCode: String = "91",
     val requestingCode: Boolean = false,
     /** The 8-character code, formatted `ABCD-EFGH`, once requested. */
     val pairCode: String? = null,
@@ -108,7 +110,7 @@ class WhatsAppLinkViewModel(
     }
 
     private fun start() {
-        _state.update { LinkUiState(usePhoneNumber = it.usePhoneNumber, phoneNumber = it.phoneNumber) }
+        _state.update { LinkUiState(usePhoneNumber = it.usePhoneNumber, phoneNumber = it.phoneNumber, countryCode = it.countryCode) }
         keeper.hold()
         viewModelScope.launch {
             try {
@@ -135,6 +137,13 @@ class WhatsAppLinkViewModel(
 
     fun onPhoneNumberChange(value: String) = _state.update { it.copy(phoneNumber = value, error = null) }
 
+    fun onCountryCodeChange(value: String) =
+        _state.update { it.copy(countryCode = value.filter(Char::isDigit).take(4), error = null) }
+
+    /** The full international number: country code and number, unless one was typed with "+". */
+    private fun LinkUiState.fullNumber(): String =
+        if (phoneNumber.trim().startsWith("+")) phoneNumber else "+$countryCode${phoneNumber.filter(Char::isDigit)}"
+
     fun requestPairCode() {
         val current = _state.value
         val pending = link ?: return
@@ -142,7 +151,7 @@ class WhatsAppLinkViewModel(
         _state.update { it.copy(requestingCode = true, error = null) }
         viewModelScope.launch {
             try {
-                val code = pending.requestPairCode(current.phoneNumber)
+                val code = pending.requestPairCode(current.fullNumber())
                 _state.update { it.copy(pairCode = formatPairCode(code)) }
             } catch (e: CoreException) {
                 _state.update { it.copy(error = e.userMessage()) }

@@ -268,7 +268,11 @@ private fun SearchResults(
         }
         item(key = "header:messages") { SectionHeader(stringResource(R.string.search_messages)) }
         items(messages.hits, key = { "message:${it.chat.chat.accountId}:${it.chat.chat.id}:${it.eventId}" }) { hit ->
-            MessageHitRow(hit, onClick = { onOpenChat(hit.chat) })
+            val app = androidx.compose.ui.platform.LocalContext.current.applicationContext as com.example.estuary.EstuaryApplication
+            MessageHitRow(hit, onClick = {
+                app.pendingFocus.value = hit.chat.chat to hit.eventId
+                onOpenChat(hit.chat)
+            })
         }
         item { // Unkeyed: a keyed footer would hold the scroll position as items load above it.
             val error = messages.error
@@ -308,7 +312,13 @@ private fun MessageHitRow(hit: MessageSearchHit, onClick: () -> Unit) {
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 10.dp),
     ) {
-        InitialsAvatar(name = chat.name, id = chat.chat.id, network = chat.chat.network)
+        InitialsAvatar(
+            name = chat.name,
+            id = chat.chat.id,
+            network = chat.chat.network,
+            avatarUrl = chat.avatarUrl,
+            accountId = chat.chat.accountId,
+        )
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

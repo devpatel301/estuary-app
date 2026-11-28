@@ -543,6 +543,19 @@ fn page(conn: &mut Connection, query: &InboxQuery, limit: u32) -> rusqlite::Resu
             args.len()
         ));
     }
+    if let Some(account) = &query.account_id {
+        args.push(Box::new(account.clone()));
+        conditions.push(format!("c.account_id = ?{}", args.len()));
+    }
+    if let Some(ids) = &query.chat_ids {
+        args.push(Box::new(
+            serde_json::to_string(ids).unwrap_or_else(|_| "[]".to_owned()),
+        ));
+        conditions.push(format!(
+            "c.chat_id IN (SELECT value FROM json_each(?{}))",
+            args.len()
+        ));
+    }
     if let Some(name) = query.name.as_deref().map(search::fold)
         && !name.trim().is_empty()
     {
@@ -748,6 +761,7 @@ mod tests {
                 content: EventContent::Message {
                     body: MessageBody::Text {
                         text: format!("hello from {id}"),
+                        html: None,
                     },
                 },
             }),

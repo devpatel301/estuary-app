@@ -1,5 +1,7 @@
 package com.example.estuary.ui.security
 
+import com.example.estuary.core.IdentityResetAuth
+import com.example.estuary.core.IdentityReset
 import android.content.ClipData
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -79,6 +81,8 @@ data class SecurityUiState(
     val newRecoveryKey: String? = null,
     /** An emoji verification in progress and where it is. */
     val phase: VerificationPhase? = null,
+    /** An identity reset waiting for the password or a browser approval. */
+    val resetAuth: IdentityResetAuth? = null,
 )
 
 class SecurityViewModel(
@@ -142,6 +146,49 @@ class SecurityViewModel(
 
     fun verifyWithOtherDevice() = run { follow(it.verifyWithOtherDevice()) }
 
+    private var reset: IdentityReset? = null
+
+    /** Starts replacing the identity (after the user confirmed the warning). */
+    fun startReset() = run { s ->
+        val started = s.resetIdentity()
+        val auth = started.auth()
+        if (auth is IdentityResetAuth.Done) {
+            started.close()
+        } else {
+            reset = started
+            _state.update { it.copy(resetAuth = auth) }
+        }
+    }
+
+    /** Finishes the reset with the password, or after the browser approval. */
+    fun confirmReset(password: String?) {
+        val r = reset ?: return
+        if (_state.value.busy) return
+        _state.update { it.copy(busy = true, error = null) }
+        viewModelScope.launch {
+            try {
+                r.confirm(password)
+                r.close()
+                reset = null
+                _state.update { it.copy(resetAuth = null) }
+            } catch (e: CoreException) {
+                _state.update { it.copy(error = e.userMessage()) }
+            } finally {
+                _state.update { it.copy(busy = false) }
+            }
+        }
+    }
+
+    fun cancelReset() {
+        val r = reset ?: return
+        reset = null
+        _state.update { it.copy(resetAuth = null, busy = false) }
+        viewModelScope.launch {
+            r.cancel()
+            r.close()
+        }
+    }
+
     private fun onVerification(action: suspend (MatrixVerification) -> Unit) {
         val v = verification ?: return
         viewModelScope.launch {
@@ -167,6 +214,7 @@ class SecurityViewModel(
     }
 
     override fun onCleared() {
+        reset?.close()
         verification?.close()
     }
 }
@@ -199,12 +247,14 @@ fun SecurityScreen(accountId: String, onBack: () -> Unit, modifier: Modifier = M
         when {
             newKey != null -> NewRecoveryKey(newKey, onSaved = viewModel::keySaved)
             phase != null -> Verification(phase, viewModel)
+            state.resetAuth != null -> ResetAuth(state.resetAuth!!, state.busy, viewModel)
             security == null -> CircularProgressIndicator()
             else -> {
                 if (verified) {
                     StatusLine(ok = true, text = stringResource(R.string.security_device_verified))
                 } else {
                     VerifyOptions(security, state.busy, viewModel)
+                    ResetIdentityButton(state.busy, noIdentity = security.verification == DeviceVerification.UNKNOWN, viewModel)
                 }
                 RecoverySection(security, verified, state.busy, viewModel)
             }
@@ -213,6 +263,73 @@ fun SecurityScreen(accountId: String, onBack: () -> Unit, modifier: Modifier = M
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
         }
     }
+}
+
+/** "Can't verify? Reset your identity", with a warning first. */
+@Composable
+private fun ResetIdentityButton(busy: Boolean, noIdentity: Boolean, viewModel: SecurityViewModel) {
+    var confirming by rememberSaveable { mutableStateOf(false) }
+    TextButton(onClick = { confirming = true }, enabled = !busy) {
+        Text(stringResource(if (noIdentity) R.string.security_set_up_identity else R.string.security_reset_identity))
+    }
+    if (confirming) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirming = false },
+            title = { Text(stringResource(if (noIdentity) R.string.security_set_up_identity else R.string.security_reset_title)) },
+            text = { Text(stringResource(if (noIdentity) R.string.security_set_up_identity_text else R.string.security_reset_text)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirming = false
+                    viewModel.startReset()
+                }) {
+                    Text(stringResource(if (noIdentity) R.string.security_continue else R.string.security_reset_confirm))
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirming = false }) { Text(stringResource(R.string.action_cancel)) } },
+        )
+    }
+}
+
+/** The second step of a reset: the account password, or approving it in the browser. */
+@Composable
+private fun ResetAuth(auth: IdentityResetAuth, busy: Boolean, viewModel: SecurityViewModel) {
+    val context = LocalContext.current
+    when (auth) {
+        IdentityResetAuth.Password -> {
+            var password by rememberSaveable { mutableStateOf("") }
+            Text(stringResource(R.string.security_reset_password), style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+            OutlinedTextField(
+                value = password,
+                onValueChange = { password = it },
+                label = { Text(stringResource(R.string.security_password)) },
+                singleLine = true,
+                enabled = !busy,
+                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { if (password.isNotEmpty()) viewModel.confirmReset(password) }),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            BusyButton(stringResource(R.string.security_reset_confirm), busy, enabled = password.isNotEmpty()) {
+                viewModel.confirmReset(password)
+            }
+        }
+        is IdentityResetAuth.Approve -> {
+            Text(stringResource(R.string.security_reset_approve), style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+            OutlinedButton(
+                onClick = {
+                    try {
+                        context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(auth.url)))
+                    } catch (_: android.content.ActivityNotFoundException) {
+                    }
+                },
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) { Text(stringResource(R.string.security_reset_open_browser)) }
+            BusyButton(stringResource(R.string.security_reset_approved), busy, enabled = true) { viewModel.confirmReset(null) }
+        }
+        IdentityResetAuth.Done -> Unit
+    }
+    TextButton(onClick = viewModel::cancelReset) { Text(stringResource(R.string.action_cancel)) }
 }
 
 @Composable

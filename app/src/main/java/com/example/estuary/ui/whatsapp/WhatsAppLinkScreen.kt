@@ -1,5 +1,6 @@
 package com.example.estuary.ui.whatsapp
 
+import androidx.compose.foundation.layout.width
 import android.content.ClipData
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -149,18 +150,33 @@ private fun PhoneNumberLink(state: LinkUiState, viewModel: WhatsAppLinkViewModel
                 style = MaterialTheme.typography.bodyLarge,
                 textAlign = TextAlign.Center,
             )
-            OutlinedTextField(
-                value = state.phoneNumber,
-                onValueChange = viewModel::onPhoneNumberChange,
-                label = { Text(stringResource(R.string.start_chat_label_phone)) },
-                supportingText = { Text(state.error ?: stringResource(R.string.start_chat_hint_phone)) },
-                isError = state.error != null,
-                singleLine = true,
-                enabled = !state.requestingCode,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = ImeAction.Go),
-                keyboardActions = KeyboardActions(onGo = { viewModel.requestPairCode() }),
+            androidx.compose.foundation.layout.Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth(),
-            )
+            ) {
+                OutlinedTextField(
+                    value = state.countryCode,
+                    onValueChange = viewModel::onCountryCodeChange,
+                    label = { Text(stringResource(R.string.whatsapp_link_country_code)) },
+                    prefix = { Text("+") },
+                    singleLine = true,
+                    enabled = !state.requestingCode,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = ImeAction.Next),
+                    modifier = Modifier.width(104.dp),
+                )
+                OutlinedTextField(
+                    value = state.phoneNumber,
+                    onValueChange = viewModel::onPhoneNumberChange,
+                    label = { Text(stringResource(R.string.whatsapp_link_number)) },
+                    supportingText = state.error?.let { { Text(it) } },
+                    isError = state.error != null,
+                    singleLine = true,
+                    enabled = !state.requestingCode,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = ImeAction.Go),
+                    keyboardActions = KeyboardActions(onGo = { viewModel.requestPairCode() }),
+                    modifier = Modifier.weight(1f),
+                )
+            }
             Button(
                 onClick = viewModel::requestPairCode,
                 enabled = !state.requestingCode && state.phoneNumber.isNotBlank(),

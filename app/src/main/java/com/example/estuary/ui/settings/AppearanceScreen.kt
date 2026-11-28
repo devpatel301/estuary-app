@@ -262,7 +262,7 @@ private fun Preview(appearance: Appearance) {
             preview = ChatPreview(
                 senderName = null,
                 isOwn = false,
-                content = EventContent.Message(MessageBody.Text("See you at the station at six?")),
+                content = EventContent.Message(MessageBody.Text("See you at the station at six?", null)),
             ),
             invite = null,
         )

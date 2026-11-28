@@ -15,6 +15,63 @@ use crate::{
     util::watch_stream,
 };
 
+/// One of a community's groups, however it was listed.
+struct Listed {
+    id: String,
+    subject: String,
+    members: Option<u32>,
+    announcements: bool,
+}
+
+/// The community's groups through the classic group query (`w:g2` `sub_groups`), which lists
+/// the ones we're not in too.
+async fn classic_subgroups(
+    client: &whatsapp_rust::prelude::Client,
+    community: &Jid,
+) -> Result<Vec<Listed>, CoreError> {
+    use whatsapp_rust::{NodeBuilder, request::InfoQuery, wacore_binary::NodeContent};
+    let query = InfoQuery::get(
+        "w:g2",
+        community.clone(),
+        Some(NodeContent::Nodes(vec![
+            NodeBuilder::new("sub_groups").build(),
+        ])),
+    );
+    let response = client
+        .send_iq(query)
+        .await
+        .map_err(|e| CoreError::network(format!("the group query failed: {e}")))?;
+    let list = response
+        .get()
+        .get_optional_child("sub_groups")
+        .ok_or_else(|| CoreError::network("the group query returned no groups"))?;
+    let mut groups = Vec::new();
+    for child in list.children().unwrap_or(&[]) {
+        if &*child.tag != "group" {
+            continue;
+        }
+        let mut attrs = child.attrs();
+        let Some(id) = attrs.optional_string("id").map(|id| id.into_owned()) else {
+            continue;
+        };
+        let id = if id.contains('@') {
+            id
+        } else {
+            format!("{id}@g.us")
+        };
+        groups.push(Listed {
+            id,
+            subject: attrs
+                .optional_string("subject")
+                .map(|s| s.into_owned())
+                .unwrap_or_default(),
+            members: None,
+            announcements: child.get_optional_child("default_sub_group").is_some(),
+        });
+    }
+    Ok(groups)
+}
+
 pub(super) struct CommunityView {
     network: Weak<WhatsAppNetwork>,
     community: Jid,
@@ -50,14 +107,43 @@ impl CommunityView {
     async fn refresh(&self) -> Result<(), CoreError> {
         let network = self.network()?;
         let client = network.client()?;
-        let groups = client
-            .community()
-            .get_subgroups(&self.community)
-            .await
-            .map_err(|e| CoreError::network(format!("cannot list the community's groups: {e}")))?;
+        // The GraphQL listing first; WhatsApp sometimes refuses it, so then the classic group
+        // query, and at worst the groups we know we're in.
+        let groups: Vec<Listed> = match client.community().get_subgroups(&self.community).await {
+            Ok(groups) => groups
+                .into_iter()
+                .map(|g| Listed {
+                    id: g.id.to_string(),
+                    subject: g.subject,
+                    members: g.participant_count,
+                    announcements: g.is_default_sub_group,
+                })
+                .collect(),
+            Err(e) => {
+                tracing::warn!("cannot list a WhatsApp community's groups (GraphQL): {e}");
+                match classic_subgroups(&client, &self.community).await {
+                    Ok(groups) => groups,
+                    Err(e) => {
+                        tracing::warn!("cannot list a WhatsApp community's groups: {e}");
+                        network
+                            .store
+                            .groups_in(&self.community.to_string())
+                            .await?
+                            .into_iter()
+                            .map(|(id, name)| Listed {
+                                id,
+                                subject: name.unwrap_or_default(),
+                                members: None,
+                                announcements: false,
+                            })
+                            .collect()
+                    }
+                }
+            }
+        };
         let mut children = Vec::with_capacity(groups.len());
         for group in groups {
-            let id = group.id.to_string();
+            let id = group.id.clone();
             let joined = network
                 .store
                 .chat(&id)
@@ -75,11 +161,9 @@ impl CommunityView {
                 } else {
                     group.subject
                 },
-                topic: group
-                    .is_default_sub_group
-                    .then(|| "Announcements".to_owned()),
-                avatar_url: None,
-                member_count: group.participant_count.map_or(0, u64::from),
+                topic: group.announcements.then(|| "Announcements".to_owned()),
+                avatar_url: Some(group.id.clone()),
+                member_count: group.members.map_or(0, u64::from),
                 is_space: false,
                 children_count: 0,
                 membership: if joined {

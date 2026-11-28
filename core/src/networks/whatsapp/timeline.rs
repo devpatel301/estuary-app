@@ -17,13 +17,13 @@ use whatsapp_rust::Jid;
 use super::{
     WhatsAppNetwork,
     convert::message_body,
-    messages::{MessageRow, MessageStore, ReceiptRow, Status, StoredBody},
+    messages::{MessageRow, MessageStore, ReactionRow, ReceiptRow, Status, StoredBody},
     person_label,
 };
 use crate::{
     api::types::{
-        EventContent, ReadReceipt, ReplyPreview, SendState, TimelineDiff, TimelineEvent,
-        TimelineItem, TimelineItemContent,
+        EventContent, MessageBody, ReactionGroup, ReadReceipt, ReplyPreview, SendState,
+        TimelineDiff, TimelineEvent, TimelineItem, TimelineItemContent,
     },
     error::CoreError,
     networks::{NetworkTimeline, diff::diff_items},
@@ -51,6 +51,46 @@ struct Window {
 }
 
 impl WhatsAppTimeline {
+    /// Older messages from the phone (on-demand history sync), with whether more may follow.
+    /// `None` if the phone can't be asked or sends nothing within a while.
+    async fn history_from_phone(
+        &self,
+        start: (i64, i64),
+        count: u16,
+    ) -> Option<(Vec<MessageRow>, bool)> {
+        const WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+        let network = self.network.upgrade()?;
+        let mut changes = self.store.changes();
+        match network.request_history(&self.chat).await {
+            Ok(true) => {}
+            Ok(false) => return None,
+            Err(e) => {
+                tracing::warn!("{e}");
+                return None;
+            }
+        }
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            match tokio::time::timeout_at(deadline, changes.recv()).await {
+                Ok(Ok(chat)) if *chat == *self.chat => {
+                    // History is imported in batches; let this one finish.
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    let (rows, _) = self
+                        .store
+                        .page(&self.chat, Some(start), usize::from(count))
+                        .await
+                        .ok()?;
+                    if !rows.is_empty() {
+                        // The phone may have more: keep offering to load.
+                        return Some((rows, true));
+                    }
+                }
+                Ok(Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {}
+                Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) | Err(_) => return None,
+            }
+        }
+    }
+
     pub(crate) async fn open(
         network: Weak<WhatsAppNetwork>,
         store: MessageStore,
@@ -107,6 +147,10 @@ impl NetworkTimeline for WhatsAppTimeline {
             self.is_group,
         );
         let mut reload = self.reload.subscribe();
+        let own = match self.network.upgrade() {
+            Some(network) => network.own_id().await.ok(),
+            None => None,
+        };
         let task = runtime::spawn_guarded(async move {
             let mut changes = store.changes();
             let mut items: Vec<TimelineItem> = Vec::new();
@@ -128,7 +172,27 @@ impl NetworkTimeline for WhatsAppTimeline {
                                 .await
                                 .unwrap_or_default()
                         };
-                        let new_items = build_items(&rows, is_group, &receipts);
+                        let ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
+                        let reactions = store.reactions(&chat, ids).await.unwrap_or_default();
+                        let polls: Vec<String> = rows
+                            .iter()
+                            .filter(|r| matches!(r.body, StoredBody::Poll { .. }))
+                            .map(|r| r.id.clone())
+                            .collect();
+                        let votes = if polls.is_empty() {
+                            Vec::new()
+                        } else {
+                            store.poll_votes(&chat, polls).await.unwrap_or_default()
+                        };
+                        let mut new_items = build_items(
+                            &chat,
+                            &rows,
+                            is_group,
+                            &receipts,
+                            &reactions,
+                            own.as_deref(),
+                        );
+                        count_votes(&mut new_items, &votes, own.as_deref());
                         let diffs = if first {
                             vec![TimelineDiff::Reset {
                                 items: new_items.clone(),
@@ -179,10 +243,17 @@ impl NetworkTimeline for WhatsAppTimeline {
         let Some(start) = start else {
             return Ok(true);
         };
-        let (rows, more) = self
+        let (mut rows, mut more) = self
             .store
             .page(&self.chat, Some(start), usize::from(count))
             .await?;
+        if rows.is_empty() && !more {
+            // Everything stored is shown: ask the phone for older messages and wait for them.
+            if let Some((older, more_older)) = self.history_from_phone(start, count).await {
+                rows = older;
+                more = more_older;
+            }
+        }
         {
             let mut window = self.window.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(first) = rows.first() {
@@ -207,10 +278,133 @@ impl NetworkTimeline for WhatsAppTimeline {
     async fn mark_as_read(&self) -> Result<(), CoreError> {
         self.network()?.mark_read(&self.chat).await
     }
+
+    async fn vote(&self, poll_id: &str, answers: Vec<String>) -> Result<(), CoreError> {
+        self.network()?.vote(&self.chat, poll_id, answers).await
+    }
+
+    async fn send_poll(
+        &self,
+        question: String,
+        answers: Vec<String>,
+        max_selections: u32,
+        _disclosed: bool,
+    ) -> Result<(), CoreError> {
+        self.network()?
+            .send_poll(&self.chat, question, answers, max_selections)
+            .await
+    }
+
+    async fn send_media(&self, upload: crate::api::types::MediaUpload) -> Result<(), CoreError> {
+        self.network()?.send_media(&self.chat, upload).await
+    }
+
+    async fn toggle_reaction(&self, event_id: &str, key: &str) -> Result<(), CoreError> {
+        self.network()?
+            .toggle_reaction(&self.chat, event_id, key)
+            .await
+    }
+
+    async fn edit(&self, event_id: &str, body: String) -> Result<(), CoreError> {
+        self.network()?.edit_text(&self.chat, event_id, body).await
+    }
+
+    async fn delete(&self, event_id: &str) -> Result<(), CoreError> {
+        self.network()?.revoke(&self.chat, event_id).await
+    }
+
+    async fn set_typing(&self, typing: bool) -> Result<(), CoreError> {
+        self.network()?.send_typing(&self.chat, typing).await
+    }
+
+    fn typing(&self) -> BoxStream<'static, Vec<String>> {
+        /// WhatsApp repeats "typing" while it lasts; without an update it has stopped.
+        const EXPIRY: std::time::Duration = std::time::Duration::from_secs(25);
+        let Ok(network) = self.network() else {
+            return futures_util::stream::empty().boxed();
+        };
+        network.chat_opened(&self.chat);
+        let rx = network.typing_updates();
+        // Closes the chat (presence) when the stream is dropped.
+        struct Open(Weak<WhatsAppNetwork>);
+        impl Drop for Open {
+            fn drop(&mut self) {
+                if let Some(network) = self.0.upgrade() {
+                    network.chat_closed();
+                }
+            }
+        }
+        let state = (
+            rx,
+            Open(self.network.clone()),
+            self.chat.clone(),
+            HashMap::<String, (String, std::time::Instant)>::new(),
+            Vec::<String>::new(),
+        );
+        futures_util::stream::unfold(
+            state,
+            |(mut rx, open, chat, mut typers, mut last)| async move {
+                loop {
+                    match tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await {
+                        Ok(Ok(update)) if update.chat == chat => {
+                            if update.composing {
+                                typers.insert(
+                                    update.sender,
+                                    (update.name, std::time::Instant::now()),
+                                );
+                            } else {
+                                typers.remove(&update.sender);
+                            }
+                        }
+                        Ok(Ok(_) | Err(RecvError::Lagged(_))) | Err(_) => {}
+                        Ok(Err(RecvError::Closed)) => return None,
+                    }
+                    typers.retain(|_, (_, since)| since.elapsed() < EXPIRY);
+                    let mut names: Vec<String> =
+                        typers.values().map(|(name, _)| name.clone()).collect();
+                    names.sort();
+                    if names != last {
+                        last = names.clone();
+                        return Some((names, (rx, open, chat, typers, last)));
+                    }
+                }
+            },
+        )
+        .boxed()
+    }
 }
 
 /// Timeline items for `rows` (oldest first): messages, with a date divider before each new day.
-fn build_items(rows: &[MessageRow], is_group: bool, receipts: &[ReceiptRow]) -> Vec<TimelineItem> {
+fn build_items(
+    chat: &str,
+    rows: &[MessageRow],
+    is_group: bool,
+    receipts: &[ReceiptRow],
+    reactions: &[ReactionRow],
+    own: Option<&str>,
+) -> Vec<TimelineItem> {
+    let mut reactions_of: HashMap<&str, Vec<ReactionGroup>> = HashMap::new();
+    for reaction in reactions {
+        let groups = reactions_of.entry(reaction.target.as_str()).or_default();
+        let name = reaction
+            .name
+            .clone()
+            .unwrap_or_else(|| person_label(reaction.phone.as_deref(), &reaction.sender));
+        let is_own = own == Some(reaction.sender.as_str());
+        match groups.iter_mut().find(|g| g.key == reaction.emoji) {
+            Some(group) => {
+                group.count += 1;
+                group.senders.push(name);
+                group.is_own |= is_own;
+            }
+            None => groups.push(ReactionGroup {
+                key: reaction.emoji.clone(),
+                count: 1,
+                senders: vec![name],
+                is_own,
+            }),
+        }
+    }
     // Each reader shows once, on the newest message they have read (like Matrix receipts).
     let mut newest: HashMap<&str, &ReceiptRow> = HashMap::new();
     let position: HashMap<&str, usize> = rows
@@ -268,9 +462,11 @@ fn build_items(rows: &[MessageRow], is_group: bool, receipts: &[ReceiptRow]) -> 
             id: format!("wa:{}", row.id),
             content: TimelineItemContent::Event {
                 event: event(
+                    chat,
                     row,
                     is_group,
                     read_by.remove(row.id.as_str()).unwrap_or_default(),
+                    reactions_of.remove(row.id.as_str()).unwrap_or_default(),
                 ),
             },
         });
@@ -278,7 +474,56 @@ fn build_items(rows: &[MessageRow], is_group: bool, receipts: &[ReceiptRow]) -> 
     items
 }
 
-fn event(row: &MessageRow, is_group: bool, read_by: Vec<ReadReceipt>) -> TimelineEvent {
+/// Fills in polls' vote counts (and the user's own choice).
+fn count_votes(
+    items: &mut [TimelineItem],
+    votes: &[(String, String, Vec<String>)],
+    own: Option<&str>,
+) {
+    if votes.is_empty() {
+        return;
+    }
+    for item in items {
+        let TimelineItemContent::Event { event } = &mut item.content else {
+            continue;
+        };
+        let EventContent::Message {
+            body: MessageBody::Poll {
+                poll: Some(poll), ..
+            },
+        } = &mut event.content
+        else {
+            continue;
+        };
+        let Some(id) = event.event_id.as_deref() else {
+            continue;
+        };
+        let mut voters = 0;
+        for (_, voter, options) in votes.iter().filter(|(p, _, o)| p == id && !o.is_empty()) {
+            voters += 1;
+            for answer in &mut poll.answers {
+                if options.contains(&answer.id) {
+                    answer.votes += 1;
+                    answer.is_own_vote |= Some(voter.as_str()) == own;
+                }
+            }
+        }
+        poll.voters = voters;
+    }
+}
+
+/// WhatsApp lets senders edit a message for 15 minutes.
+const EDIT_WINDOW_MS: i64 = 15 * 60 * 1000;
+
+fn event(
+    chat: &str,
+    row: &MessageRow,
+    is_group: bool,
+    read_by: Vec<ReadReceipt>,
+    reactions: Vec<ReactionGroup>,
+) -> TimelineEvent {
+    let sent = matches!(row.status, Status::Sent | Status::Delivered | Status::Read);
+    let shown = !matches!(row.body, StoredBody::Pending | StoredBody::Revoked);
     let sender_name = if row.from_me {
         None
     } else if is_group {
@@ -297,7 +542,7 @@ fn event(row: &MessageRow, is_group: bool, read_by: Vec<ReadReceipt>) -> Timelin
         is_own: row.from_me,
         timestamp_ms: millis(row.timestamp_ms),
         content: EventContent::Message {
-            body: message_body(&row.body),
+            body: message_body(&row.body, Some((chat, &row.id))),
         },
         is_edited: row.edited,
         send_state: match row.status {
@@ -322,12 +567,23 @@ fn event(row: &MessageRow, is_group: bool, read_by: Vec<ReadReceipt>) -> Timelin
             },
             is_own: reply.from_me,
             content: reply.body.as_ref().map(|body| EventContent::Message {
-                body: message_body(body),
+                body: message_body(body, None),
             }),
         }),
         can_reply: !matches!(row.status, Status::Sending | Status::Failed)
             && !matches!(row.body, StoredBody::Pending | StoredBody::Revoked),
         read_by,
+        reactions,
+        can_edit: row.from_me
+            && sent
+            && matches!(row.body, StoredBody::Text { .. })
+            && chrono::Utc::now().timestamp_millis() - row.timestamp_ms < EDIT_WINDOW_MS,
+        can_delete: row.from_me && sent && shown,
+        sender_avatar: (!row.from_me).then(|| {
+            row.sender_phone
+                .clone()
+                .unwrap_or_else(|| row.sender.clone())
+        }),
     }
 }
 
@@ -365,7 +621,7 @@ mod tests {
             row("b", 10 * DAY + 2000),
             row("c", 12 * DAY),
         ];
-        let items = build_items(&rows, true, &[]);
+        let items = build_items("g@g.us", &rows, true, &[], &[], None);
         let kinds: Vec<_> = items
             .iter()
             .map(|i| match &i.content {

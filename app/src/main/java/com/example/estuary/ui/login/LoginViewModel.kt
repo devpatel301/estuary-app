@@ -23,7 +23,7 @@ enum class LoginBusy { None, CheckingServer, SigningIn, WaitingForBrowser }
 
 data class LoginUiState(
     val step: LoginStep = LoginStep.Server,
-    val server: String = "matrix.org",
+    val server: String = "matrix.iiit.ac.in",
     val homeserver: MatrixHomeserver? = null,
     val username: String = "",
     val password: String = "",

@@ -198,10 +198,9 @@ impl AccountRegistry {
                     info!(account = %id, network = ?meta.network, "restored account");
                     restored.push(network);
                 }
-                Err(e) => {
-                    warn!(account = %id, "cannot restore account, removing it: {e}");
-                    remove_dir(&dir).await;
-                }
+                // Keep its data: the failure may be fixed by an update (e.g. a broken
+                // migration), and deleting would lose the account for good.
+                Err(e) => warn!(account = %id, "cannot restore account, skipping it: {e}"),
             }
         }
         self.accounts.send_replace(restored);

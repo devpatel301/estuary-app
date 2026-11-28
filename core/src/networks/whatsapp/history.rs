@@ -5,7 +5,8 @@
 //! Runs on its own task so live messages never wait behind it. Each chunk is decoded on the
 //! blocking pool and written in one transaction; messages already stored (same chat, sender and
 //! id) are skipped, and the chat list is rebuilt once per burst of writes, not per message.
-//! Requesting older history on demand is milestone 7.
+//! Older history is requested on demand by the timeline (`WhatsAppNetwork::request_history`) and
+//! arrives here as an on-demand sync.
 
 use std::sync::Arc;
 

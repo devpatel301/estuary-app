@@ -14,6 +14,7 @@ mod convert;
 mod index;
 pub(crate) mod login;
 mod notify;
+mod reads;
 mod session;
 mod space;
 mod timeline;
@@ -228,6 +229,8 @@ pub(crate) struct MatrixNetwork {
     verification_requests: broadcast::Sender<VerificationRequest>,
     /// New messages to notify.
     incoming: broadcast::Sender<crate::api::types::IncomingMessage>,
+    /// Chats read here, shown as read before the server confirms.
+    reads: Arc<reads::Reads>,
     account: watch::Receiver<Account>,
     _tasks: Vec<AbortOnDrop<()>>,
 }
@@ -272,13 +275,19 @@ impl MatrixNetwork {
         let (spaces_tx, spaces) = watch::channel(None);
         let (account_tx, account) = watch::channel(describe_account(&client, &handle));
         let (incoming, _) = broadcast::channel(64);
+        let reads = Arc::new(reads::Reads::default());
         let tasks = vec![
             runtime::spawn_guarded(mirror_spaces(space_service.clone(), spaces_tx)),
             runtime::spawn_guarded(mirror_room_list(
                 sync_service.room_list_service(),
                 handle.id().clone(),
                 chats_tx,
+                reads.clone(),
             )),
+            runtime::spawn_guarded({
+                let (reads, client) = (reads.clone(), client.clone());
+                async move { reads.resend(client).await }
+            }),
             runtime::spawn_guarded(index::run(client.clone(), index.clone())),
             runtime::spawn_guarded(notify::run(
                 client.clone(),
@@ -301,6 +310,7 @@ impl MatrixNetwork {
             index,
             verification_requests,
             incoming,
+            reads,
             account,
             _tasks: tasks,
         }))
@@ -347,6 +357,89 @@ impl Network for MatrixNetwork {
 
     fn incoming(&self) -> BoxStream<'static, crate::api::types::IncomingMessage> {
         crate::util::broadcast_stream(self.incoming.subscribe())
+    }
+
+    async fn load_media(&self, source: &str) -> Result<Vec<u8>, CoreError> {
+        use matrix_sdk::{
+            media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings},
+            ruma::{UInt, events::room::MediaSource},
+        };
+        let (json, thumbnail) = match source.strip_prefix(convert::THUMBNAIL) {
+            Some(rest) => (rest, true),
+            None => (source, false),
+        };
+        let source: MediaSource = serde_json::from_str(json)
+            .map_err(|e| CoreError::invalid_argument(format!("bad media source: {e}")))?;
+        let format = if thumbnail {
+            MediaFormat::Thumbnail(MediaThumbnailSettings::new(
+                UInt::from(800u32),
+                UInt::from(800u32),
+            ))
+        } else {
+            MediaFormat::File
+        };
+        // Our own file cache keeps it; the SDK's media store would only hold a second copy.
+        self.client
+            .media()
+            .get_media_content(&MediaRequestParameters { source, format }, false)
+            .await
+            .map_err(|e| CoreError::network(format!("cannot download the file: {e}")))
+    }
+
+    async fn load_avatar(&self, avatar: &str) -> Result<Option<Vec<u8>>, CoreError> {
+        use matrix_sdk::{
+            media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings},
+            ruma::{OwnedMxcUri, UInt, events::room::MediaSource, media::Method},
+        };
+        let request = MediaRequestParameters {
+            source: MediaSource::Plain(OwnedMxcUri::from(avatar)),
+            format: MediaFormat::Thumbnail(MediaThumbnailSettings {
+                method: Method::Crop,
+                width: UInt::from(96u32),
+                height: UInt::from(96u32),
+                animated: false,
+            }),
+        };
+        self.client
+            .media()
+            .get_media_content(&request, false)
+            .await
+            .map(Some)
+            .map_err(|e| CoreError::network(format!("cannot download the avatar: {e}")))
+    }
+
+    async fn is_muted(&self, chat_id: &str) -> Result<bool, CoreError> {
+        let room = self.room(chat_id)?;
+        Ok(matches!(
+            room.notification_mode().await,
+            Some(matrix_sdk::notification_settings::RoomNotificationMode::Mute)
+        ))
+    }
+
+    async fn set_muted(&self, chat_id: &str, muted: bool) -> Result<(), CoreError> {
+        let room = self.room(chat_id)?;
+        let settings = self.client.notification_settings().await;
+        let result = if muted {
+            settings
+                .set_room_notification_mode(
+                    room.room_id(),
+                    matrix_sdk::notification_settings::RoomNotificationMode::Mute,
+                )
+                .await
+        } else {
+            let encrypted = room
+                .latest_encryption_state()
+                .await
+                .is_ok_and(|s| s.is_encrypted());
+            settings
+                .unmute_room(
+                    room.room_id(),
+                    encrypted.into(),
+                    (room.active_members_count() == 2).into(),
+                )
+                .await
+        };
+        result.map_err(|e| CoreError::network(format!("cannot change notifications: {e}")))
     }
 
     async fn reconnect(&self) {
@@ -397,6 +490,7 @@ impl Network for MatrixNetwork {
         Ok(Arc::new(timeline::MatrixTimeline::new(
             timeline,
             self.client.user_id().map(ToOwned::to_owned),
+            self.reads.clone(),
         )))
     }
 
@@ -671,9 +765,10 @@ async fn mirror_room_list(
     service: Arc<RoomListService>,
     account_id: Arc<str>,
     tx: watch::Sender<Option<Vec<ChatSummary>>>,
+    reads: Arc<reads::Reads>,
 ) {
     loop {
-        if let Err(e) = mirror_room_list_once(&service, &account_id, &tx).await {
+        if let Err(e) = mirror_room_list_once(&service, &account_id, &tx, &reads).await {
             warn!("room list stopped: {e}");
         }
         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -684,6 +779,7 @@ async fn mirror_room_list_once(
     service: &RoomListService,
     account_id: &Arc<str>,
     tx: &watch::Sender<Option<Vec<ChatSummary>>>,
+    reads: &reads::Reads,
 ) -> Result<(), CoreError> {
     let list = service
         .all_rooms()
@@ -703,11 +799,20 @@ async fn mirror_room_list_once(
 
     // Rows mirror the SDK list index-for-index; only changed rooms are recomputed.
     let mut rows: Vec<ChatSummary> = Vec::new();
-    while let Some(diffs) = entries.next().await {
-        for diff in diffs {
-            apply_room_diff(&mut rows, account_id, diff).await;
+    loop {
+        tokio::select! {
+            diffs = entries.next() => {
+                let Some(diffs) = diffs else { break };
+                for diff in diffs {
+                    apply_room_diff(&mut rows, account_id, diff).await;
+                }
+            }
+            // Read here: show it at once.
+            () = reads.changed.notified() => {}
         }
-        tx.send_replace(Some(rows.clone()));
+        let mut shown = rows.clone();
+        reads.apply(&mut shown);
+        tx.send_replace(Some(shown));
     }
     Ok(())
 }

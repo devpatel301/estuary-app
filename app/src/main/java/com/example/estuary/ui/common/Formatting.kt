@@ -69,7 +69,12 @@ fun Resources.messageBodyText(body: MessageBody): String = when (body) {
     is MessageBody.Emote -> body.text
     is MessageBody.Notice -> body.text
     is MessageBody.Media -> mediaLabel(body.kind).let { label ->
-        if (body.caption.isBlank() || body.kind == MediaKind.STICKER) label else "$label · ${body.caption}"
+        val text = body.caption.ifBlank { if (body.kind == MediaKind.FILE) body.media?.filename.orEmpty() else "" }
+        when {
+            body.media?.isVoice == true -> getString(R.string.media_voice)
+            text.isBlank() || body.kind == MediaKind.STICKER -> label
+            else -> "$label · $text"
+        }
     }
     is MessageBody.Poll -> getString(R.string.content_poll, body.question)
     is MessageBody.Redacted -> getString(R.string.content_redacted)

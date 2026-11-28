@@ -81,6 +81,7 @@ class CoreHolder(private val app: Application, scope: CoroutineScope) {
                 deviceDisplayName = "Estuary on ${Build.MODEL}",
                 userAgent = "Estuary/${appVersion()} (Android ${Build.VERSION.RELEASE}; ${Build.MODEL})",
                 oauth = OAuthClient.config,
+                cacheDir = File(app.cacheDir, "core").absolutePath,
             ),
         )
         core.start()

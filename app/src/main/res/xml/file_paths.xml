@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- The core's media cache (CoreHolder passes cacheDir/core). -->
+    <cache-path name="media" path="core/" />
+</paths>

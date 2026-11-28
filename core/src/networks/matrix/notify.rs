@@ -234,6 +234,7 @@ fn message(event: &TimelineEvent) -> Option<Message> {
             let body = match &message.content.msgtype {
                 MessageType::Text(text) => MessageBody::Text {
                     text: remove_plain_reply_fallback(&text.body).to_owned(),
+                    html: None,
                 },
                 other => convert::msgtype_body(other),
             };
@@ -252,7 +253,8 @@ fn message(event: &TimelineEvent) -> Option<Message> {
             timestamp_ms: convert::millis(sticker.origin_server_ts),
             body: MessageBody::Media {
                 kind: MediaKind::Sticker,
-                caption: sticker.content.body,
+                caption: String::new(),
+                media: None,
             },
         }),
         _ => None,

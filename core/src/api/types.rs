@@ -195,6 +195,31 @@ pub struct TimelineEvent {
     pub can_reply: bool,
     /// Others whose latest read message this is, most recent first.
     pub read_by: Vec<ReadReceipt>,
+    /// Reactions, one group per emoji, in the order they were first given.
+    pub reactions: Vec<ReactionGroup>,
+    /// The user can change its text ([`crate::api::ChatTimeline::edit`]).
+    pub can_edit: bool,
+    /// The user can delete it for everyone ([`crate::api::ChatTimeline::delete`]).
+    pub can_delete: bool,
+    /// The sender's avatar, for [`crate::api::EstuaryCore::load_avatar`].
+    pub sender_avatar: Option<String>,
+}
+
+/// Everyone who reacted with one emoji.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ReactionGroup {
+    pub key: String,
+    pub count: u32,
+    /// Names of who reacted.
+    pub senders: Vec<String>,
+    /// The user is one of them.
+    pub is_own: bool,
+}
+
+/// Told who else is typing in a chat (names), whenever it changes.
+#[uniffi::export(foreign)]
+pub trait TypingListener: Send + Sync {
+    fn on_typing(&self, names: Vec<String>);
 }
 
 /// Someone who has read up to a message.
@@ -224,28 +249,115 @@ pub enum EventContent {
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, uniffi::Enum)]
 pub enum MessageBody {
+    /// `html`: formatting as a safe HTML subset (sanitized; never scripts or arbitrary tags),
+    /// when the message has any. Otherwise show `text` (with links made clickable).
     Text {
         text: String,
+        #[serde(default)]
+        html: Option<String>,
     },
     Emote {
         text: String,
+        #[serde(default)]
+        html: Option<String>,
     },
     Notice {
         text: String,
+        #[serde(default)]
+        html: Option<String>,
     },
-    /// Media is shown as a placeholder until milestone 6. `caption` is the body/filename.
+    /// A file. `caption` is the text sent with it (may be empty); `media` says how to fetch it.
     Media {
         kind: MediaKind,
         caption: String,
+        #[serde(default)]
+        media: Option<MediaInfo>,
     },
     Poll {
         question: String,
+        #[serde(default)]
+        poll: Option<PollInfo>,
     },
     Redacted,
     UnableToDecrypt,
     Unsupported {
         event_type: String,
     },
+}
+
+/// A file to send, prepared by the app (compressed, with a JPEG thumbnail for pictures and
+/// videos).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct MediaUpload {
+    pub path: String,
+    /// The name shown to others.
+    pub filename: String,
+    pub mimetype: String,
+    pub kind: MediaKind,
+    #[uniffi(default = None)]
+    pub caption: Option<String>,
+    #[uniffi(default = None)]
+    pub width: Option<u32>,
+    #[uniffi(default = None)]
+    pub height: Option<u32>,
+    #[uniffi(default = None)]
+    pub duration_ms: Option<u64>,
+    #[uniffi(default = false)]
+    pub is_voice: bool,
+    /// Voice note loudness, 0.0 to 1.0 (about 64 samples).
+    pub waveform: Vec<f32>,
+    #[uniffi(default = None)]
+    pub thumbnail_path: Option<String>,
+    #[uniffi(default = None)]
+    pub thumbnail_width: Option<u32>,
+    #[uniffi(default = None)]
+    pub thumbnail_height: Option<u32>,
+    /// Event id of the message this replies to.
+    #[uniffi(default = None)]
+    pub reply_to: Option<String>,
+}
+
+/// A poll's answers and votes.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, uniffi::Record)]
+pub struct PollInfo {
+    pub answers: Vec<PollAnswer>,
+    /// How many answers one person may pick.
+    pub max_selections: u32,
+    /// Votes are visible before the poll ends.
+    pub disclosed: bool,
+    /// How many people voted.
+    pub voters: u32,
+    pub ended: bool,
+    /// The user may end it (their own poll, still open).
+    pub can_end: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, uniffi::Record)]
+pub struct PollAnswer {
+    /// What to pass to `ChatTimeline::vote`.
+    pub id: String,
+    pub text: String,
+    pub votes: u32,
+    /// The user picked it.
+    pub is_own_vote: bool,
+}
+
+/// What the app needs to show and fetch a message's file. `source` and `thumbnail` are opaque:
+/// pass them to [`crate::api::EstuaryCore::load_media`] with the chat's account id.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, uniffi::Record)]
+pub struct MediaInfo {
+    pub source: String,
+    pub thumbnail: Option<String>,
+    pub mimetype: Option<String>,
+    pub filename: Option<String>,
+    pub size: Option<u64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub duration_ms: Option<u64>,
+    /// A voice message (recorded in the app) rather than an audio file.
+    pub is_voice: bool,
+    /// Loudness samples of a voice message, 0.0 to 1.0.
+    pub waveform: Vec<f32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, uniffi::Enum)]
@@ -355,6 +467,12 @@ pub struct InboxQuery {
     /// Only chats in this space (see [`SpaceSummary::chat_ids`]).
     #[uniffi(default = None)]
     pub space: Option<ChatRef>,
+    /// Only chats of this account.
+    #[uniffi(default = None)]
+    pub account_id: Option<String>,
+    /// Only these chats (e.g. a space's direct children).
+    #[uniffi(default = None)]
+    pub chat_ids: Option<Vec<String>>,
     /// Only chats whose name contains this, ignoring case and accents (WhatsApp chats also by
     /// phone number).
     #[uniffi(default = None)]
@@ -574,6 +692,17 @@ pub trait SecurityListener: Send + Sync {
 #[uniffi::export(foreign)]
 pub trait VerificationListener: Send + Sync {
     fn on_phase(&self, phase: VerificationPhase);
+}
+
+/// What the homeserver needs before a Matrix identity reset goes through.
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum IdentityResetAuth {
+    /// Nothing more: the reset is done.
+    Done,
+    /// The account password.
+    Password,
+    /// Approval in the browser at `url` (Matrix Authentication Service), then confirm.
+    Approve { url: String },
 }
 
 /// A message from someone else that just arrived and should be notified (the network's mute

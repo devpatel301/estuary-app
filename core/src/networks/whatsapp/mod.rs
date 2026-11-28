@@ -18,6 +18,7 @@ mod community;
 mod convert;
 mod history;
 mod http;
+mod markup;
 pub(crate) mod messages;
 mod timeline;
 
@@ -86,6 +87,8 @@ const MESSAGES_DB: &str = "messages.db";
 /// Keys in the message store's `meta` table: what we show for the account while unlinked.
 const META_NUMBER: &str = "number";
 const META_PUSH_NAME: &str = "push_name";
+/// Set once the mutes made before Estuary stored them were downloaded.
+const META_MUTES_SYNCED: &str = "mutes_synced";
 
 const UNLINKED: &str = "WhatsApp unlinked this device. Relink it to keep receiving messages.";
 
@@ -133,6 +136,7 @@ impl WhatsAppContext {
                 previous_number: None,
                 registry,
                 listener,
+                paired: false,
             }))
             .await?;
         Ok(network)
@@ -160,6 +164,7 @@ impl WhatsAppContext {
                 previous_number,
                 registry,
                 listener,
+                paired: false,
             }))
             .await?;
         Ok(network)
@@ -174,6 +179,8 @@ struct PendingLink {
     previous_number: Option<String>,
     registry: Arc<AccountRegistry>,
     listener: Arc<dyn WhatsAppLinkListener>,
+    /// The phone confirmed the link; it completes on the next connect (can take ~20 s).
+    paired: bool,
 }
 
 /// A running client. Dropping it stops the event loop.
@@ -211,7 +218,20 @@ pub(crate) struct WhatsAppNetwork {
     history: mpsc::UnboundedSender<Arc<Event>>,
     /// New messages to notify.
     incoming: tokio::sync::broadcast::Sender<crate::api::types::IncomingMessage>,
+    /// Who is typing where.
+    typing: tokio::sync::broadcast::Sender<Typing>,
+    /// Open chat screens: we show as online while there is one, like WhatsApp Web.
+    open_chats: std::sync::atomic::AtomicUsize,
     tasks: StdMutex<Vec<AbortOnDrop<()>>>,
+}
+
+/// Someone started or stopped typing in a chat.
+#[derive(Debug, Clone)]
+pub(crate) struct Typing {
+    pub(crate) chat: String,
+    pub(crate) sender: String,
+    pub(crate) name: String,
+    pub(crate) composing: bool,
 }
 
 /// Hands every client event of one session to its event loop, in order. Runs inline on the
@@ -260,6 +280,8 @@ impl WhatsAppNetwork {
             named_groups: StdMutex::new(HashSet::new()),
             history: history_tx,
             incoming: tokio::sync::broadcast::channel(64).0,
+            typing: tokio::sync::broadcast::channel(32).0,
+            open_chats: std::sync::atomic::AtomicUsize::new(0),
             tasks: StdMutex::new(Vec::new()),
         });
         locked(&network.tasks).extend([
@@ -270,6 +292,7 @@ impl WhatsAppNetwork {
                 spaces_tx,
             )),
             runtime::spawn_guarded(import_history(network.me.clone(), history_rx)),
+            runtime::spawn_guarded(backfill_media_info(network.store.clone())),
         ]);
         Ok(network)
     }
@@ -533,8 +556,17 @@ impl WhatsAppNetwork {
     }
 
     /// Abandons an unfinished link. Does nothing once linking has finished.
+    /// The link screen closed. Before the phone confirmed, that cancels the link; after, the
+    /// link finishes in the background (cancelling then would leave a dead device on the phone).
     pub(crate) async fn cancel_link(&self) {
-        let link = locked(&self.link).take();
+        let link = {
+            let mut link = locked(&self.link);
+            if link.as_ref().is_some_and(|l| l.paired) {
+                info!("link screen closed after pairing; finishing the link in the background");
+                return;
+            }
+            link.take()
+        };
         if let Some(link) = link {
             self.abandon_link(link).await;
         }
@@ -561,6 +593,7 @@ impl WhatsAppNetwork {
                 runtime::handle().spawn(async move {
                     this.sync_groups().await;
                     this.learn_phone_numbers().await;
+                    this.sync_mutes_once().await;
                 });
             }
             Event::Disconnected(_) => self.set_connection(ConnectionState::Connecting),
@@ -572,7 +605,12 @@ impl WhatsAppNetwork {
                     });
                 }
             }
-            Event::PairSuccess(_) => self.link_event(WhatsAppLinkEvent::Pairing),
+            Event::PairSuccess(_) => {
+                if let Some(link) = locked(&self.link).as_mut() {
+                    link.paired = true;
+                }
+                self.link_event(WhatsAppLinkEvent::Pairing);
+            }
             Event::PairError(e) => self.fail_link(&format!("linking failed: {}", e.error)),
             Event::PairingQrCodesExhausted(_) => {
                 self.fail_link("the QR code expired before it was scanned");
@@ -676,6 +714,39 @@ impl WhatsAppNetwork {
                 }
                 _ => {}
             },
+            Event::ChatPresence(update) => {
+                let wire = update.source.chat.to_non_ad();
+                let chat = if wire.is_group() {
+                    Some(wire.to_string())
+                } else {
+                    self.identity(&wire, None).await.ok()
+                };
+                let sender = if wire.is_group() {
+                    self.identity(
+                        &update.source.sender.to_non_ad(),
+                        update.source.sender_alt.as_ref(),
+                    )
+                    .await
+                    .ok()
+                } else {
+                    chat.clone()
+                };
+                if let (Some(chat), Some(sender)) = (chat, sender) {
+                    let name = match self.store.contact_name(&sender).await {
+                        Ok(Some(name)) => name,
+                        _ => person_label(None, &sender),
+                    };
+                    let _ = self.typing.send(Typing {
+                        chat,
+                        sender,
+                        name,
+                        composing: matches!(
+                            update.state,
+                            whatsapp_rust::wacore::types::presence::ChatPresence::Composing
+                        ),
+                    });
+                }
+            }
             Event::MuteUpdate(update) => {
                 let until = update
                     .action
@@ -710,6 +781,26 @@ impl WhatsAppNetwork {
             }
             Event::SelfPushNameUpdated(_) => self.refresh_account().await,
             _ => {}
+        }
+    }
+
+    /// Mutes were ignored before Estuary stored them: download the chat settings that hold them
+    /// again, once, so mutes set on the phone earlier apply too (they arrive as mute updates).
+    async fn sync_mutes_once(&self) {
+        if matches!(self.store.meta(META_MUTES_SYNCED).await, Ok(Some(_))) {
+            return;
+        }
+        let Some(client) = self.client_opt() else {
+            return;
+        };
+        client
+            .process_sync_task(whatsapp_rust::sync_task::MajorSyncTask::AppStateSync {
+                name: whatsapp_rust::wacore::appstate::patch_decode::WAPatchName::RegularHigh,
+                full_sync: true,
+            })
+            .await;
+        if let Err(e) = self.store.set_meta(META_MUTES_SYNCED, "1".to_owned()).await {
+            warn!("cannot store WhatsApp state: {e}");
         }
     }
 
@@ -838,9 +929,85 @@ impl WhatsAppNetwork {
             Incoming::Revoke { target } => {
                 self.store.edit(&chat, &target, StoredBody::Revoked).await?;
             }
+            Incoming::PollVote {
+                poll,
+                enc_payload,
+                enc_iv,
+            } => {
+                let voter = if source.is_from_me {
+                    self.own_id().await?
+                } else if is_group {
+                    self.identity(&source.sender, source.sender_alt.as_ref())
+                        .await?
+                } else {
+                    chat.clone()
+                };
+                match self
+                    .decrypt_vote(&chat, &poll, &source.sender, &enc_payload, &enc_iv)
+                    .await
+                {
+                    Ok(options) => {
+                        self.store
+                            .set_poll_vote(
+                                &chat,
+                                &poll,
+                                &voter,
+                                options,
+                                info.timestamp.timestamp_millis(),
+                            )
+                            .await?;
+                    }
+                    Err(e) => warn!("cannot read a WhatsApp poll vote: {e}"),
+                }
+            }
+            Incoming::React { target, emoji } => {
+                let sender = if source.is_from_me {
+                    self.own_id().await?
+                } else if is_group {
+                    self.identity(&source.sender, source.sender_alt.as_ref())
+                        .await?
+                } else {
+                    chat.clone()
+                };
+                self.store
+                    .set_reaction(
+                        &chat,
+                        &target,
+                        &sender,
+                        Some(emoji),
+                        info.timestamp.timestamp_millis(),
+                    )
+                    .await?;
+            }
             Incoming::Ignore => {}
         }
         Ok(())
+    }
+
+    /// The JID to address `chat` with on the wire.
+    async fn wire_chat(&self, chat: &str) -> Result<Jid, CoreError> {
+        let wire = match self.store.oldest(chat).await? {
+            Some((wire, ..)) => wire,
+            None => chat.to_owned(),
+        };
+        wire.parse()
+            .map_err(|e| CoreError::invalid_argument(format!("not a WhatsApp chat: {e}")))
+    }
+
+    /// Asks the phone for messages of `chat` older than the oldest one stored. They arrive as an
+    /// on-demand history sync. `false` if there is nothing to ask about.
+    pub(crate) async fn request_history(&self, chat: &str) -> Result<bool, CoreError> {
+        let Some((wire, id, from_me, timestamp_ms)) = self.store.oldest(chat).await? else {
+            return Ok(false);
+        };
+        let jid: Jid = wire
+            .parse()
+            .map_err(|e| CoreError::invalid_argument(format!("not a WhatsApp chat: {e}")))?;
+        self.client()?
+            .fetch_message_history(&jid, &id, from_me, timestamp_ms, HISTORY_PAGE)
+            .await
+            .map_err(|e| CoreError::network(format!("cannot ask the phone for history: {e}")))?;
+        Ok(true)
     }
 
     /// Reports a new incoming message for a notification, unless the chat is muted.
@@ -884,7 +1051,7 @@ impl WhatsAppNetwork {
             event_id: info.id.clone(),
             sender_id: sender.clone(),
             sender_name: sender_name.or_else(|| Some(person_label(None, &sender))),
-            body: convert::message_body(body),
+            body: convert::message_body(body, Some((chat, &info.id))),
             timestamp_ms: u64::try_from(timestamp_ms).unwrap_or_default(),
             is_mention: false,
         });
@@ -1140,6 +1307,543 @@ impl WhatsAppNetwork {
         }
     }
 
+    /// The poll's secret (votes are encrypted with it), answer names and creator's JID.
+    async fn poll_parts(
+        &self,
+        chat: &str,
+        poll: &str,
+    ) -> Result<(Vec<u8>, Vec<String>, Jid), CoreError> {
+        use whatsapp_rust::{buffa::Message as _, prelude::MessageExt as _};
+        let blob = self.store.media_blob(chat, poll).await?.ok_or_else(|| {
+            CoreError::not_found("that poll (it arrived before polls were supported)")
+        })?;
+        let message = wa::Message::decode_from_slice(&blob)
+            .map_err(|e| CoreError::storage(format!("cannot read the stored poll: {e}")))?;
+        let secret = message
+            .message_context_info
+            .as_option()
+            .or(message.get_base_message().message_context_info.as_option())
+            .and_then(|i| i.message_secret.clone())
+            .ok_or_else(|| CoreError::not_found("the poll's key"))?;
+        let quoted = self
+            .store
+            .quoted(chat, poll)
+            .await?
+            .ok_or_else(|| CoreError::not_found("that poll"))?;
+        let options = match quoted.body {
+            StoredBody::Poll { options, .. } => options,
+            _ => return Err(CoreError::invalid_argument("not a poll")),
+        };
+        let creator: Jid = quoted
+            .wire_sender
+            .parse()
+            .map_err(|e| CoreError::storage(format!("bad poll creator: {e}")))?;
+        Ok((secret, options, creator))
+    }
+
+    /// The answer names a vote picked.
+    async fn decrypt_vote(
+        &self,
+        chat: &str,
+        poll: &str,
+        voter: &Jid,
+        enc_payload: &[u8],
+        enc_iv: &[u8],
+    ) -> Result<Vec<String>, CoreError> {
+        use whatsapp_rust::wacore::poll::{PollVoteCiphertext, compute_option_hash};
+        let (secret, options, creator) = self.poll_parts(chat, poll).await?;
+        let hashes = self
+            .client()?
+            .polls()
+            .decrypt_vote(
+                PollVoteCiphertext {
+                    enc_payload,
+                    enc_iv,
+                },
+                &secret,
+                poll,
+                &creator,
+                voter,
+            )
+            .await
+            .map_err(|e| CoreError::network(format!("cannot decrypt the vote: {e}")))?;
+        Ok(options
+            .into_iter()
+            .filter(|o| {
+                hashes
+                    .iter()
+                    .any(|h| h.as_slice() == compute_option_hash(o))
+            })
+            .collect())
+    }
+
+    /// Votes for `options` (answer names) in poll `poll`.
+    pub(crate) async fn vote(
+        &self,
+        chat: &str,
+        poll: &str,
+        options: Vec<String>,
+    ) -> Result<(), CoreError> {
+        let (secret, _, creator) = self.poll_parts(chat, poll).await?;
+        let to: Jid = chat
+            .parse()
+            .map_err(|e| CoreError::invalid_argument(format!("bad chat id: {e}")))?;
+        self.client()?
+            .polls()
+            .vote(to, poll, &creator, &secret, &options)
+            .await
+            .map_err(|e| CoreError::network(format!("cannot vote: {e}")))?;
+        let own = self.own_id().await?;
+        self.store
+            .set_poll_vote(
+                chat,
+                poll,
+                &own,
+                options,
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .await
+    }
+
+    /// Sends a poll.
+    pub(crate) async fn send_poll(
+        &self,
+        chat: &str,
+        question: String,
+        options: Vec<String>,
+        max_selections: u32,
+    ) -> Result<(), CoreError> {
+        use whatsapp_rust::{buffa::Message as _, prelude::MessageField};
+        let to: Jid = chat
+            .parse()
+            .map_err(|e| CoreError::invalid_argument(format!("bad chat id: {e}")))?;
+        let own = self.own_id().await?;
+        let (sent, secret) = self
+            .client()?
+            .polls()
+            .create(to.clone(), &question, &options, max_selections)
+            .await
+            .map_err(|e| CoreError::network(format!("cannot send the poll: {e}")))?;
+        // Keep the secret, so votes can be read.
+        let stored = wa::Message {
+            message_context_info: MessageField::some(wa::MessageContextInfo {
+                message_secret: Some(secret),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        self.store
+            .insert(
+                NewMessage {
+                    chat: chat.to_owned(),
+                    id: sent.message_id,
+                    sender: own.clone(),
+                    sender_name: None,
+                    from_me: true,
+                    timestamp_ms: chrono::Utc::now().timestamp_millis(),
+                    body: StoredBody::Poll {
+                        question,
+                        options,
+                        max_selections,
+                    },
+                    media: Some(stored.encode_to_vec()),
+                    status: Status::Sent,
+                    wire_chat: chat.to_owned(),
+                    wire_sender: own,
+                    is_group: to.is_group(),
+                    reply_to: None,
+                },
+                false,
+            )
+            .await
+            .map(drop)
+    }
+
+    /// Sends a file: shown at once as being sent, then uploaded (encrypted) and sent.
+    pub(crate) async fn send_media(
+        &self,
+        chat: &str,
+        upload: crate::api::types::MediaUpload,
+    ) -> Result<(), CoreError> {
+        use whatsapp_rust::{buffa::Message as _, download::MediaType, prelude::MessageField};
+
+        use self::messages::{StoredMedia, StoredMediaInfo};
+        use crate::api::types::MediaKind;
+
+        let client = self.client()?;
+        let to: Jid = chat
+            .parse()
+            .map_err(|e| CoreError::invalid_argument(format!("bad chat id: {e}")))?;
+        let own = self.own_id().await?;
+        let read = |e: std::io::Error| CoreError::storage(format!("cannot read the file: {e}"));
+        let bytes = tokio::fs::read(&upload.path).await.map_err(read)?;
+        let thumbnail = match &upload.thumbnail_path {
+            Some(path) => Some(tokio::fs::read(path).await.map_err(read)?),
+            None => None,
+        };
+        let (media_type, kind) = match upload.kind {
+            MediaKind::Image => (MediaType::Image, StoredMedia::Image),
+            MediaKind::Video => (MediaType::Video, StoredMedia::Video),
+            MediaKind::Audio => (MediaType::Audio, StoredMedia::Audio),
+            MediaKind::Sticker => (MediaType::Sticker, StoredMedia::Sticker),
+            MediaKind::File | MediaKind::Location => (MediaType::Document, StoredMedia::Document),
+        };
+        let caption = upload.caption.clone().filter(|c| !c.trim().is_empty());
+        let seconds = upload
+            .duration_ms
+            .map(|ms| u32::try_from(ms.div_ceil(1000)).unwrap_or(u32::MAX));
+        // WhatsApp's voice note waveform: 0..100 per sample.
+        let waveform: Vec<u8> = upload
+            .waveform
+            .iter()
+            .map(|v| (v.clamp(0.0, 1.0) * 100.0).round() as u8)
+            .collect();
+        let mut info = StoredMediaInfo {
+            mimetype: Some(upload.mimetype.clone()),
+            file_name: (kind == StoredMedia::Document).then(|| upload.filename.clone()),
+            size: Some(bytes.len() as u64),
+            width: upload.width,
+            height: upload.height,
+            seconds,
+            voice: upload.is_voice,
+            waveform: if upload.is_voice {
+                waveform.clone()
+            } else {
+                Vec::new()
+            },
+            thumbnail: false,
+        };
+        let (context, stored_reply) = match upload.reply_to.as_deref() {
+            Some(target) => {
+                let quoted = self
+                    .store
+                    .quoted(chat, target)
+                    .await?
+                    .ok_or_else(|| CoreError::not_found("the message to reply to"))?;
+                let context = whatsapp_rust::wacore::proto_helpers::build_quote_context(
+                    target,
+                    quoted.wire_sender.clone(),
+                    &wa::Message::text(quote_text(&quoted.body)),
+                );
+                (
+                    MessageField::some(context),
+                    Some(StoredReply {
+                        id: target.to_owned(),
+                        sender: Some(quoted.sender),
+                        from_me: quoted.from_me,
+                        body: Some(quoted.body),
+                    }),
+                )
+            }
+            None => (MessageField::default(), None),
+        };
+
+        let id = client.generate_message_id();
+        self.store
+            .insert(
+                NewMessage {
+                    chat: chat.to_owned(),
+                    id: id.clone(),
+                    sender: own.clone(),
+                    sender_name: None,
+                    from_me: true,
+                    timestamp_ms: chrono::Utc::now().timestamp_millis(),
+                    body: StoredBody::Media {
+                        kind,
+                        caption: caption.clone(),
+                        info: Some(info.clone()),
+                    },
+                    media: None,
+                    status: Status::Sending,
+                    wire_chat: chat.to_owned(),
+                    wire_sender: own,
+                    is_group: to.is_group(),
+                    reply_to: stored_reply,
+                },
+                false,
+            )
+            .await?;
+
+        let uploaded = match client
+            .upload(bytes, media_type, whatsapp_rust::UploadOptions::default())
+            .await
+        {
+            Ok(uploaded) => uploaded,
+            Err(e) => {
+                let message = e.to_string();
+                self.store
+                    .set_status(chat, &id, Status::Failed, Some(message.clone()))
+                    .await?;
+                return Err(CoreError::network(format!("file not sent: {message}")));
+            }
+        };
+        let url = Some(uploaded.url.clone());
+        let direct_path = Some(uploaded.direct_path.clone());
+        let media_key = Some(uploaded.media_key.to_vec());
+        let file_enc_sha256 = Some(uploaded.file_enc_sha256.to_vec());
+        let file_sha256 = Some(uploaded.file_sha256.to_vec());
+        let file_length = Some(uploaded.file_length);
+        let media_key_timestamp = Some(uploaded.media_key_timestamp);
+        let mimetype = Some(upload.mimetype.clone());
+        let message = match kind {
+            StoredMedia::Image => wa::Message {
+                image_message: MessageField::some(wa::message::ImageMessage {
+                    url,
+                    direct_path,
+                    media_key,
+                    file_enc_sha256,
+                    file_sha256,
+                    file_length,
+                    media_key_timestamp,
+                    mimetype,
+                    caption: caption.clone(),
+                    width: upload.width,
+                    height: upload.height,
+                    jpeg_thumbnail: thumbnail,
+                    context_info: context,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            StoredMedia::Video => wa::Message {
+                video_message: MessageField::some(wa::message::VideoMessage {
+                    url,
+                    direct_path,
+                    media_key,
+                    file_enc_sha256,
+                    file_sha256,
+                    file_length,
+                    media_key_timestamp,
+                    mimetype,
+                    caption: caption.clone(),
+                    width: upload.width,
+                    height: upload.height,
+                    seconds,
+                    jpeg_thumbnail: thumbnail,
+                    streaming_sidecar: uploaded.streaming_sidecar.clone(),
+                    context_info: context,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            StoredMedia::Audio => wa::Message {
+                audio_message: MessageField::some(wa::message::AudioMessage {
+                    url,
+                    direct_path,
+                    media_key,
+                    file_enc_sha256,
+                    file_sha256,
+                    file_length,
+                    media_key_timestamp,
+                    mimetype,
+                    seconds,
+                    ptt: Some(upload.is_voice),
+                    waveform: upload.is_voice.then_some(waveform),
+                    streaming_sidecar: uploaded.streaming_sidecar.clone(),
+                    context_info: context,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            StoredMedia::Sticker => wa::Message {
+                sticker_message: MessageField::some(wa::message::StickerMessage {
+                    url,
+                    direct_path,
+                    media_key,
+                    file_enc_sha256,
+                    file_sha256,
+                    file_length,
+                    media_key_timestamp,
+                    mimetype,
+                    width: upload.width,
+                    height: upload.height,
+                    context_info: context,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            _ => wa::Message {
+                document_message: MessageField::some(wa::message::DocumentMessage {
+                    url,
+                    direct_path,
+                    media_key,
+                    file_enc_sha256,
+                    file_sha256,
+                    file_length,
+                    media_key_timestamp,
+                    mimetype,
+                    caption: caption.clone(),
+                    file_name: Some(upload.filename.clone()),
+                    title: Some(upload.filename.clone()),
+                    jpeg_thumbnail: thumbnail,
+                    context_info: context,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        };
+        // Now downloadable like any received file (and shows its thumbnail).
+        info.thumbnail = convert::media_info(&message).is_some_and(|i| i.thumbnail);
+        self.store
+            .set_media(chat, &id, message.encode_to_vec())
+            .await?;
+        self.store.set_media_info(chat, &id, info).await?;
+        let sent = client
+            .send_message_with_options(
+                to,
+                message,
+                SendOptions::default().with_message_id(id.clone()),
+            )
+            .await;
+        match sent {
+            Ok(_) => self.store.set_status(chat, &id, Status::Sent, None).await,
+            Err(e) => {
+                let message = e.to_string();
+                self.store
+                    .set_status(chat, &id, Status::Failed, Some(message.clone()))
+                    .await?;
+                Err(CoreError::network(format!("file not sent: {message}")))
+            }
+        }
+    }
+
+    /// Reacts to message `target` with `key`, or takes the reaction back if it is the same.
+    pub(crate) async fn toggle_reaction(
+        &self,
+        chat: &str,
+        target: &str,
+        key: &str,
+    ) -> Result<(), CoreError> {
+        let client = self.client()?;
+        let own = self.own_id().await?;
+        let current = self.store.reaction_of(chat, target, &own).await?;
+        let emoji = if current.as_deref() == Some(key) {
+            ""
+        } else {
+            key
+        };
+        let quoted = self
+            .store
+            .quoted(chat, target)
+            .await?
+            .ok_or_else(|| CoreError::not_found("that message"))?;
+        let to: Jid = chat
+            .parse()
+            .map_err(|e| CoreError::invalid_argument(format!("bad chat id: {e}")))?;
+        let message_key = wa::MessageKey {
+            remote_jid: Some(chat.to_owned()),
+            from_me: Some(quoted.from_me),
+            id: Some(target.to_owned()),
+            participant: (to.is_group() && !quoted.from_me).then(|| quoted.wire_sender.clone()),
+            ..Default::default()
+        };
+        client
+            .send_reaction(to, message_key, emoji)
+            .await
+            .map_err(|e| CoreError::network(format!("cannot react: {e}")))?;
+        self.store
+            .set_reaction(
+                chat,
+                target,
+                &own,
+                Some(emoji.to_owned()),
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .await
+    }
+
+    /// Replaces the text of our message `id`.
+    pub(crate) async fn edit_text(
+        &self,
+        chat: &str,
+        id: &str,
+        text: String,
+    ) -> Result<(), CoreError> {
+        let client = self.client()?;
+        let to: Jid = chat
+            .parse()
+            .map_err(|e| CoreError::invalid_argument(format!("bad chat id: {e}")))?;
+        client
+            .edit_message(to, id, wa::Message::text(text.clone()))
+            .await
+            .map_err(|e| CoreError::network(format!("cannot edit the message: {e}")))?;
+        self.store
+            .edit(chat, id, StoredBody::Text { text })
+            .await
+            .map(drop)
+    }
+
+    /// Deletes our message `id` for everyone.
+    pub(crate) async fn revoke(&self, chat: &str, id: &str) -> Result<(), CoreError> {
+        let client = self.client()?;
+        let to: Jid = chat
+            .parse()
+            .map_err(|e| CoreError::invalid_argument(format!("bad chat id: {e}")))?;
+        client
+            .revoke_message(to, id, whatsapp_rust::send::RevokeType::Sender)
+            .await
+            .map_err(|e| CoreError::network(format!("cannot delete the message: {e}")))?;
+        self.store
+            .edit(chat, id, StoredBody::Revoked)
+            .await
+            .map(drop)
+    }
+
+    /// Tells the chat we are typing (or stopped).
+    pub(crate) async fn send_typing(&self, chat: &str, typing: bool) -> Result<(), CoreError> {
+        let client = self.client()?;
+        let to: Jid = chat
+            .parse()
+            .map_err(|e| CoreError::invalid_argument(format!("bad chat id: {e}")))?;
+        let chatstate = client.chatstate();
+        let result = if typing {
+            chatstate.send_composing(&to).await
+        } else {
+            chatstate.send_paused(&to).await
+        };
+        result.map_err(|e| CoreError::network(format!("cannot send typing: {e}")))
+    }
+
+    /// A chat screen opened: show as online (only then do contacts send typing updates) and
+    /// follow the contact's presence.
+    pub(crate) fn chat_opened(self: &Arc<Self>, chat: &str) {
+        let first = self.open_chats.fetch_add(1, Ordering::SeqCst) == 0;
+        let (this, chat) = (self.clone(), chat.to_owned());
+        runtime::handle().spawn(async move {
+            let Some(client) = this.client_opt() else {
+                return;
+            };
+            if first && let Err(e) = client.presence().set_available().await {
+                warn!("cannot set WhatsApp presence: {e}");
+            }
+            if let Ok(jid) = chat.parse::<Jid>()
+                && !jid.is_group()
+                && let Err(e) = client.presence().subscribe(jid).await
+            {
+                warn!("cannot follow WhatsApp presence: {e}");
+            }
+        });
+    }
+
+    /// The last chat screen closed: back to not online.
+    pub(crate) fn chat_closed(self: &Arc<Self>) {
+        if self.open_chats.fetch_sub(1, Ordering::SeqCst) != 1 {
+            return;
+        }
+        let this = self.clone();
+        runtime::handle().spawn(async move {
+            if let Some(client) = this.client_opt()
+                && let Err(e) = client.presence().set_unavailable().await
+            {
+                warn!("cannot set WhatsApp presence: {e}");
+            }
+        });
+    }
+
+    pub(crate) fn typing_updates(&self) -> tokio::sync::broadcast::Receiver<Typing> {
+        self.typing.subscribe()
+    }
+
     /// Marks the chat read here and sends read receipts for what arrived since.
     pub(crate) async fn mark_read(&self, chat: &str) -> Result<(), CoreError> {
         let pending = self.store.mark_read(chat).await?;
@@ -1190,6 +1894,114 @@ impl Network for WhatsAppNetwork {
 
     fn incoming(&self) -> BoxStream<'static, crate::api::types::IncomingMessage> {
         crate::util::broadcast_stream(self.incoming.subscribe())
+    }
+
+    async fn load_media(&self, source: &str) -> Result<Vec<u8>, CoreError> {
+        use whatsapp_rust::{buffa::Message as _, prelude::MessageExt as _};
+        let (thumbnail, chat, id) = convert::parse_media_source(source)
+            .ok_or_else(|| CoreError::invalid_argument("bad media source"))?;
+        let blob = self
+            .store
+            .media_blob(chat, id)
+            .await?
+            .ok_or_else(|| CoreError::not_found("that file"))?;
+        let message = wa::Message::decode_from_slice(&blob)
+            .map_err(|e| CoreError::storage(format!("cannot read the stored message: {e}")))?;
+        let base = message.get_base_message();
+        if thumbnail {
+            return [
+                base.image_message
+                    .as_option()
+                    .and_then(|m| m.jpeg_thumbnail.clone()),
+                base.video_message
+                    .as_option()
+                    .and_then(|m| m.jpeg_thumbnail.clone()),
+                base.ptv_message
+                    .as_option()
+                    .and_then(|m| m.jpeg_thumbnail.clone()),
+                base.document_message
+                    .as_option()
+                    .and_then(|m| m.jpeg_thumbnail.clone()),
+            ]
+            .into_iter()
+            .flatten()
+            .find(|t| !t.is_empty())
+            .ok_or_else(|| CoreError::not_found("that preview"));
+        }
+        let client = self.client()?;
+        let downloaded = if let Some(m) = base.image_message.as_option() {
+            client.download(m).await
+        } else if let Some(m) = base
+            .video_message
+            .as_option()
+            .or(base.ptv_message.as_option())
+        {
+            client.download(m).await
+        } else if let Some(m) = base.audio_message.as_option() {
+            client.download(m).await
+        } else if let Some(m) = base.document_message.as_option() {
+            client.download(m).await
+        } else if let Some(m) = base.sticker_message.as_option() {
+            client.download(m).await
+        } else {
+            return Err(CoreError::not_found("a file in that message"));
+        };
+        downloaded.map_err(|e| {
+            CoreError::network(format!(
+                "cannot download the file (it may have expired): {e}"
+            ))
+        })
+    }
+
+    async fn load_avatar(&self, avatar: &str) -> Result<Option<Vec<u8>>, CoreError> {
+        // Profile pictures are fetched one by one; don't flood WhatsApp with requests.
+        static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
+        let _permit = LIMIT
+            .acquire()
+            .await
+            .map_err(|_| CoreError::network("shutting down"))?;
+        let jid: Jid = avatar
+            .parse()
+            .map_err(|e| CoreError::invalid_argument(format!("bad avatar: {e}")))?;
+        let picture = self
+            .client()?
+            .contacts()
+            .get_profile_picture(&jid, true)
+            .await
+            .map_err(|e| CoreError::network(format!("cannot get the profile picture: {e}")))?;
+        let Some(picture) = picture else {
+            return Ok(None);
+        };
+        let response = http_client()
+            .get(&picture.url)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|e| CoreError::network(format!("cannot download the profile picture: {e}")))?;
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|e| CoreError::network(format!("cannot download the profile picture: {e}")))?;
+        Ok(Some(bytes.to_vec()))
+    }
+
+    async fn is_muted(&self, chat_id: &str) -> Result<bool, CoreError> {
+        self.store
+            .is_muted(chat_id, chrono::Utc::now().timestamp_millis())
+            .await
+    }
+
+    async fn set_muted(&self, chat_id: &str, muted: bool) -> Result<(), CoreError> {
+        let jid = self.wire_chat(chat_id).await?;
+        let client = self.client()?;
+        let actions = client.chat_actions();
+        let result = if muted {
+            actions.mute_chat(&jid).await
+        } else {
+            actions.unmute_chat(&jid).await
+        };
+        result.map_err(|e| CoreError::network(format!("cannot change notifications: {e}")))?;
+        self.store.set_muted(chat_id, muted.then_some(-1)).await
     }
 
     async fn reconnect(&self) {
@@ -1485,6 +2297,47 @@ async fn delete_session_files(dir: &Path) {
 }
 
 /// A label for a person without a name: their phone number, or a generic one for LID-only.
+/// A plain HTTPS client (profile pictures), shared.
+fn http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(20))
+            .timeout(Duration::from_secs(60))
+            .build()
+            .unwrap_or_default()
+    })
+}
+
+/// Adds file details to media messages stored before they were kept.
+async fn backfill_media_info(store: MessageStore) {
+    use whatsapp_rust::buffa::Message as _;
+    loop {
+        let rows = match store.media_without_info().await {
+            Ok(rows) if !rows.is_empty() => rows,
+            Ok(_) => return,
+            Err(e) => {
+                warn!("cannot read stored media: {e}");
+                return;
+            }
+        };
+        for (chat, id, blob) in rows {
+            let info = wa::Message::decode_from_slice(&blob)
+                .ok()
+                .and_then(|m| convert::media_info(&m))
+                // Unreadable: mark it anyway, so it isn't looked at again.
+                .unwrap_or_default();
+            if let Err(e) = store.set_media_info(&chat, &id, info).await {
+                warn!("cannot update stored media: {e}");
+                return;
+            }
+        }
+    }
+}
+
+/// Messages asked from the phone per on-demand history request.
+const HISTORY_PAGE: i32 = 50;
+
 pub(super) fn person_label(phone: Option<&str>, id: &str) -> String {
     phone
         .or(Some(id))
@@ -1494,6 +2347,7 @@ pub(super) fn person_label(phone: Option<&str>, id: &str) -> String {
 }
 
 pub(crate) fn chat_summary(account_id: &Arc<str>, row: ChatRow) -> ChatSummary {
+    let id = row.jid.clone();
     let name = row
         .name
         .clone()
@@ -1507,17 +2361,17 @@ pub(crate) fn chat_summary(account_id: &Arc<str>, row: ChatRow) -> ChatSummary {
         }),
         is_own: message.from_me,
         content: EventContent::Message {
-            body: message_body(&message.body),
+            body: message_body(&message.body, Some((&row.jid, &message.id))),
         },
     });
     ChatSummary {
         chat: ChatRef {
             account_id: account_id.to_string(),
             network: NetworkKind::WhatsApp,
-            id: row.jid,
+            id: id.clone(),
         },
         name,
-        avatar_url: None,
+        avatar_url: Some(row.phone.clone().unwrap_or_else(|| id.clone())),
         is_direct: !row.is_group,
         last_activity_ms: row.last_activity_ms.and_then(|ms| u64::try_from(ms).ok()),
         unread_count: row.unread_count,

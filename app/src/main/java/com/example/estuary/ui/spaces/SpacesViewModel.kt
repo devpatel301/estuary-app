@@ -1,5 +1,7 @@
 package com.example.estuary.ui.spaces
 
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.estuary.core.ChatRef
@@ -73,31 +75,57 @@ sealed interface JoinedChild {
 class SpaceViewModel(private val holder: CoreHolder, private val spaceRef: ChatRef) : ViewModel() {
 
     private val limit = MutableStateFlow(PAGE_SIZE)
+
+    /** The space's own listing failed: fall back to the chats the inbox knows are in it. */
+    private val childrenFailed = MutableStateFlow(false)
     private val joining = MutableStateFlow<Set<String>>(emptySet())
+
+    private val _messages = Channel<String>(Channel.BUFFERED)
+    val messages: Flow<String> = _messages.receiveAsFlow()
 
     private var view: SpaceView? = null
     private val opened = viewModelScope.async { holder.get().openSpace(spaceRef).also { view = it } }
 
     private val children: Flow<SpaceChildren?> = flow<SpaceChildren?> { emitAll(opened.await().childrenFlow()) }
         .onStart { emit(null) }
-        .catch { emit(SpaceChildren(children = emptyList(), loading = false, complete = true)) }
+        .catch { e ->
+            childrenFailed.value = true
+            emit(SpaceChildren(children = emptyList(), loading = false, complete = true))
+            _messages.trySend((e as? CoreException)?.userMessage() ?: e.toString())
+        }
 
     private val _events = Channel<JoinedChild>(Channel.BUFFERED)
     val joined: Flow<JoinedChild> = _events.receiveAsFlow()
 
-    private val _messages = Channel<String>(Channel.BUFFERED)
-    val messages: Flow<String> = _messages.receiveAsFlow()
 
     val state: StateFlow<SpaceUiState> = flow {
         val core = holder.get()
-        val chats = limit.flatMapLatest { core.inboxFlow(InboxQuery(space = spaceRef), it) }
+        // "Your chats" are the joined *direct* children from the server's hierarchy (rooms of
+        // sub-spaces stay in their sub-space); the inbox adds unread counts and previews.
+        val joinedIds = children
+            .map { c ->
+                c?.children
+                    ?.filter { !it.isSpace && it.membership == com.example.estuary.core.Membership.JOINED }
+                    ?.map { it.chat.id }
+            }
+            .distinctUntilChanged()
+        val chats = combine(limit, joinedIds, childrenFailed) { limit, ids, failed -> Triple(limit, ids, failed) }
+            .flatMapLatest { (limit, ids, failed) ->
+            if (failed) {
+                core.inboxFlow(InboxQuery(space = spaceRef), limit)
+            } else if (ids == null) {
+                flowOf(null)
+            } else {
+                core.inboxFlow(InboxQuery(accountId = spaceRef.accountId, chatIds = ids), limit)
+            }
+        }
         emitAll(
             combine(core.spacesFlow(), chats, children, joining) { spaces, page, children, joining ->
                 val all = children?.children.orEmpty()
                 SpaceUiState(
                     space = spaces.firstOrNull { it.space == spaceRef },
-                    chats = page.chats,
-                    hasMore = page.chats.size.toUInt() < page.total,
+                    chats = page?.chats,
+                    hasMore = page != null && page.chats.size.toUInt() < page.total,
                     subspaces = all.filter { it.isSpace },
                     notJoined = all.filter { !it.isSpace && it.membership != com.example.estuary.core.Membership.JOINED },
                     childrenLoading = children?.loading ?: true,
@@ -107,6 +135,22 @@ class SpaceViewModel(private val holder: CoreHolder, private val spaceRef: ChatR
             },
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SpaceUiState())
+
+    init {
+        // Load the whole hierarchy (a few pages at most), so every joined room shows up.
+        viewModelScope.launch {
+            var pages = 0
+            children.collect { c ->
+                if (c != null && !c.loading && !c.complete && pages < MAX_AUTO_PAGES) {
+                    pages++
+                    try {
+                        opened.await().loadMore()
+                    } catch (_: CoreException) {
+                    }
+                }
+            }
+        }
+    }
 
     /** Loads the next page of chats, once the current one has arrived. */
     fun loadMore() {
@@ -146,3 +190,6 @@ class SpaceViewModel(private val holder: CoreHolder, private val spaceRef: ChatR
         view?.close()
     }
 }
+
+/** Hierarchy pages loaded automatically when a space opens. */
+private const val MAX_AUTO_PAGES = 10

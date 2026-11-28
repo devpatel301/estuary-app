@@ -9,7 +9,7 @@ device. There are no bridges and no hosted service.
 - **Bridge:** [UniFFI](https://mozilla.github.io/uniffi-rs/) generates the Kotlin bindings from the
   Rust core at build time. The core exposes its own small unified API (no `matrix-sdk-ffi`).
 
-> **Status: milestone 5 (background sync and notifications).** Several accounts on several networks: Matrix
+> **Status: milestone 6 (messaging features).** Several accounts on several networks: Matrix
 > (OAuth or password) and WhatsApp (linked as a device with a pairing code or QR code). One inbox
 > of every account's chats, kept in an index database (instant at startup, paged, filtered by
 > network, unread and space), spaces, search across chat names and message text of all accounts,
@@ -100,7 +100,10 @@ Release artifacts:
 ```
 
 Release builds are signed when `keystore.properties` exists at the repo root (copy
-`keystore.properties.example`; the real file is git-ignored). Without it, they are unsigned.
+`keystore.properties.example`; the real file is git-ignored). Without it, they are unsigned. The
+project's release key lives in `keys/estuary-release.jks` (git-ignored too): back it up with
+`keystore.properties`, since updates to an installed release build must be signed with the same
+key.
 
 ### How the Rust build is wired into Gradle
 
@@ -205,8 +208,41 @@ Settings › a Matrix account › Verification opens `ui/security/SecurityScreen
 - **Recovery:** once verified, set up recovery (creates a key backup and a recovery key, shown
   once) or change the recovery key. Not offered on an unverified device, where it would store
   incomplete secrets.
-- Not yet: resetting the identity when every session and the recovery key are lost (needs
-  interactive authentication), and setting up cross-signing for an account that never had it.
+- **Reset identity** ("Can't verify?"), for when every session and the recovery key are lost, or
+  **Set up encryption** for an account that never had a cross-signing identity: new keys, with
+  the account password or an approval in the browser (MAS). The old key backup is deleted; set up
+  recovery again afterwards.
+
+### Messages (milestone 6)
+
+- **Formatting:** Matrix messages render their HTML body after the core sanitizes it to the
+  spec's tag list (ruma-html `SanitizerConfig::strict`: no scripts, styles, event handlers or
+  unknown tags; links limited to safe schemes; nothing runs in a WebView). WhatsApp's
+  `*bold*` / `_italic_` / `~strike~` / `` `code` `` / ```` ``` ```` / `> quote` markup becomes the
+  same safe subset (`networks/whatsapp/markup.rs`, everything else escaped). Plain-text links are
+  clickable. Messages sent to Matrix are written in Markdown (pulldown-cmark). Chat list previews
+  show the formatting too, plus a thumbnail for photos and videos.
+- **Reactions** (long-press a message, or tap a reaction to add / take back yours), **reply,
+  copy, edit** (own text messages; WhatsApp allows 15 minutes) and **delete for everyone**.
+- **Typing** shows above the composer and is sent while typing. WhatsApp only sends typing to
+  people who are online, so Estuary shows as online while a WhatsApp chat is open on screen (like
+  WhatsApp Web), and offline again when it closes.
+- **Media:** pictures, stickers, videos, voice notes, audio and files in the timeline, fetched on
+  demand into the app's cache (`EstuaryCore::load_media`; pictures under 8 MB load by
+  themselves). A full-screen viewer zooms pictures and plays videos (media3), with share and
+  save to the device's Pictures / Movies / Download folders. Avatars for chats, spaces and group
+  senders (`load_avatar`; WhatsApp profile pictures are fetched at most once a day).
+- **Sending:** the attach button picks photos and videos (several at once), takes a picture, or
+  any file; each gets its own caption, pictures can be cropped, rotated and drawn on. Pictures are
+  re-encoded to 1600 px (4096 px with HD), which also strips their location metadata; videos over
+  720p are re-encoded to 720p H.264 unless HD is on. Hold the mic button to record a voice note
+  (Opus in Ogg, with a waveform), slide left to cancel. Voice notes and audio play through
+  `media/PlaybackService.kt`, a `mediaPlayback` foreground service that runs only while something
+  plays.
+- **Polls:** create (2 to 12 answers, one or several choices; on Matrix also whether votes show
+  before the end), vote or change a vote, see results; end your own Matrix polls. WhatsApp votes
+  are encrypted with the poll's secret; Estuary decrypts and stores them as they arrive (polls
+  received before this version show without votes).
 
 ### Other features
 
@@ -243,8 +279,12 @@ Notifications come from per-message events of the core (`subscribe_incoming`):
   no notification). Messages that arrived while the app wasn't running are notified on the next
   start, back to the last one notified (at most a day).
 - **WhatsApp** reports live messages (also those delivered after reconnecting), except in chats
-  muted on the phone (`mutes` table; mutes made before this version apply after their next
-  change).
+  muted on the phone (`mutes` table; on the first connect after updating, the chat settings are
+  downloaded once more so earlier mutes are known too).
+
+Chats can be muted from their long-press menu: Matrix stores it in the account's notification
+rules (other Matrix apps follow), WhatsApp syncs it to the phone. Tapping a message search result
+opens the chat scrolled to that message (loading older messages as needed) and highlights it.
 
 `notifications/MessageNotifier.kt` keeps each chat's latest unread messages in one MessagingStyle
 notification with **Reply** (sent through the core) and **Mark as read**, and removes it when the
@@ -264,7 +304,9 @@ chat is read anywhere or opened.
   signs in again.
 - **WhatsApp's stores are not encrypted by the app**, only by Android's file-based encryption and
   the app sandbox: whatsapp-rust's session store (`whatsapp.db`, Signal keys) has no encryption
-  option without SQLCipher, and our message store (`messages.db`) follows suit for now.
+  option without SQLCipher, and our message store (`messages.db`) follows suit. This matches
+  WhatsApp itself, whose on-device databases (`msgstore.db`, `axolotl.db`) are plain SQLite in its
+  private storage; only its backups are encrypted.
 - **Searchable text is stored unencrypted** by design, so it can be searched: the inbox index
   (`inbox.db`: chat names and latest messages), WhatsApp's `messages.db` and each Matrix account's
   `search.db` (message text). Like the WhatsApp stores they rely on Android's file-based encryption
@@ -373,6 +415,8 @@ already resolves, so nothing is compiled twice):
 | reqwest / rustls | 0.13.5 / 0.23.46 | MIT OR Apache-2.0 / Apache-2.0 OR ISC OR MIT |
 | chrono / qrcode / getrandom | 0.4.45 / 0.15.0 / 0.4.3 | MIT OR Apache-2.0 |
 | unicode-normalization (name search without accents) | 0.1.26 | (MIT OR Apache-2.0) AND Unicode-3.0 |
+| pulldown-cmark (matrix-sdk `markdown` feature: sending Markdown) | 0.13.4 | MIT |
+| mime (upload types; matrix-sdk's version) | 0.3.18 | MIT OR Apache-2.0 |
 | uniffi | 0.33.0 | MPL-2.0 |
 | tokio | 1.54.1 | MIT |
 | rustls-platform-verifier (+ `-android` 0.2.0) | 0.7.1 | MIT OR Apache-2.0 |
@@ -402,6 +446,9 @@ Android (exact versions in `gradle/libs.versions.toml`):
 | material-color-utilities (MaterialKolor port, themes from a seed color) | 4.0.5 | MIT (upstream Apache-2.0) |
 | CameraX (camera2, lifecycle, view), for the QR scanner | 1.7.0 | Apache-2.0 |
 | ZXing core (QR decoding) | 3.5.4 | Apache-2.0 |
+| emoji2-emojipicker (reactions) | 1.7.0 | Apache-2.0 |
+| Coil (images; 3.3.x is the last line built with Kotlin 2.2) | 3.3.0 | Apache-2.0 |
+| media3 (exoplayer, ui, session, transformer, effect) | 1.11.1 | Apache-2.0 |
 
 Assets:
 
@@ -424,11 +471,13 @@ bumping it.
 - **WhatsApp is an unofficial client.** WhatsApp may restrict accounts that use one; the link
   screen says so.
 - **Matrix encrypted history** shows "Waiting for this message" until the device is verified
-  (Settings › Verification); identity reset isn't available yet.
-- **WhatsApp history** is what the phone sends at linking (recent chats, up to 200 messages per
-  chat); older history on demand is milestone 7.
-- **Media** shows as placeholders; reactions, receipts and typing are milestone 6 (replies are
-  done). WhatsApp contact QR codes (`wa.me/qr/…`) aren't supported by whatsapp-rust 0.7.
+  (Settings › Verification).
+- **WhatsApp history** starts with what the phone sends at linking; scrolling past it asks the
+  phone for older messages (50 at a time), which needs the phone online.
+- **Media:** WhatsApp files expire on WhatsApp's servers after a while; old ones then fail to
+  download (asking the phone to upload them again isn't wired up yet). Matrix galleries (MSC4274)
+  aren't used: several pictures go as separate messages. WhatsApp contact QR codes (`wa.me/qr/…`)
+  aren't supported by whatsapp-rust 0.7.
 - **Notifications** need the service: if Android stops it (battery optimisation on, or a
   "force stop"), nothing arrives until the app is opened again.
 - **Search** opens the chat a message is in but doesn't scroll to the message yet. Matrix messages

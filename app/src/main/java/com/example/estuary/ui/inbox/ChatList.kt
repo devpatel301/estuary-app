@@ -1,5 +1,9 @@
 package com.example.estuary.ui.inbox
 
+import androidx.compose.foundation.shape.RoundedCornerShape
+import com.example.estuary.core.MediaKind
+import com.example.estuary.core.MessageBody
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -77,6 +81,8 @@ fun ChatRow(
             id = chat.chat.id,
             network = chat.chat.network,
             size = if (compact) 40.dp else 52.dp,
+            avatarUrl = chat.avatarUrl,
+            accountId = chat.chat.accountId,
         )
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
@@ -111,8 +117,9 @@ fun ChatRow(
             if (appearance.previewLines > 0) {
                 Spacer(Modifier.height(2.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    chat.preview?.let { PreviewThumbnail(it, chat.chat.accountId) }
                     Text(
-                        chat.preview?.let { previewText(it, chat.isDirect) }.orEmpty(),
+                        chat.preview?.let { previewText(it, chat.isDirect) } ?: AnnotatedString(""),
                         style = MaterialTheme.typography.bodyMedium,
                         color = if (unread) colors.onSurface else colors.onSurfaceVariant,
                         maxLines = if (compact) 1 else appearance.previewLines,
@@ -139,7 +146,13 @@ fun InviteRow(chat: ChatSummary, responding: Boolean, onRespond: (Boolean) -> Un
         verticalAlignment = Alignment.Top,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
     ) {
-        InitialsAvatar(name = chat.name, id = chat.chat.id, network = chat.chat.network)
+        InitialsAvatar(
+            name = chat.name,
+            id = chat.chat.id,
+            network = chat.chat.network,
+            avatarUrl = chat.avatarUrl,
+            accountId = chat.chat.accountId,
+        )
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -208,14 +221,38 @@ fun EmptyState(title: String, body: String? = null, modifier: Modifier = Modifie
 }
 
 @Composable
-private fun previewText(preview: ChatPreview, isDirect: Boolean): String {
+private fun previewText(preview: ChatPreview, isDirect: Boolean): AnnotatedString {
     val text = eventContentText(preview.content)
-    if (preview.content is EventContent.State) return text
-    return when {
-        preview.isOwn -> stringResource(R.string.preview_own, text)
-        !isDirect && preview.senderName != null -> stringResource(R.string.preview_sender, preview.senderName, text)
-        else -> text
+    if (preview.content is EventContent.State) return AnnotatedString(text)
+    // "You: " / "Alice: " before the (formatted) message.
+    val prefix = when {
+        preview.isOwn -> stringResource(R.string.preview_own, "")
+        !isDirect && preview.senderName != null -> stringResource(R.string.preview_sender, preview.senderName, "")
+        else -> ""
     }
+    val html = when (val body = (preview.content as? EventContent.Message)?.body) {
+        is MessageBody.Text -> body.html
+        is MessageBody.Notice -> body.html
+        else -> null
+    }
+    return remember(prefix, text, html) { com.example.estuary.ui.timeline.previewText(prefix, text, html) }
+}
+
+/** A small picture before the preview of a photo, video or sticker (like Beeper). */
+@Composable
+private fun PreviewThumbnail(preview: ChatPreview, accountId: String) {
+    val body = (preview.content as? EventContent.Message)?.body as? MessageBody.Media ?: return
+    if (body.kind != MediaKind.IMAGE && body.kind != MediaKind.VIDEO && body.kind != MediaKind.STICKER) return
+    val thumbnail = com.example.estuary.ui.media.rememberMedia(accountId, body.media?.thumbnail)?.file ?: return
+    coil3.compose.AsyncImage(
+        model = thumbnail,
+        contentDescription = null,
+        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+        modifier = Modifier
+            .padding(end = 6.dp)
+            .size(22.dp)
+            .clip(RoundedCornerShape(5.dp)),
+    )
 }
 
 /** Unread count (or "@" for mentions) in an accent pill, or a dot for "marked unread". */

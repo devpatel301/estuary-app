@@ -31,7 +31,7 @@ use self::types::{
 };
 pub use self::{
     matrix_login::MatrixLogin,
-    security::{MatrixSecurity, MatrixVerification},
+    security::{IdentityReset, MatrixSecurity, MatrixVerification},
     space::SpaceView,
     task::TaskHandle,
     timeline::ChatTimeline,
@@ -63,6 +63,10 @@ pub struct CoreConfig {
     /// HTTP User-Agent, e.g. "Estuary/1.0 (Android 17; Pixel 9)".
     pub user_agent: String,
     pub oauth: OAuthClientConfig,
+    /// Where downloaded files and avatars are cached (the app's cache directory, which Android
+    /// may clear). Defaults to `<data_dir>/cache`.
+    #[uniffi(default = None)]
+    pub cache_dir: Option<String>,
 }
 
 /// How Estuary registers itself with OAuth 2.0 authorization servers (MAS).
@@ -88,6 +92,7 @@ pub struct EstuaryCore {
 
 struct Shared {
     data_dir: PathBuf,
+    cache_dir: PathBuf,
     user_agent: String,
     matrix: Arc<MatrixContext>,
     accounts: Arc<AccountRegistry>,
@@ -130,6 +135,11 @@ impl EstuaryCore {
         let inbox = Inbox::open(data_dir.join("inbox.db"))?;
         Ok(Arc::new(Self {
             shared: Arc::new(Shared {
+                cache_dir: config
+                    .cache_dir
+                    .as_deref()
+                    .filter(|d| !d.trim().is_empty())
+                    .map_or_else(|| data_dir.join("cache"), PathBuf::from),
                 data_dir,
                 user_agent: config.user_agent,
                 matrix,
@@ -157,6 +167,7 @@ impl EstuaryCore {
                         .migrate_legacy(&shared.data_dir.join("matrix"), &shared.accounts)
                         .await;
                     shared.accounts.restore().await?;
+                    runtime::handle().spawn(prune_cache(shared.cache_dir.clone()));
                     Ok::<_, CoreError>(shared.inbox.mirror(shared.accounts.subscribe()))
                 })
                 .await
@@ -422,6 +433,105 @@ impl EstuaryCore {
         }))
     }
 
+    /// Downloads a message's file or thumbnail (`MediaInfo::source` / `thumbnail`) into the
+    /// cache, or finds it there, and returns its path.
+    pub async fn load_media(
+        &self,
+        account_id: String,
+        source: String,
+    ) -> Result<String, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            let dir = shared.cache_dir.join("media").join(&account_id);
+            let path = dir.join(cache_name(&source));
+            if tokio::fs::try_exists(&path).await.unwrap_or(false) {
+                return Ok(path.to_string_lossy().into_owned());
+            }
+            let bytes = shared
+                .accounts
+                .get(&account_id)?
+                .load_media(&source)
+                .await?;
+            write_file(&dir, &path, &bytes).await?;
+            Ok(path.to_string_lossy().into_owned())
+        })
+        .await
+    }
+
+    /// The path of a small avatar image for `avatar` (an `avatar_url`), fetched at most once a
+    /// day; `None` if there is none.
+    pub async fn load_avatar(
+        &self,
+        account_id: String,
+        avatar: String,
+    ) -> Result<Option<String>, CoreError> {
+        const FRESH: Duration = Duration::from_secs(24 * 60 * 60);
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            let dir = shared.cache_dir.join("avatars").join(&account_id);
+            let path = dir.join(cache_name(&avatar));
+            let none = path.with_extension("none");
+            let age = |p: &std::path::Path| {
+                std::fs::metadata(p)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+            };
+            if age(&path).is_some_and(|a| a < FRESH) {
+                return Ok(Some(path.to_string_lossy().into_owned()));
+            }
+            if age(&none).is_some_and(|a| a < FRESH) {
+                return Ok(None);
+            }
+            match shared.accounts.get(&account_id)?.load_avatar(&avatar).await {
+                Ok(Some(bytes)) => {
+                    write_file(&dir, &path, &bytes).await?;
+                    let _ = tokio::fs::remove_file(&none).await;
+                    Ok(Some(path.to_string_lossy().into_owned()))
+                }
+                Ok(None) => {
+                    write_file(&dir, &none, &[]).await?;
+                    let _ = tokio::fs::remove_file(&path).await;
+                    Ok(None)
+                }
+                // Offline or rate-limited: an older picture is better than none.
+                Err(e) if age(&path).is_some() => {
+                    tracing::debug!("avatar refresh failed: {e}");
+                    Ok(Some(path.to_string_lossy().into_owned()))
+                }
+                Err(e) => Err(e),
+            }
+        })
+        .await
+    }
+
+    /// Whether the chat is muted.
+    pub async fn is_muted(&self, chat: ChatRef) -> Result<bool, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&chat.account_id)?
+                .is_muted(&chat.id)
+                .await
+        })
+        .await
+    }
+
+    /// Mutes or unmutes the chat everywhere (Matrix: the account's notification rules;
+    /// WhatsApp: synced to the phone).
+    pub async fn set_muted(&self, chat: ChatRef, muted: bool) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&chat.account_id)?
+                .set_muted(&chat.id, muted)
+                .await
+        })
+        .await
+    }
+
     /// Tells `listener` about every new message to notify, from every account (also accounts
     /// added later).
     pub fn subscribe_incoming(
@@ -579,6 +689,55 @@ impl EstuaryCore {
     }
 }
 
+/// A file name for a cache key.
+fn cache_name(key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(key.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Writes `bytes` to `path` all at once (a partial file never appears under the final name).
+async fn write_file(
+    dir: &std::path::Path,
+    path: &std::path::Path,
+    bytes: &[u8],
+) -> Result<(), CoreError> {
+    let storage = |e: std::io::Error| CoreError::storage(format!("cannot write the cache: {e}"));
+    tokio::fs::create_dir_all(dir).await.map_err(storage)?;
+    let tmp = path.with_extension("part");
+    tokio::fs::write(&tmp, bytes).await.map_err(storage)?;
+    tokio::fs::rename(&tmp, path).await.map_err(storage)
+}
+
+/// Deletes cached files nobody opened for a month.
+async fn prune_cache(dir: PathBuf) {
+    const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+    let mut stack = vec![dir];
+    while let Some(dir) = stack.pop() {
+        let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
+            continue;
+        };
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let Ok(meta) = entry.metadata().await else {
+                continue;
+            };
+            if meta.is_dir() {
+                stack.push(entry.path());
+            } else if meta
+                .accessed()
+                .or_else(|_| meta.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age > MAX_AGE)
+            {
+                let _ = tokio::fs::remove_file(entry.path()).await;
+            }
+        }
+    }
+}
+
 fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
@@ -643,6 +802,7 @@ mod tests {
                 tos_uri: None,
                 logo_uri: None,
             },
+            cache_dir: None,
         }
     }
 

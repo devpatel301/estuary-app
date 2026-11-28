@@ -141,6 +141,29 @@ const MIGRATIONS: &[&str] = &[
         until_ms INTEGER NOT NULL
     ) WITHOUT ROWID;
 ",
+    // Poll votes, decrypted: each voter's current choice (answer names, JSON).
+    r"
+    CREATE TABLE poll_votes (
+        chat TEXT NOT NULL,
+        poll TEXT NOT NULL,
+        voter TEXT NOT NULL,
+        options TEXT NOT NULL,
+        timestamp_ms INTEGER NOT NULL,
+        PRIMARY KEY (chat, poll, voter)
+    ) WITHOUT ROWID;
+",
+    // Reactions: one per sender and message. Migrations are append-only: never insert one
+    // before an existing entry, or stores already past it would run the wrong step.
+    r"
+    CREATE TABLE reactions (
+        chat TEXT NOT NULL,
+        target TEXT NOT NULL,
+        sender TEXT NOT NULL,
+        emoji TEXT NOT NULL,
+        timestamp_ms INTEGER NOT NULL,
+        PRIMARY KEY (chat, target, sender)
+    ) WITHOUT ROWID;
+",
 ];
 
 /// Message content as stored. Kept independent of both the wire format and the UniFFI types.
@@ -153,9 +176,17 @@ pub(crate) enum StoredBody {
     Media {
         kind: StoredMedia,
         caption: Option<String>,
+        /// File details; `None` for rows stored before they were kept (filled in later).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        info: Option<StoredMediaInfo>,
     },
     Poll {
         question: String,
+        /// Answer names (WhatsApp votes refer to them).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        options: Vec<String>,
+        #[serde(default)]
+        max_selections: u32,
     },
     /// Couldn't be decrypted yet; WhatsApp retries, and the real message replaces this.
     Pending,
@@ -164,6 +195,31 @@ pub(crate) enum StoredBody {
     Unsupported {
         kind: String,
     },
+}
+
+/// File details of a media message, for showing it before it is downloaded.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct StoredMediaInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) mimetype: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) file_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) size: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) seconds: Option<u32>,
+    #[serde(default)]
+    pub(crate) voice: bool,
+    /// Voice note loudness, 0 to 100 per sample.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) waveform: Vec<u8>,
+    /// The message carries a small preview image.
+    #[serde(default)]
+    pub(crate) thumbnail: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,6 +264,17 @@ pub(crate) struct CommunityRow {
     pub(crate) name: Option<String>,
     pub(crate) member_count: Option<u32>,
     pub(crate) groups: Vec<String>,
+}
+
+/// One reaction to message `target`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ReactionRow {
+    pub(crate) target: String,
+    pub(crate) sender: String,
+    /// Address-book or push name of the sender.
+    pub(crate) name: Option<String>,
+    pub(crate) phone: Option<String>,
+    pub(crate) emoji: String,
 }
 
 /// Someone who read message `id`.
@@ -821,6 +888,25 @@ impl MessageStore {
     }
 
     /// Sets a chat's pinned and/or archived flag (from the phone, or our own change).
+    /// The oldest stored message of `chat`: (wire chat JID, id, from me, timestamp).
+    pub(crate) async fn oldest(
+        &self,
+        chat: &str,
+    ) -> Result<Option<(String, String, bool, i64)>, CoreError> {
+        let chat = chat.to_owned();
+        self.db
+            .call(move |conn| {
+                conn.query_row(
+                    "SELECT wire_chat, id, from_me, timestamp_ms FROM messages WHERE chat = ?1
+                     ORDER BY timestamp_ms, rowid LIMIT 1",
+                    [chat],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()
+            })
+            .await
+    }
+
     /// Mutes `chat` until `until_ms` (-1: until unmuted), or unmutes it (`None`).
     pub(crate) async fn set_muted(
         &self,
@@ -1037,6 +1123,239 @@ impl MessageStore {
             .await
     }
 
+    /// The stored message (media reference) of `chat`'s message `id`.
+    pub(crate) async fn media_blob(
+        &self,
+        chat: &str,
+        id: &str,
+    ) -> Result<Option<Vec<u8>>, CoreError> {
+        let (chat, id) = (chat.to_owned(), id.to_owned());
+        self.db
+            .call(move |conn| {
+                conn.query_row(
+                    "SELECT media FROM messages WHERE chat = ?1 AND id = ?2",
+                    params![chat, id],
+                    |row| row.get::<_, Option<Vec<u8>>>(0),
+                )
+                .optional()
+                .map(Option::flatten)
+            })
+            .await
+    }
+
+    /// Sets `voter`'s choice in poll `poll` (an empty list takes the vote back).
+    pub(crate) async fn set_poll_vote(
+        &self,
+        chat: &str,
+        poll: &str,
+        voter: &str,
+        options: Vec<String>,
+        timestamp_ms: i64,
+    ) -> Result<(), CoreError> {
+        let options =
+            serde_json::to_string(&options).map_err(|e| CoreError::storage(e.to_string()))?;
+        let (chat_owned, poll, voter) = (chat.to_owned(), poll.to_owned(), voter.to_owned());
+        self.db
+            .call(move |conn| {
+                conn.execute(
+                    "INSERT INTO poll_votes (chat, poll, voter, options, timestamp_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT (chat, poll, voter) DO UPDATE
+                     SET options = excluded.options, timestamp_ms = excluded.timestamp_ms
+                     WHERE excluded.timestamp_ms >= poll_votes.timestamp_ms",
+                    params![chat_owned, poll, voter, options, timestamp_ms],
+                )
+            })
+            .await?;
+        self.changed(chat);
+        Ok(())
+    }
+
+    /// The votes in polls `polls` of `chat`: (poll, voter, answer names).
+    pub(crate) async fn poll_votes(
+        &self,
+        chat: &str,
+        polls: Vec<String>,
+    ) -> Result<Vec<(String, String, Vec<String>)>, CoreError> {
+        let chat = chat.to_owned();
+        let polls = serde_json::to_string(&polls).map_err(|e| CoreError::storage(e.to_string()))?;
+        self.db
+            .call(move |conn| {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT poll, voter, options FROM poll_votes
+                     WHERE chat = ?1 AND poll IN (SELECT value FROM json_each(?2))",
+                )?;
+                stmt.query_map(params![chat, polls], |r| {
+                    let options: String = r.get(2)?;
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        serde_json::from_str(&options).unwrap_or_default(),
+                    ))
+                })?
+                .collect()
+            })
+            .await
+    }
+
+    /// Stores the media reference of a message we sent, once uploaded.
+    pub(crate) async fn set_media(
+        &self,
+        chat: &str,
+        id: &str,
+        media: Vec<u8>,
+    ) -> Result<(), CoreError> {
+        let (chat_owned, id) = (chat.to_owned(), id.to_owned());
+        self.db
+            .call(move |conn| {
+                conn.execute(
+                    "UPDATE messages SET media = ?3 WHERE chat = ?1 AND id = ?2",
+                    params![chat_owned, id, media],
+                )
+            })
+            .await?;
+        self.changed(chat);
+        Ok(())
+    }
+
+    /// Media messages stored before file details were kept: (chat, id, media reference).
+    pub(crate) async fn media_without_info(
+        &self,
+    ) -> Result<Vec<(String, String, Vec<u8>)>, CoreError> {
+        self.db
+            .call(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT chat, id, media FROM messages
+                     WHERE media IS NOT NULL AND json_extract(body, '$.type') = 'media'
+                       AND json_extract(body, '$.info') IS NULL
+                     LIMIT 200",
+                )?;
+                stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                    .collect()
+            })
+            .await
+    }
+
+    /// Adds file details to a stored media message.
+    pub(crate) async fn set_media_info(
+        &self,
+        chat: &str,
+        id: &str,
+        info: StoredMediaInfo,
+    ) -> Result<(), CoreError> {
+        let info = serde_json::to_string(&info).map_err(|e| CoreError::storage(e.to_string()))?;
+        let (chat, id) = (chat.to_owned(), id.to_owned());
+        self.db
+            .call(move |conn| {
+                conn.execute(
+                    "UPDATE messages SET body = json_set(body, '$.info', json(?3))
+                     WHERE chat = ?1 AND id = ?2",
+                    params![chat, id, info],
+                )
+            })
+            .await
+            .map(drop)
+    }
+
+    /// Sets (or with `None` removes) `sender`'s reaction to message `target`.
+    pub(crate) async fn set_reaction(
+        &self,
+        chat: &str,
+        target: &str,
+        sender: &str,
+        emoji: Option<String>,
+        timestamp_ms: i64,
+    ) -> Result<(), CoreError> {
+        let (chat_owned, target, sender) = (chat.to_owned(), target.to_owned(), sender.to_owned());
+        self.db
+            .call(move |conn| match emoji.filter(|e| !e.is_empty()) {
+                Some(emoji) => conn.execute(
+                    "INSERT INTO reactions (chat, target, sender, emoji, timestamp_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT (chat, target, sender) DO UPDATE
+                     SET emoji = excluded.emoji, timestamp_ms = excluded.timestamp_ms
+                     WHERE excluded.timestamp_ms >= reactions.timestamp_ms",
+                    params![chat_owned, target, sender, emoji, timestamp_ms],
+                ),
+                None => conn.execute(
+                    "DELETE FROM reactions WHERE chat = ?1 AND target = ?2 AND sender = ?3",
+                    params![chat_owned, target, sender],
+                ),
+            })
+            .await?;
+        self.changed(chat);
+        Ok(())
+    }
+
+    /// The reactions to messages `ids` of `chat`, oldest first.
+    pub(crate) async fn reactions(
+        &self,
+        chat: &str,
+        ids: Vec<String>,
+    ) -> Result<Vec<ReactionRow>, CoreError> {
+        let chat = chat.to_owned();
+        let ids = serde_json::to_string(&ids).map_err(|e| CoreError::storage(e.to_string()))?;
+        self.db
+            .call(move |conn| {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT r.target, r.sender, COALESCE(k.full_name, k.push_name),
+                            (SELECT i.wire FROM identities i
+                             WHERE i.id = r.sender AND i.wire LIKE '%@s.whatsapp.net' LIMIT 1),
+                            r.emoji
+                     FROM reactions r LEFT JOIN contacts k ON k.jid = r.sender
+                     WHERE r.chat = ?1 AND r.target IN (SELECT value FROM json_each(?2))
+                     ORDER BY r.timestamp_ms",
+                )?;
+                stmt.query_map(params![chat, ids], |row| {
+                    Ok(ReactionRow {
+                        target: row.get(0)?,
+                        sender: row.get(1)?,
+                        name: row.get(2)?,
+                        phone: row.get(3)?,
+                        emoji: row.get(4)?,
+                    })
+                })?
+                .collect()
+            })
+            .await
+    }
+
+    /// `sender`'s reaction to `target`, if any.
+    pub(crate) async fn reaction_of(
+        &self,
+        chat: &str,
+        target: &str,
+        sender: &str,
+    ) -> Result<Option<String>, CoreError> {
+        let (chat, target, sender) = (chat.to_owned(), target.to_owned(), sender.to_owned());
+        self.db
+            .call(move |conn| {
+                conn.query_row(
+                    "SELECT emoji FROM reactions WHERE chat = ?1 AND target = ?2 AND sender = ?3",
+                    params![chat, target, sender],
+                    |row| row.get(0),
+                )
+                .optional()
+            })
+            .await
+    }
+
+    /// The address-book or push name of a person.
+    pub(crate) async fn contact_name(&self, id: &str) -> Result<Option<String>, CoreError> {
+        let id = id.to_owned();
+        self.db
+            .call(move |conn| {
+                conn.query_row(
+                    "SELECT COALESCE(full_name, push_name) FROM contacts WHERE jid = ?1",
+                    [id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map(Option::flatten)
+            })
+            .await
+    }
+
     /// Records one group we just joined or created.
     pub(crate) async fn add_group(
         &self,
@@ -1062,6 +1381,23 @@ impl MessageStore {
             .await?;
         self.changed(jid);
         Ok(())
+    }
+
+    /// The groups of community `community` we know of: (jid, name).
+    pub(crate) async fn groups_in(
+        &self,
+        community: &str,
+    ) -> Result<Vec<(String, Option<String>)>, CoreError> {
+        let community = community.to_owned();
+        self.db
+            .call(move |conn| {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT jid, name FROM chats WHERE parent = ?1 ORDER BY lower(name)",
+                )?;
+                stmt.query_map([community], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect()
+            })
+            .await
     }
 
     /// Communities we're in, with the groups of each that we're in.
@@ -1179,6 +1515,7 @@ impl MessageStore {
             .call(|conn| {
                 conn.execute_batch(
                     "DELETE FROM messages; DELETE FROM chats; DELETE FROM contacts; DELETE FROM receipts;
+                     DELETE FROM reactions; DELETE FROM poll_votes;
                      DELETE FROM identities;",
                 )
             })
@@ -1260,6 +1597,26 @@ fn merge_identity(tx: &Transaction<'_>, old: &str, new: &str) -> rusqlite::Resul
         params![old, new],
     )?;
     tx.execute("DELETE FROM receipts WHERE reader = ?1", [old])?;
+    tx.execute(
+        "UPDATE OR IGNORE reactions SET chat = ?2 WHERE chat = ?1",
+        params![old, new],
+    )?;
+    tx.execute("DELETE FROM reactions WHERE chat = ?1", [old])?;
+    tx.execute(
+        "UPDATE OR IGNORE reactions SET sender = ?2 WHERE sender = ?1",
+        params![old, new],
+    )?;
+    tx.execute("DELETE FROM reactions WHERE sender = ?1", [old])?;
+    tx.execute(
+        "UPDATE OR IGNORE poll_votes SET chat = ?2 WHERE chat = ?1",
+        params![old, new],
+    )?;
+    tx.execute("DELETE FROM poll_votes WHERE chat = ?1", [old])?;
+    tx.execute(
+        "UPDATE OR IGNORE poll_votes SET voter = ?2 WHERE voter = ?1",
+        params![old, new],
+    )?;
+    tx.execute("DELETE FROM poll_votes WHERE voter = ?1", [old])?;
     tx.execute(
         "UPDATE OR IGNORE messages SET sender = ?2 WHERE sender = ?1",
         params![old, new],
@@ -1668,6 +2025,7 @@ mod tests {
         photo.body = StoredBody::Media {
             kind: StoredMedia::Image,
             caption: Some("station photo".into()),
+            info: None,
         };
         store.insert(photo, true).await.unwrap();
 

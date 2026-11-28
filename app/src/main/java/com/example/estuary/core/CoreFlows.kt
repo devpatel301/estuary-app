@@ -94,6 +94,16 @@ fun EstuaryCore.verificationRequests(): Flow<Pair<String, MatrixVerification>> =
     awaitClose { handle.cancel(); handle.close() }
 }
 
+/** Names of the others typing in the chat. */
+fun ChatTimeline.typingFlow(): Flow<List<String>> = callbackFlow {
+    val handle = subscribeTyping(object : TypingListener {
+        override fun onTyping(names: List<String>) {
+            trySend(names)
+        }
+    })
+    awaitClose { handle.cancel(); handle.close() }
+}
+
 /** The timeline's items (oldest first), re-emitted after every batch of diffs. */
 fun ChatTimeline.itemsFlow(): Flow<List<TimelineItem>> = callbackFlow {
     val items = ArrayList<TimelineItem>()

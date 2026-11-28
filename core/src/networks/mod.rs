@@ -15,8 +15,8 @@ use tokio::sync::watch;
 
 use crate::{
     api::types::{
-        Account, ChatSummary, DirectoryPage, IncomingMessage, NetworkKind, NewRoom, PersonResult,
-        SpaceChildren, TimelineDiff,
+        Account, ChatSummary, DirectoryPage, IncomingMessage, MediaUpload, NetworkKind, NewRoom,
+        PersonResult, SpaceChildren, TimelineDiff,
     },
     error::CoreError,
     search::{MessageMatch, MessageQuery},
@@ -68,6 +68,29 @@ pub(crate) trait Network: Send + Sync {
     /// nothing.
     fn spaces(&self) -> BoxStream<'static, Vec<NetworkSpace>> {
         futures_util::stream::empty().boxed()
+    }
+
+    /// The bytes of a message's file or thumbnail (`source` from [`MediaInfo`]).
+    ///
+    /// [`MediaInfo`]: crate::api::types::MediaInfo
+    async fn load_media(&self, _source: &str) -> Result<Vec<u8>, CoreError> {
+        Err(CoreError::unsupported("files can't be downloaded here"))
+    }
+
+    /// A small avatar image for `avatar` (a chat's or person's `avatar_url`), `None` if they have
+    /// none.
+    async fn load_avatar(&self, _avatar: &str) -> Result<Option<Vec<u8>>, CoreError> {
+        Ok(None)
+    }
+
+    /// Whether the chat is muted (no notifications).
+    async fn is_muted(&self, _chat_id: &str) -> Result<bool, CoreError> {
+        Ok(false)
+    }
+
+    /// Mutes or unmutes the chat, on the server / phone so other apps follow.
+    async fn set_muted(&self, _chat_id: &str, _muted: bool) -> Result<(), CoreError> {
+        Err(CoreError::unsupported("muting isn't supported here"))
     }
 
     /// New messages from others to notify, as they arrive (never history).
@@ -157,4 +180,39 @@ pub(crate) trait NetworkTimeline: Send + Sync {
 
     /// Marks everything currently in the timeline as read.
     async fn mark_as_read(&self) -> Result<(), CoreError>;
+
+    /// Votes in poll `poll_id` for `answers` (answer ids), replacing the user's earlier vote.
+    async fn vote(&self, poll_id: &str, answers: Vec<String>) -> Result<(), CoreError>;
+
+    /// Ends the user's poll `poll_id`.
+    async fn end_poll(&self, _poll_id: &str) -> Result<(), CoreError> {
+        Err(CoreError::unsupported("polls can't be ended here"))
+    }
+
+    /// Starts a poll.
+    async fn send_poll(
+        &self,
+        question: String,
+        answers: Vec<String>,
+        max_selections: u32,
+        disclosed: bool,
+    ) -> Result<(), CoreError>;
+
+    /// Sends a file (picture, video, voice note, document).
+    async fn send_media(&self, upload: MediaUpload) -> Result<(), CoreError>;
+
+    /// Adds the user's reaction `key` to `event_id`, or takes it back if it is there.
+    async fn toggle_reaction(&self, event_id: &str, key: &str) -> Result<(), CoreError>;
+
+    /// Replaces the text of the user's message `event_id`.
+    async fn edit(&self, event_id: &str, body: String) -> Result<(), CoreError>;
+
+    /// Deletes the user's message `event_id` for everyone.
+    async fn delete(&self, event_id: &str) -> Result<(), CoreError>;
+
+    /// Tells the others whether the user is typing.
+    async fn set_typing(&self, typing: bool) -> Result<(), CoreError>;
+
+    /// Names of the others typing, whenever that changes.
+    fn typing(&self) -> BoxStream<'static, Vec<String>>;
 }

@@ -241,6 +241,8 @@ private fun SpaceChildRow(child: SpaceChild, joining: Boolean, onOpen: () -> Uni
             child.name,
             child.chat.id,
             size = 44.dp,
+            avatarUrl = child.avatarUrl,
+            accountId = child.chat.accountId,
             shape = if (child.isSpace) SpaceShape else null,
         )
         Spacer(Modifier.width(12.dp))
@@ -300,7 +302,15 @@ private fun SpaceRow(space: SpaceSummary, onClick: () -> Unit) {
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 10.dp),
     ) {
-        InitialsAvatar(space.name, space.space.id, size = 52.dp, network = space.space.network, shape = SpaceShape)
+        InitialsAvatar(
+            space.name,
+            space.space.id,
+            size = 52.dp,
+            network = space.space.network,
+            shape = SpaceShape,
+            avatarUrl = space.avatarUrl,
+            accountId = space.space.accountId,
+        )
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(

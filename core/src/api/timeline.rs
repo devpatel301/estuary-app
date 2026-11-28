@@ -2,7 +2,10 @@ use std::sync::Arc;
 
 use futures_util::StreamExt;
 
-use super::{TaskHandle, types::TimelineListener};
+use super::{
+    TaskHandle,
+    types::{MediaUpload, TimelineListener, TypingListener},
+};
 use crate::{error::CoreError, networks::NetworkTimeline, runtime};
 
 /// Events loaded per backward pagination.
@@ -60,5 +63,89 @@ impl ChatTimeline {
     pub async fn mark_as_read(&self) -> Result<(), CoreError> {
         let inner = self.inner.clone();
         runtime::run(async move { inner.mark_as_read().await }).await
+    }
+
+    /// Votes in poll `poll_id` for `answers` (ids from `PollAnswer`); replaces an earlier vote.
+    pub async fn vote(&self, poll_id: String, answers: Vec<String>) -> Result<(), CoreError> {
+        let inner = self.inner.clone();
+        runtime::run(async move { inner.vote(&poll_id, answers).await }).await
+    }
+
+    /// Ends the user's poll (see `PollInfo::can_end`).
+    pub async fn end_poll(&self, poll_id: String) -> Result<(), CoreError> {
+        let inner = self.inner.clone();
+        runtime::run(async move { inner.end_poll(&poll_id).await }).await
+    }
+
+    /// Starts a poll with 2 to 12 answers.
+    pub async fn send_poll(
+        &self,
+        question: String,
+        answers: Vec<String>,
+        max_selections: u32,
+        disclosed: bool,
+    ) -> Result<(), CoreError> {
+        let answers: Vec<String> = answers
+            .into_iter()
+            .map(|a| a.trim().to_owned())
+            .filter(|a| !a.is_empty())
+            .collect();
+        if question.trim().is_empty() || !(2..=12).contains(&answers.len()) {
+            return Err(CoreError::invalid_argument(
+                "a poll needs a question and 2 to 12 answers",
+            ));
+        }
+        let max = max_selections.clamp(1, u32::try_from(answers.len()).unwrap_or(1));
+        let inner = self.inner.clone();
+        runtime::run(async move {
+            inner
+                .send_poll(question.trim().to_owned(), answers, max, disclosed)
+                .await
+        })
+        .await
+    }
+
+    /// Sends a file the app prepared. Pictures and videos show at once (as being sent).
+    pub async fn send_media(&self, upload: MediaUpload) -> Result<(), CoreError> {
+        let inner = self.inner.clone();
+        runtime::run(async move { inner.send_media(upload).await }).await
+    }
+
+    /// Adds the user's reaction `key` (an emoji) to `event_id`, or removes it if it's there.
+    pub async fn toggle_reaction(&self, event_id: String, key: String) -> Result<(), CoreError> {
+        let inner = self.inner.clone();
+        runtime::run(async move { inner.toggle_reaction(&event_id, &key).await }).await
+    }
+
+    /// Replaces the text of the user's message `event_id` (see `TimelineEvent::can_edit`).
+    pub async fn edit(&self, event_id: String, body: String) -> Result<(), CoreError> {
+        if body.trim().is_empty() {
+            return Err(CoreError::invalid_argument("message is empty"));
+        }
+        let inner = self.inner.clone();
+        runtime::run(async move { inner.edit(&event_id, body).await }).await
+    }
+
+    /// Deletes the user's message `event_id` for everyone (see `TimelineEvent::can_delete`).
+    pub async fn delete(&self, event_id: String) -> Result<(), CoreError> {
+        let inner = self.inner.clone();
+        runtime::run(async move { inner.delete(&event_id).await }).await
+    }
+
+    /// Tells the others whether the user is typing. Call with `false` when they stop or send.
+    pub async fn set_typing(&self, typing: bool) -> Result<(), CoreError> {
+        let inner = self.inner.clone();
+        runtime::run(async move { inner.set_typing(typing).await }).await
+    }
+
+    /// Streams the names of the others typing in this chat.
+    pub fn subscribe_typing(&self, listener: Arc<dyn TypingListener>) -> Arc<TaskHandle> {
+        let inner = self.inner.clone();
+        TaskHandle::new(runtime::handle().spawn(async move {
+            let mut typing = inner.typing();
+            while let Some(names) = typing.next().await {
+                listener.on_typing(names);
+            }
+        }))
     }
 }

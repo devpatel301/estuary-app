@@ -30,6 +30,9 @@ class EstuaryApplication : Application() {
 
     val notifier: ChatNotifier by lazy { ChatNotifier(this) }
 
+    /** Voice notes and audio files, through the playback service. */
+    val voicePlayer: com.example.estuary.media.VoicePlayer by lazy { com.example.estuary.media.VoicePlayer(this) }
+
     /** Message notifications; run by [SyncService] while it is up. */
     val messageNotifier: MessageNotifier by lazy { MessageNotifier(core, notifier, visibleChats, resources) }
 
@@ -38,6 +41,9 @@ class EstuaryApplication : Application() {
 
     /** A verification request from another Matrix session the user chose to open: (account id, request). */
     val pendingVerification = MutableStateFlow<Pair<String, com.example.estuary.core.MatrixVerification>?>(null)
+
+    /** A message to scroll to once its chat opens (a search result): (chat, event id). */
+    val pendingFocus = MutableStateFlow<Pair<ChatRef, String>?>(null)
 
     private val _visibleChats = MutableStateFlow<Set<ChatRef>>(emptySet())
 

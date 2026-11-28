@@ -8,8 +8,81 @@ use whatsapp_rust::{
     wacore_binary::JidExt,
 };
 
-use super::messages::{StoredBody, StoredMedia};
-use crate::api::types::{MediaKind, MessageBody};
+use super::messages::{StoredBody, StoredMedia, StoredMediaInfo};
+use crate::api::types::{MediaInfo, MediaKind, MessageBody, PollAnswer, PollInfo};
+
+/// Separates the parts of a WhatsApp media source: `[t␟]chat␟id`.
+const SEP: char = '\u{1f}';
+
+/// `(thumbnail, chat, id)` of a media source from [`message_body`].
+pub(crate) fn parse_media_source(source: &str) -> Option<(bool, &str, &str)> {
+    let (thumbnail, rest) = match source.strip_prefix('t').and_then(|r| r.strip_prefix(SEP)) {
+        Some(rest) => (true, rest),
+        None => (false, source),
+    };
+    let (chat, id) = rest.split_once(SEP)?;
+    Some((thumbnail, chat, id))
+}
+
+/// File details of the media in `message`.
+pub(crate) fn media_info(message: &wa::Message) -> Option<StoredMediaInfo> {
+    let base = message.get_base_message();
+    let has = |t: &Option<Vec<u8>>| t.as_ref().is_some_and(|t| !t.is_empty());
+    if let Some(m) = base.image_message.as_option() {
+        return Some(StoredMediaInfo {
+            mimetype: m.mimetype.clone(),
+            size: m.file_length,
+            width: m.width,
+            height: m.height,
+            thumbnail: has(&m.jpeg_thumbnail),
+            ..Default::default()
+        });
+    }
+    if let Some(m) = base
+        .video_message
+        .as_option()
+        .or(base.ptv_message.as_option())
+    {
+        return Some(StoredMediaInfo {
+            mimetype: m.mimetype.clone(),
+            size: m.file_length,
+            width: m.width,
+            height: m.height,
+            seconds: m.seconds,
+            thumbnail: has(&m.jpeg_thumbnail),
+            ..Default::default()
+        });
+    }
+    if let Some(m) = base.audio_message.as_option() {
+        return Some(StoredMediaInfo {
+            mimetype: m.mimetype.clone(),
+            size: m.file_length,
+            seconds: m.seconds,
+            voice: m.ptt.unwrap_or(false),
+            waveform: m.waveform.clone().unwrap_or_default(),
+            ..Default::default()
+        });
+    }
+    if let Some(m) = base.document_message.as_option() {
+        return Some(StoredMediaInfo {
+            mimetype: m.mimetype.clone(),
+            file_name: m.file_name.clone().or(m.title.clone()),
+            size: m.file_length,
+            thumbnail: has(&m.jpeg_thumbnail),
+            ..Default::default()
+        });
+    }
+    if let Some(m) = base.sticker_message.as_option() {
+        return Some(StoredMediaInfo {
+            mimetype: m.mimetype.clone(),
+            size: m.file_length,
+            width: m.width,
+            height: m.height,
+            ..Default::default()
+        });
+    }
+    None
+}
 
 /// What an incoming message means for our store.
 #[derive(Debug, Clone, PartialEq)]
@@ -20,6 +93,14 @@ pub(crate) enum Incoming {
     Edit { target: String, body: StoredBody },
     /// The sender deleted their message `target` for everyone.
     Revoke { target: String },
+    /// The sender voted in poll `poll` (encrypted with the poll's secret).
+    PollVote {
+        poll: String,
+        enc_payload: Vec<u8>,
+        enc_iv: Vec<u8>,
+    },
+    /// The sender reacted to `target` (an empty `emoji` takes the reaction back).
+    React { target: String, emoji: String },
     /// Reactions, receipts in disguise, key distribution, history sync notices, …
     Ignore,
 }
@@ -44,6 +125,31 @@ pub(crate) fn incoming(message: &wa::Message) -> Incoming {
                 None => Incoming::Ignore,
             },
             _ => Incoming::Ignore,
+        };
+    }
+    if let Some(update) = base.poll_update_message.as_option()
+        && let Some(poll) = update
+            .poll_creation_message_key
+            .as_option()
+            .and_then(|key| key.id.clone())
+        && let Some(vote) = update.vote.as_option()
+    {
+        return Incoming::PollVote {
+            poll,
+            enc_payload: vote.enc_payload.clone().unwrap_or_default(),
+            enc_iv: vote.enc_iv.clone().unwrap_or_default(),
+        };
+    }
+    if let Some(reaction) = base.reaction_message.as_option()
+        && let Some(target) = reaction
+            .key
+            .as_option()
+            .and_then(|key| key.id.clone())
+            .filter(|id| !id.is_empty())
+    {
+        return Incoming::React {
+            target,
+            emoji: reaction.text.clone().unwrap_or_default(),
         };
     }
     match body(base) {
@@ -99,7 +205,7 @@ pub(crate) fn quote(message: &wa::Message) -> Option<Quote> {
 pub(crate) fn quote_text(body: &StoredBody) -> String {
     match body {
         StoredBody::Text { text } => text.clone(),
-        StoredBody::Media { caption, kind } => caption.clone().unwrap_or_else(|| {
+        StoredBody::Media { caption, kind, .. } => caption.clone().unwrap_or_else(|| {
             match kind {
                 StoredMedia::Image => "Photo",
                 StoredMedia::Video => "Video",
@@ -111,7 +217,7 @@ pub(crate) fn quote_text(body: &StoredBody) -> String {
             }
             .to_owned()
         }),
-        StoredBody::Poll { question } => question.clone(),
+        StoredBody::Poll { question, .. } => question.clone(),
         StoredBody::Pending | StoredBody::Revoked | StoredBody::Unsupported { .. } => String::new(),
     }
 }
@@ -125,10 +231,12 @@ pub(crate) fn body(message: &wa::Message) -> Option<StoredBody> {
             text: text.to_owned(),
         });
     }
+    let info = media_info(message);
     let media = |kind, caption: Option<&String>| {
         Some(StoredBody::Media {
             kind,
             caption: caption.filter(|c| !c.is_empty()).cloned(),
+            info: info.clone(),
         })
     };
     if let Some(m) = base.image_message.as_option() {
@@ -144,13 +252,7 @@ pub(crate) fn body(message: &wa::Message) -> Option<StoredBody> {
         return media(StoredMedia::Audio, None);
     }
     if let Some(m) = base.document_message.as_option() {
-        return media(
-            StoredMedia::Document,
-            m.caption
-                .as_ref()
-                .or(m.file_name.as_ref())
-                .or(m.title.as_ref()),
-        );
+        return media(StoredMedia::Document, m.caption.as_ref());
     }
     if base.sticker_message.is_set() || base.lottie_sticker_message.is_set() {
         return media(StoredMedia::Sticker, None);
@@ -179,6 +281,12 @@ pub(crate) fn body(message: &wa::Message) -> Option<StoredBody> {
         if let Some(poll) = poll.as_option() {
             return Some(StoredBody::Poll {
                 question: poll.name.clone().unwrap_or_default(),
+                options: poll
+                    .options
+                    .iter()
+                    .filter_map(|o| o.option_name.clone())
+                    .collect(),
+                max_selections: poll.selectable_options_count.unwrap_or(0),
             });
         }
     }
@@ -204,11 +312,39 @@ fn unsupported_kind(message: &wa::Message) -> Option<&'static str> {
     checks.iter().find(|(_, set)| *set).map(|(name, _)| *name)
 }
 
-/// The unified view of a stored body.
-pub(crate) fn message_body(body: &StoredBody) -> MessageBody {
+/// The unified view of a stored body; `at` (chat, message id) makes its file downloadable.
+pub(crate) fn message_body(body: &StoredBody, at: Option<(&str, &str)>) -> MessageBody {
     match body {
-        StoredBody::Text { text } => MessageBody::Text { text: text.clone() },
-        StoredBody::Media { kind, caption } => MessageBody::Media {
+        StoredBody::Text { text } => MessageBody::Text {
+            text: text.clone(),
+            html: super::markup::to_html(text),
+        },
+        StoredBody::Media {
+            kind,
+            caption,
+            info,
+        } => MessageBody::Media {
+            media: at
+                .filter(|_| !matches!(kind, StoredMedia::Location | StoredMedia::Contact))
+                .map(|(chat, id)| {
+                    let info = info.clone().unwrap_or_default();
+                    MediaInfo {
+                        source: format!("{chat}{SEP}{id}"),
+                        thumbnail: info.thumbnail.then(|| format!("t{SEP}{chat}{SEP}{id}")),
+                        mimetype: info.mimetype,
+                        filename: info.file_name,
+                        size: info.size,
+                        width: info.width,
+                        height: info.height,
+                        duration_ms: info.seconds.map(|s| u64::from(s) * 1000),
+                        is_voice: info.voice,
+                        waveform: info
+                            .waveform
+                            .iter()
+                            .map(|&v| f32::from(v.min(100)) / 100.0)
+                            .collect(),
+                    }
+                }),
             kind: match kind {
                 StoredMedia::Image => MediaKind::Image,
                 StoredMedia::Video => MediaKind::Video,
@@ -219,8 +355,33 @@ pub(crate) fn message_body(body: &StoredBody) -> MessageBody {
             },
             caption: caption.clone().unwrap_or_default(),
         },
-        StoredBody::Poll { question } => MessageBody::Poll {
+        StoredBody::Poll {
+            question,
+            options,
+            max_selections,
+        } => MessageBody::Poll {
             question: question.clone(),
+            poll: (!options.is_empty()).then(|| PollInfo {
+                answers: options
+                    .iter()
+                    .map(|o| PollAnswer {
+                        id: o.clone(),
+                        text: o.clone(),
+                        votes: 0,
+                        is_own_vote: false,
+                    })
+                    .collect(),
+                // 0 means "any number" on WhatsApp.
+                max_selections: if *max_selections == 0 {
+                    u32::try_from(options.len()).unwrap_or(1)
+                } else {
+                    *max_selections
+                },
+                disclosed: true,
+                voters: 0,
+                ended: false,
+                can_end: false,
+            }),
         },
         StoredBody::Pending => MessageBody::UnableToDecrypt,
         StoredBody::Revoked => MessageBody::Redacted,
@@ -240,6 +401,8 @@ pub(crate) fn media_reference(message: &wa::Message, body: &StoredBody) -> Optio
         {
             Some(message.get_base_message().encode_to_vec())
         }
+        // Polls: the whole message, for the secret that votes are encrypted with.
+        StoredBody::Poll { .. } => Some(message.encode_to_vec()),
         _ => None,
     }
 }

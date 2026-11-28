@@ -17,9 +17,26 @@ use matrix_sdk_ui::{
 };
 
 use crate::api::types::{
-    EventContent, MediaKind, MembershipChange, MessageBody, ReadReceipt, ReplyPreview, SendState,
-    StateChange, TimelineDiff, TimelineEvent, TimelineItem, TimelineItemContent,
+    EventContent, MediaInfo, MediaKind, MembershipChange, MessageBody, PollAnswer, PollInfo,
+    ReactionGroup, ReadReceipt, ReplyPreview, SendState, StateChange, TimelineDiff, TimelineEvent,
+    TimelineItem, TimelineItemContent,
 };
+
+/// A message's formatted body as sanitized HTML: only the tags and attributes the Matrix spec
+/// suggests (no scripts, styles, event handlers or unknown tags; links limited to safe schemes),
+/// without the reply fallback.
+pub(super) fn sanitized_html(
+    formatted: Option<&matrix_sdk::ruma::events::room::message::FormattedBody>,
+) -> Option<String> {
+    use matrix_sdk::ruma::{
+        events::room::message::MessageFormat,
+        html::{Html, SanitizerConfig},
+    };
+    let formatted = formatted.filter(|f| f.format == MessageFormat::Html)?;
+    let html = Html::parse(&formatted.body);
+    html.sanitize_with(&SanitizerConfig::strict().remove_reply_fallback());
+    Some(html.to_string()).filter(|h| !h.trim().is_empty())
+}
 
 pub(super) fn millis(timestamp: MilliSecondsSinceUnixEpoch) -> u64 {
     timestamp.get().into()
@@ -122,13 +139,50 @@ fn timeline_event(event: &EventTimelineItem, own: Option<&UserId>, names: &Names
             error: error.to_string(),
         },
     };
+    let reactions = event
+        .reactions()
+        .iter()
+        .map(|(key, senders)| ReactionGroup {
+            key: key.clone(),
+            count: u32::try_from(senders.len()).unwrap_or(u32::MAX),
+            senders: senders
+                .keys()
+                .map(|user| {
+                    names
+                        .get(user)
+                        .cloned()
+                        .unwrap_or_else(|| user.localpart().to_owned())
+                })
+                .collect(),
+            is_own: own.is_some_and(|own| senders.contains_key(own)),
+        })
+        .collect();
+    let redacted = matches!(
+        event.content(),
+        SdkContent::MsgLike(m) if matches!(m.kind, MsgLikeKind::Redacted)
+    );
     TimelineEvent {
+        reactions,
+        can_edit: event.is_editable(),
+        can_delete: event.is_own() && !redacted,
+        sender_avatar: match event.sender_profile() {
+            TimelineDetails::Ready(profile) => profile.avatar_url.as_ref().map(ToString::to_string),
+            _ => None,
+        },
         event_id: event.event_id().map(ToString::to_string),
         sender_id: event.sender().to_string(),
         sender_name: display_name(event.sender_profile()),
         is_own: event.is_own(),
         timestamp_ms: millis(event.timestamp()),
-        content: event_content(event.content()),
+        content: match event.content() {
+            SdkContent::MsgLike(m) => match &m.kind {
+                MsgLikeKind::Poll(poll) => EventContent::Message {
+                    body: poll_body(poll, own, event.is_own()),
+                },
+                _ => event_content(event.content()),
+            },
+            other => event_content(other),
+        },
         is_edited: event.content().as_message().is_some_and(|m| m.is_edited()),
         send_state,
         in_reply_to: event
@@ -181,10 +235,92 @@ pub(super) fn event_content(content: &SdkContent) -> EventContent {
     }
 }
 
+/// A poll with its answers and votes; `own` marks the user's votes.
+pub(super) fn poll_body(
+    poll: &matrix_sdk_ui::timeline::PollState,
+    own: Option<&UserId>,
+    own_poll: bool,
+) -> MessageBody {
+    let results = poll.results();
+    let ended = results.end_time.is_some();
+    let mut voters = std::collections::HashSet::new();
+    let answers = results
+        .answers
+        .iter()
+        .map(|answer| {
+            let votes = results.votes.get(&answer.id);
+            if let Some(votes) = votes {
+                voters.extend(votes.iter().cloned());
+            }
+            PollAnswer {
+                id: answer.id.clone(),
+                text: answer.text.clone(),
+                votes: votes.map_or(0, |v| u32::try_from(v.len()).unwrap_or(u32::MAX)),
+                is_own_vote: own
+                    .is_some_and(|own| votes.is_some_and(|v| v.iter().any(|u| u == own))),
+            }
+        })
+        .collect();
+    MessageBody::Poll {
+        question: results.question,
+        poll: Some(PollInfo {
+            answers,
+            max_selections: u32::try_from(results.max_selections).unwrap_or(1).max(1),
+            disclosed: matches!(
+                results.kind,
+                matrix_sdk::ruma::events::poll::start::PollKind::Disclosed
+            ),
+            voters: u32::try_from(voters.len()).unwrap_or(u32::MAX),
+            ended,
+            can_end: own_poll && !ended,
+        }),
+    }
+}
+
 fn media(kind: MediaKind, caption: &str) -> MessageBody {
     MessageBody::Media {
         kind,
         caption: caption.to_owned(),
+        media: None,
+    }
+}
+
+/// Marks a source whose server-made thumbnail is wanted.
+pub(super) const THUMBNAIL: &str = "t:";
+
+fn source_json(source: &matrix_sdk::ruma::events::room::MediaSource) -> String {
+    serde_json::to_string(source).unwrap_or_default()
+}
+
+fn uint(n: Option<matrix_sdk::ruma::UInt>) -> Option<u32> {
+    n.and_then(|n| u32::try_from(u64::from(n)).ok())
+}
+
+fn file_info(
+    source: &matrix_sdk::ruma::events::room::MediaSource,
+    thumbnail: Option<&matrix_sdk::ruma::events::room::MediaSource>,
+    mimetype: Option<&String>,
+    filename: &str,
+) -> MediaInfo {
+    MediaInfo {
+        source: source_json(source),
+        thumbnail: thumbnail.map(source_json),
+        mimetype: mimetype.cloned(),
+        filename: Some(filename.to_owned()).filter(|f| !f.is_empty()),
+        size: None,
+        width: None,
+        height: None,
+        duration_ms: None,
+        is_voice: false,
+        waveform: Vec::new(),
+    }
+}
+
+fn media_body(kind: MediaKind, caption: Option<&str>, info: MediaInfo) -> MessageBody {
+    MessageBody::Media {
+        kind,
+        caption: caption.unwrap_or_default().to_owned(),
+        media: Some(info),
     }
 }
 
@@ -193,24 +329,102 @@ pub(super) fn msgtype_body(msgtype: &MessageType) -> MessageBody {
     match msgtype {
         MessageType::Text(c) => MessageBody::Text {
             text: c.body.clone(),
+            html: sanitized_html(c.formatted.as_ref()),
         },
         MessageType::Emote(c) => MessageBody::Emote {
             text: c.body.clone(),
+            html: sanitized_html(c.formatted.as_ref()),
         },
         MessageType::Notice(c) => MessageBody::Notice {
             text: c.body.clone(),
+            html: sanitized_html(c.formatted.as_ref()),
         },
         MessageType::ServerNotice(c) => MessageBody::Notice {
             text: c.body.clone(),
+            html: None,
         },
-        MessageType::Image(c) => media(MediaKind::Image, &c.body),
-        MessageType::Video(c) => media(MediaKind::Video, &c.body),
-        MessageType::Audio(c) => media(MediaKind::Audio, &c.body),
-        MessageType::File(c) => media(MediaKind::File, &c.body),
+        MessageType::Image(c) => {
+            let info = c.info.as_deref();
+            let mut media = file_info(
+                &c.source,
+                info.and_then(|i| i.thumbnail_source.as_ref()),
+                info.and_then(|i| i.mimetype.as_ref()),
+                c.filename(),
+            );
+            // No thumbnail sent along: ask the server for one (unencrypted files only).
+            if media.thumbnail.is_none()
+                && matches!(
+                    c.source,
+                    matrix_sdk::ruma::events::room::MediaSource::Plain(_)
+                )
+            {
+                media.thumbnail = Some(format!("{THUMBNAIL}{}", media.source));
+            }
+            media.size = info.and_then(|i| i.size).map(u64::from);
+            media.width = uint(info.and_then(|i| i.width));
+            media.height = uint(info.and_then(|i| i.height));
+            media_body(MediaKind::Image, c.caption(), media)
+        }
+        MessageType::Video(c) => {
+            let info = c.info.as_deref();
+            let mut media = file_info(
+                &c.source,
+                info.and_then(|i| i.thumbnail_source.as_ref()),
+                info.and_then(|i| i.mimetype.as_ref()),
+                c.filename(),
+            );
+            media.size = info.and_then(|i| i.size).map(u64::from);
+            media.width = uint(info.and_then(|i| i.width));
+            media.height = uint(info.and_then(|i| i.height));
+            media.duration_ms = info
+                .and_then(|i| i.duration)
+                .and_then(|d| u64::try_from(d.as_millis()).ok());
+            media_body(MediaKind::Video, c.caption(), media)
+        }
+        MessageType::Audio(c) => {
+            let info = c.info.as_deref();
+            let mut media = file_info(
+                &c.source,
+                None,
+                info.and_then(|i| i.mimetype.as_ref()),
+                c.filename(),
+            );
+            media.size = info.and_then(|i| i.size).map(u64::from);
+            media.duration_ms = info
+                .and_then(|i| i.duration)
+                .or_else(|| c.audio.as_ref().map(|a| a.duration))
+                .and_then(|d| u64::try_from(d.as_millis()).ok());
+            media.is_voice = c.voice.is_some();
+            media.waveform = c
+                .audio
+                .as_ref()
+                .map(|a| {
+                    a.waveform
+                        .iter()
+                        .map(|v| {
+                            u16::try_from(u64::from(v.get())).map_or(0.0, |v| f32::from(v) / 1024.0)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            media_body(MediaKind::Audio, c.caption(), media)
+        }
+        MessageType::File(c) => {
+            let info = c.info.as_deref();
+            let mut media = file_info(
+                &c.source,
+                info.and_then(|i| i.thumbnail_source.as_ref()),
+                info.and_then(|i| i.mimetype.as_ref()),
+                c.filename(),
+            );
+            media.size = info.and_then(|i| i.size).map(u64::from);
+            media_body(MediaKind::File, c.caption(), media)
+        }
         MessageType::Location(c) => media(MediaKind::Location, &c.body),
         // Verification requests and custom msgtypes all carry a fallback body.
         other => MessageBody::Text {
             text: other.body().to_owned(),
+            html: None,
         },
     }
 }
@@ -218,10 +432,15 @@ pub(super) fn msgtype_body(msgtype: &MessageType) -> MessageBody {
 fn message_body(kind: &MsgLikeKind) -> MessageBody {
     match kind {
         MsgLikeKind::Message(message) => msgtype_body(message.msgtype()),
-        MsgLikeKind::Sticker(sticker) => media(MediaKind::Sticker, &sticker.content().body),
-        MsgLikeKind::Poll(poll) => MessageBody::Poll {
-            question: poll.fallback_text().unwrap_or_default(),
-        },
+        MsgLikeKind::Sticker(sticker) => {
+            let content = sticker.content();
+            let source: matrix_sdk::ruma::events::room::MediaSource = content.source.clone().into();
+            let mut media = file_info(&source, None, content.info.mimetype.as_ref(), "");
+            media.width = uint(content.info.width);
+            media.height = uint(content.info.height);
+            media_body(MediaKind::Sticker, None, media)
+        }
+        MsgLikeKind::Poll(poll) => poll_body(poll, None, false),
         MsgLikeKind::Redacted => MessageBody::Redacted,
         MsgLikeKind::UnableToDecrypt(_) => MessageBody::UnableToDecrypt,
         MsgLikeKind::Other(other) => MessageBody::Unsupported {

@@ -153,6 +153,13 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.material.color.utilities)
     implementation(libs.zxing.core)
+    implementation(libs.androidx.emoji2.emojipicker)
+    implementation(libs.coil.compose)
+    implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.androidx.media3.ui)
+    implementation(libs.androidx.media3.session)
+    implementation(libs.androidx.media3.transformer)
+    implementation(libs.androidx.media3.effect)
     // The AAR variant bundles libjnidispatch.so for each Android ABI.
     implementation(libs.jna) { artifact { type = "aar" } }
     testImplementation(libs.junit)

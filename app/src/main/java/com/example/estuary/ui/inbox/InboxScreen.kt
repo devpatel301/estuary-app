@@ -1,5 +1,7 @@
 package com.example.estuary.ui.inbox
 
+import kotlinx.coroutines.launch
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -259,7 +261,7 @@ private fun filterLabel(filter: ChatFilter): String = when (filter) {
     ChatFilter.WhatsApp -> networkName(NetworkKind.WHATS_APP)
 }
 
-/** Long-press options of a chat: favourite and low priority. */
+/** Long-press options of a chat: favourite, low priority and mute. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ChatOptionsSheet(
@@ -274,7 +276,14 @@ private fun ChatOptionsSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
             ) {
-                InitialsAvatar(chat.name, chat.chat.id, size = 40.dp, network = chat.chat.network)
+                InitialsAvatar(
+                    chat.name,
+                    chat.chat.id,
+                    size = 40.dp,
+                    network = chat.chat.network,
+                    avatarUrl = chat.avatarUrl,
+                    accountId = chat.chat.accountId,
+                )
                 Spacer(Modifier.width(12.dp))
                 Text(
                     chat.name,
@@ -304,8 +313,48 @@ private fun ChatOptionsSheet(
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 modifier = Modifier.clickable { onSetLowPriority(!chat.isLowPriority) },
             )
+            MuteOption(chat, whatsApp)
         }
     }
+}
+
+/** Mute switch: asks the core for the current state, then changes it on the server / phone. */
+@Composable
+private fun MuteOption(chat: ChatSummary, whatsApp: Boolean) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val app = context.applicationContext as com.example.estuary.EstuaryApplication
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var muted by androidx.compose.runtime.remember(chat.chat) { androidx.compose.runtime.mutableStateOf<Boolean?>(null) }
+    androidx.compose.runtime.LaunchedEffect(chat.chat) {
+        muted = try {
+            app.core.get().isMuted(chat.chat)
+        } catch (_: com.example.estuary.core.CoreException) {
+            false
+        }
+    }
+    val current = muted
+    val toggle = {
+        if (current != null) {
+            scope.launch {
+                try {
+                    app.core.get().setMuted(chat.chat, !current)
+                    muted = !current
+                } catch (e: com.example.estuary.core.CoreException) {
+                    android.widget.Toast.makeText(context, e.message, android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+    ListItem(
+        headlineContent = { Text(stringResource(R.string.chat_option_mute)) },
+        supportingContent = {
+            Text(stringResource(if (whatsApp) R.string.chat_option_mute_whatsapp else R.string.chat_option_mute_matrix))
+        },
+        leadingContent = { Icon(Icons.Default.Notifications, contentDescription = null) },
+        trailingContent = { Switch(checked = current == true, enabled = current != null, onCheckedChange = { toggle() }) },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        modifier = Modifier.clickable { toggle() },
+    )
 }
 
 /**
@@ -370,7 +419,7 @@ private fun ChatsTabPreview() {
         preview = ChatPreview(
             senderName = "Alice",
             isOwn = false,
-            content = EventContent.Message(MessageBody.Text(text)),
+            content = EventContent.Message(MessageBody.Text(text, null)),
         ),
         invite = null,
     )

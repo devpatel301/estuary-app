@@ -1,5 +1,6 @@
 package com.example.estuary.ui.common
 
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -45,7 +46,7 @@ fun initialsOf(name: String): String {
 }
 
 /**
- * Initials avatar (images arrive with media support in milestone 6), with an optional network
+ * Avatar: the picture when there is one ([avatarUrl]), else initials, with an optional network
  * badge. Its shape and whether badges show follow the user's [LocalAppearance]; [shape] overrides
  * the shape (spaces use rounded squares).
  */
@@ -57,21 +58,36 @@ fun InitialsAvatar(
     size: Dp = 52.dp,
     network: NetworkKind? = null,
     shape: Shape? = null,
+    /** The picture (a chat's or person's `avatar_url`) and the account to fetch it with. */
+    avatarUrl: String? = null,
+    accountId: String? = null,
 ) {
     val appearance = LocalAppearance.current
+    val picture = com.example.estuary.ui.media.rememberAvatarFile(accountId, avatarUrl)
     Box(modifier.size(size).clearAndSetSemantics { }) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(size)
-                .background(identityColor(id), shape ?: appearance.avatarShape.shape),
-        ) {
-            Text(
-                text = initialsOf(name),
-                color = Color.White,
-                fontWeight = FontWeight.Bold,
-                fontSize = (size.value * 0.42f).sp,
+        if (picture != null) {
+            coil3.compose.AsyncImage(
+                model = picture,
+                contentDescription = null,
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                modifier = Modifier
+                    .size(size)
+                    .clip(shape ?: appearance.avatarShape.shape),
             )
+        } else {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(size)
+                    .background(identityColor(id), shape ?: appearance.avatarShape.shape),
+            ) {
+                Text(
+                    text = initialsOf(name),
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = (size.value * 0.42f).sp,
+                )
+            }
         }
         if (network != null && appearance.networkBadges) {
             NetworkBadge(

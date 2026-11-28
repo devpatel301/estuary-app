@@ -5,8 +5,9 @@
 //! - [`MatrixVerification`]: one emoji (SAS) verification with another of the user's sessions,
 //!   started here or there.
 //!
-//! Resetting the cryptographic identity (when every session and the recovery key are lost) needs
-//! interactive authentication and isn't offered yet.
+//! - [`IdentityReset`]: replaces the account's cryptographic identity, when every session and
+//!   the recovery key are lost (or the account never set one up). Needs the password or an
+//!   approval in the browser.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -14,8 +15,8 @@ use futures_util::StreamExt;
 use matrix_sdk::{
     Client,
     encryption::{
-        VerificationState,
-        recovery::RecoveryState,
+        CrossSigningResetAuthType, VerificationState,
+        recovery::{IdentityResetHandle, RecoveryState},
         verification::{
             SasState, SasVerification, Verification, VerificationRequest, VerificationRequestState,
         },
@@ -26,8 +27,8 @@ use tokio::sync::watch;
 use super::{
     TaskHandle,
     types::{
-        DeviceVerification, RecoveryStatus, SecurityListener, SecurityState, VerificationEmoji,
-        VerificationListener, VerificationPhase,
+        DeviceVerification, IdentityResetAuth, RecoveryStatus, SecurityListener, SecurityState,
+        VerificationEmoji, VerificationListener, VerificationPhase,
     },
 };
 use crate::{
@@ -149,6 +150,35 @@ impl MatrixSecurity {
         .await
     }
 
+    /// Starts replacing the account's cryptographic identity: new cross-signing keys, and the
+    /// key backup and recovery are deleted. Messages only other sessions could read stay
+    /// unreadable here, and contacts see that the identity changed. Then finish it with the
+    /// returned object (password or browser approval); afterwards set up recovery again.
+    pub async fn reset_identity(&self) -> Result<Arc<IdentityReset>, CoreError> {
+        let client = self.client.clone();
+        runtime::run(async move {
+            let handle = client
+                .encryption()
+                .recovery()
+                .reset_identity()
+                .await
+                .map_err(|e| crypto_error("cannot reset your identity", e))?;
+            let auth = match handle.as_ref().map(IdentityResetHandle::auth_type) {
+                None => IdentityResetAuth::Done,
+                Some(CrossSigningResetAuthType::Uiaa(_)) => IdentityResetAuth::Password,
+                Some(CrossSigningResetAuthType::OAuth(oauth)) => IdentityResetAuth::Approve {
+                    url: oauth.approval_url.to_string(),
+                },
+            };
+            Ok(Arc::new(IdentityReset {
+                client,
+                handle: handle.map(Arc::new),
+                auth,
+            }))
+        })
+        .await
+    }
+
     /// Asks the user's other sessions to verify this one; follow it with the returned object.
     pub async fn verify_with_other_device(&self) -> Result<Arc<MatrixVerification>, CoreError> {
         let client = self.client.clone();
@@ -174,6 +204,62 @@ impl MatrixSecurity {
             Ok(MatrixVerification::new(request))
         })
         .await
+    }
+}
+
+/// An identity reset waiting for the user to authenticate (see [`MatrixSecurity::reset_identity`]).
+#[derive(uniffi::Object)]
+pub struct IdentityReset {
+    client: Client,
+    handle: Option<Arc<IdentityResetHandle>>,
+    auth: IdentityResetAuth,
+}
+
+#[uniffi::export]
+impl IdentityReset {
+    /// What is needed to finish.
+    pub fn auth(&self) -> IdentityResetAuth {
+        self.auth.clone()
+    }
+
+    /// Finishes the reset: with the account `password`, or (browser approval) after the user
+    /// approved it, in which case it waits until the server sees the approval.
+    pub async fn confirm(&self, password: Option<String>) -> Result<(), CoreError> {
+        let Some(handle) = self.handle.clone() else {
+            return Ok(());
+        };
+        let client = self.client.clone();
+        runtime::run(async move {
+            let auth = match handle.auth_type() {
+                CrossSigningResetAuthType::Uiaa(uiaa) => {
+                    let user = client
+                        .user_id()
+                        .ok_or_else(|| CoreError::not_signed_in("not signed in"))?
+                        .to_owned();
+                    let password = password
+                        .filter(|p| !p.is_empty())
+                        .ok_or_else(|| CoreError::invalid_argument("enter your password"))?;
+                    uiaa.as_password_auth_data(user.into(), password)
+                }
+                CrossSigningResetAuthType::OAuth(oauth) => oauth.as_auth_data(),
+            };
+            handle
+                .reset(auth)
+                .await
+                .map_err(|e| crypto_error("cannot reset your identity", e))
+        })
+        .await
+    }
+
+    /// Stops waiting for the approval.
+    pub async fn cancel(&self) {
+        if let Some(handle) = self.handle.clone() {
+            let _ = runtime::run(async move {
+                handle.cancel().await;
+                Ok(())
+            })
+            .await;
+        }
     }
 }
 
