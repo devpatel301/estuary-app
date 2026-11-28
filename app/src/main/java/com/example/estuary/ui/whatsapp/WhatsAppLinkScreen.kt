@@ -57,7 +57,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.estuary.R
 import com.example.estuary.core.QrMatrix
+import com.example.estuary.core.NetworkKind
 import com.example.estuary.service.SyncService
+import com.example.estuary.ui.common.AuthScaffold
 import com.example.estuary.ui.common.coreViewModel
 import kotlinx.coroutines.launch
 import kotlin.time.Duration
@@ -88,57 +90,26 @@ fun WhatsAppLinkScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     LaunchedEffect(viewModel) { viewModel.done.collect { onLinked() } }
 
-    Scaffold(
+    AuthScaffold(
+        network = NetworkKind.WHATS_APP,
+        title = stringResource(
+            if (relinkAccountId == null) R.string.whatsapp_link_title else R.string.whatsapp_relink_title,
+        ),
+        subtitle = stringResource(R.string.whatsapp_link_subtitle),
+        onBack = onBack,
         modifier = modifier,
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        stringResource(
-                            if (relinkAccountId == null) R.string.whatsapp_link_title else R.string.whatsapp_relink_title,
-                        ),
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back))
-                    }
-                },
-            )
-        },
-    ) { padding ->
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 8.dp),
-        ) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.widthIn(max = 440.dp).fillMaxWidth(),
-            ) {
-                val phase = state.phase
-                when {
-                    phase is LinkPhase.Failed -> Failed(phase.message, onRetry = viewModel::retry)
-                    phase == LinkPhase.Pairing || phase == LinkPhase.Linked ->
-                        Progress(stringResource(R.string.whatsapp_link_pairing))
-                    // The code can be requested right away; the core waits for the connection.
-                    state.usePhoneNumber -> PhoneNumberLink(state, viewModel)
-                    phase is LinkPhase.ShowQr ->
-                        QrLink(phase.qr, onUsePhoneNumber = { viewModel.setUsePhoneNumber(true) })
-                    else -> Progress(stringResource(R.string.whatsapp_link_connecting))
-                }
-                Text(
-                    stringResource(R.string.whatsapp_link_unofficial),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-            }
+        footer = stringResource(R.string.whatsapp_link_unofficial),
+    ) {
+        val phase = state.phase
+        when {
+            phase is LinkPhase.Failed -> Failed(phase.message, onRetry = viewModel::retry)
+            phase == LinkPhase.Pairing || phase == LinkPhase.Linked ->
+                Progress(stringResource(R.string.whatsapp_link_pairing))
+            // The code can be requested right away; the core waits for the connection.
+            state.usePhoneNumber -> PhoneNumberLink(state, viewModel)
+            phase is LinkPhase.ShowQr ->
+                QrLink(phase.qr, onUsePhoneNumber = { viewModel.setUsePhoneNumber(true) })
+            else -> Progress(stringResource(R.string.whatsapp_link_connecting))
         }
     }
 }
@@ -268,7 +239,7 @@ private fun Failed(message: String, onRetry: () -> Unit) {
  * themes (scanners need the contrast).
  */
 @Composable
-private fun QrCode(qr: QrMatrix, modifier: Modifier = Modifier) {
+internal fun QrCode(qr: QrMatrix, modifier: Modifier = Modifier) {
     val size = qr.size.toInt()
     Box(
         modifier

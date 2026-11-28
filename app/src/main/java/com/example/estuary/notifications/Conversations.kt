@@ -47,8 +47,8 @@ data class ChatTarget(val chat: ChatRef, val name: String, val isDirect: Boolean
         private const val EXTRA_NAME = "com.example.estuary.extra.CHAT_NAME"
         private const val EXTRA_DIRECT = "com.example.estuary.extra.IS_DIRECT"
 
-        fun from(intent: Intent?): ChatTarget? {
-            if (intent?.action != ACTION_OPEN_CHAT) return null
+        fun from(intent: Intent?, action: String = ACTION_OPEN_CHAT): ChatTarget? {
+            if (intent?.action != action) return null
             val account = intent.getStringExtra(EXTRA_ACCOUNT) ?: return null
             val chat = intent.getStringExtra(EXTRA_CHAT) ?: return null
             val network = intent.getStringExtra(EXTRA_NETWORK)

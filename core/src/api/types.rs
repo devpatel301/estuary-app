@@ -36,20 +36,41 @@ pub struct ChatSummary {
     pub unread_count: u32,
     pub mention_count: u32,
     pub is_marked_unread: bool,
+    /// Matrix: the favourite tag. WhatsApp: pinned.
+    pub is_favourite: bool,
+    /// Matrix: the low-priority tag. WhatsApp: archived.
+    pub is_low_priority: bool,
     pub preview: Option<ChatPreview>,
     /// Set while this is an invitation the user hasn't accepted or declined yet.
     pub invite: Option<ChatInvite>,
 }
 
-/// Who invited the user to a chat.
+/// A group of chats: a Matrix space (WhatsApp communities may follow).
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SpaceSummary {
+    /// The space itself (a Matrix room id).
+    pub space: ChatRef,
+    pub name: String,
+    pub avatar_url: Option<String>,
+    pub member_count: u64,
+    /// Ids of the chats and spaces in the space (direct children for top-level spaces, all
+    /// descendants for sub-spaces), of the same account, joined or not.
+    pub chat_ids: Vec<String>,
+    /// How many of those are chats the user has joined.
+    pub joined_chat_count: u32,
+    /// `false` for a space inside another space.
+    pub is_top_level: bool,
+}
+
+/// Who invited the user to a chat.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, uniffi::Record)]
 pub struct ChatInvite {
     pub inviter_id: Option<String>,
     pub inviter_name: Option<String>,
 }
 
 /// The latest event of a chat, for the inbox row.
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, uniffi::Record)]
 pub struct ChatPreview {
     pub sender_name: Option<String>,
     pub is_own: bool,
@@ -142,6 +163,8 @@ pub struct TimelineItem {
     pub content: TimelineItemContent,
 }
 
+// UniFFI can't box enum fields; items are short-lived, so the size difference is harmless.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
 pub enum TimelineItemContent {
     Event {
@@ -166,15 +189,40 @@ pub struct TimelineEvent {
     pub content: EventContent,
     pub is_edited: bool,
     pub send_state: SendState,
+    /// The message this one replies to.
+    pub in_reply_to: Option<ReplyPreview>,
+    /// Whether [`crate::api::ChatTimeline::send_reply`] can quote this event.
+    pub can_reply: bool,
+    /// Others whose latest read message this is, most recent first.
+    pub read_by: Vec<ReadReceipt>,
 }
 
-#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+/// Someone who has read up to a message.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ReadReceipt {
+    pub user_id: String,
+    pub name: Option<String>,
+    pub timestamp_ms: Option<u64>,
+}
+
+/// The message a reply quotes, as far as it is known.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ReplyPreview {
+    pub event_id: String,
+    pub sender_id: Option<String>,
+    pub sender_name: Option<String>,
+    pub is_own: bool,
+    /// `None` while the quoted message hasn't been loaded (or can't be).
+    pub content: Option<EventContent>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, uniffi::Enum)]
 pub enum EventContent {
     Message { body: MessageBody },
     State { change: StateChange },
 }
 
-#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, uniffi::Enum)]
 pub enum MessageBody {
     Text {
         text: String,
@@ -200,7 +248,7 @@ pub enum MessageBody {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, uniffi::Enum)]
 pub enum MediaKind {
     Image,
     Video,
@@ -211,7 +259,7 @@ pub enum MediaKind {
 }
 
 /// A change of room or member state, rendered as a one-line notice.
-#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, uniffi::Enum)]
 pub enum StateChange {
     Membership {
         user: String,
@@ -239,7 +287,7 @@ pub enum StateChange {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, uniffi::Enum)]
 pub enum MembershipChange {
     Joined,
     Left,
@@ -277,6 +325,221 @@ pub enum TimelineDiff {
     Clear,
 }
 
+// --- Inbox and search --------------------------------------------------------------------------
+
+/// Direct chats or groups, for [`InboxQuery::kind`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ChatKind {
+    People,
+    Groups,
+}
+
+/// Which chats an inbox subscription shows. All conditions apply together.
+#[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
+pub struct InboxQuery {
+    /// Only chats of this network.
+    #[uniffi(default = None)]
+    pub network: Option<NetworkKind>,
+    /// Only chats with unread messages, chats marked unread, and invitations.
+    #[uniffi(default = false)]
+    pub unread_only: bool,
+    /// Only direct chats, or only groups.
+    #[uniffi(default = None)]
+    pub kind: Option<ChatKind>,
+    #[uniffi(default = false)]
+    pub favourites_only: bool,
+    #[uniffi(default = false)]
+    pub low_priority_only: bool,
+    #[uniffi(default = false)]
+    pub invites_only: bool,
+    /// Only chats in this space (see [`SpaceSummary::chat_ids`]).
+    #[uniffi(default = None)]
+    pub space: Option<ChatRef>,
+    /// Only chats whose name contains this, ignoring case and accents (WhatsApp chats also by
+    /// phone number).
+    #[uniffi(default = None)]
+    pub name: Option<String>,
+}
+
+/// The first chats matching an [`InboxQuery`].
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct InboxPage {
+    /// Invitations first, then the most recently active first.
+    pub chats: Vec<ChatSummary>,
+    /// How many chats match in total; more than `chats` holds when the page is limited.
+    pub total: u32,
+}
+
+/// Whether the user is in a chat listed in a space.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum Membership {
+    Joined,
+    Invited,
+    NotJoined,
+}
+
+/// A room or sub-space inside a space, joined or not.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SpaceChild {
+    pub chat: ChatRef,
+    pub name: String,
+    pub topic: Option<String>,
+    pub avatar_url: Option<String>,
+    pub member_count: u64,
+    pub is_space: bool,
+    /// Rooms in it, for sub-spaces.
+    pub children_count: u64,
+    pub membership: Membership,
+}
+
+/// The children of a space loaded so far.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SpaceChildren {
+    pub children: Vec<SpaceChild>,
+    pub loading: bool,
+    /// All children are loaded.
+    pub complete: bool,
+}
+
+/// Someone to start a chat with, from [`crate::api::EstuaryCore::search_people`].
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PersonResult {
+    pub account_id: String,
+    pub network: NetworkKind,
+    /// What to pass to `start_chat`: a Matrix user ID or a phone number.
+    pub address: String,
+    pub display_name: Option<String>,
+    pub avatar_url: Option<String>,
+}
+
+/// A room or group to create.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct NewRoom {
+    pub name: String,
+    #[uniffi(default = None)]
+    pub topic: Option<String>,
+    /// Matrix: anyone can join and it is listed in the server's directory.
+    #[uniffi(default = false)]
+    pub is_public: bool,
+    /// Matrix: the local part of a public address (`#name:server`).
+    #[uniffi(default = None)]
+    pub address: Option<String>,
+    /// A Matrix space, or a WhatsApp community.
+    #[uniffi(default = false)]
+    pub is_space: bool,
+    /// People to invite (Matrix user IDs, phone numbers).
+    #[uniffi(default = [])]
+    pub invite: Vec<String>,
+}
+
+/// A public room in a Matrix server's room directory.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct DirectoryRoom {
+    pub id: String,
+    pub alias: Option<String>,
+    pub name: Option<String>,
+    pub topic: Option<String>,
+    pub avatar_url: Option<String>,
+    pub member_count: u64,
+    pub is_space: bool,
+    /// The server whose directory listed it; join through it.
+    pub server: String,
+}
+
+/// One page of a room directory search.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct DirectoryPage {
+    pub rooms: Vec<DirectoryRoom>,
+    /// Pass as `since` for the next page; `None` at the end.
+    pub next_batch: Option<String>,
+}
+
+/// A piece of a search result's text; `highlighted` parts matched the search.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TextSpan {
+    pub text: String,
+    pub highlighted: bool,
+}
+
+/// A message found by [`crate::api::EstuaryCore::search_messages`].
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct MessageSearchHit {
+    pub chat: ChatSummary,
+    pub event_id: String,
+    pub sender_id: String,
+    pub sender_name: Option<String>,
+    pub is_own: bool,
+    pub timestamp_ms: u64,
+    /// The part of the message around the matched words (on one line).
+    pub snippet: Vec<TextSpan>,
+}
+
+/// One page of message search results, newest first.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct MessageSearchPage {
+    pub hits: Vec<MessageSearchHit>,
+    /// Pass as `before_ms` for the next (older) page; `None` when there are no more.
+    pub next_before_ms: Option<u64>,
+}
+
+// --- Matrix verification and recovery ----------------------------------------------------------
+
+/// Whether this device is verified (cross-signed by the user).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum DeviceVerification {
+    /// Not known yet, or the account has no cross-signing identity.
+    Unknown,
+    Verified,
+    Unverified,
+}
+
+/// Whether the account's secrets and message keys are backed up behind a recovery key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RecoveryStatus {
+    Unknown,
+    /// Set up, and this device has every secret.
+    Enabled,
+    /// Not set up.
+    Disabled,
+    /// Set up, but this device is missing secrets: enter the recovery key.
+    Incomplete,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SecurityState {
+    pub verification: DeviceVerification,
+    pub recovery: RecoveryStatus,
+    /// Another verified session exists that could verify this one.
+    pub can_verify_with_other_device: bool,
+}
+
+/// One of the seven emojis to compare.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct VerificationEmoji {
+    pub symbol: String,
+    /// English name of the emoji.
+    pub description: String,
+}
+
+/// Where an emoji verification with another session is.
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum VerificationPhase {
+    /// Waiting for the other session.
+    Waiting,
+    /// The other session asks to verify this one; accept to continue.
+    Incoming,
+    /// Check these are the same, in the same order, on the other session.
+    CompareEmojis {
+        emojis: Vec<VerificationEmoji>,
+    },
+    /// Confirmed here; waiting for the other session to confirm.
+    Confirmed,
+    Done,
+    Cancelled {
+        reason: String,
+    },
+}
+
 // --- Listeners (implemented in Kotlin) ---------------------------------------------------------
 // All are called on core runtime threads: implementations must return quickly and never block.
 
@@ -286,10 +549,63 @@ pub trait AccountsListener: Send + Sync {
     fn on_accounts(&self, accounts: Vec<Account>);
 }
 
-/// Receives the full, merged chat list (most recently active first) on every change.
+/// Receives the chats of an inbox subscription whenever they change.
 #[uniffi::export(foreign)]
-pub trait ChatListListener: Send + Sync {
-    fn on_chats(&self, chats: Vec<ChatSummary>);
+pub trait InboxListener: Send + Sync {
+    fn on_inbox(&self, page: InboxPage);
+}
+
+/// Receives all spaces of all accounts on every change.
+#[uniffi::export(foreign)]
+pub trait SpaceListListener: Send + Sync {
+    fn on_spaces(&self, spaces: Vec<SpaceSummary>);
+}
+
+#[uniffi::export(foreign)]
+pub trait SpaceChildrenListener: Send + Sync {
+    fn on_children(&self, children: SpaceChildren);
+}
+
+#[uniffi::export(foreign)]
+pub trait SecurityListener: Send + Sync {
+    fn on_state(&self, state: SecurityState);
+}
+
+#[uniffi::export(foreign)]
+pub trait VerificationListener: Send + Sync {
+    fn on_phase(&self, phase: VerificationPhase);
+}
+
+/// A message from someone else that just arrived and should be notified (the network's mute
+/// and mention settings already applied). History is never reported.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct IncomingMessage {
+    pub chat: ChatRef,
+    pub chat_name: String,
+    pub is_direct: bool,
+    pub event_id: String,
+    pub sender_id: String,
+    pub sender_name: Option<String>,
+    pub body: MessageBody,
+    pub timestamp_ms: u64,
+    /// Mentions the user (or matches a keyword).
+    pub is_mention: bool,
+}
+
+/// Told about every [`IncomingMessage`] of every account.
+#[uniffi::export(foreign)]
+pub trait IncomingMessageListener: Send + Sync {
+    fn on_message(&self, message: IncomingMessage);
+}
+
+/// Told when another session of a Matrix account asks to verify this device.
+#[uniffi::export(foreign)]
+pub trait IncomingVerificationListener: Send + Sync {
+    fn on_request(
+        &self,
+        account_id: String,
+        verification: std::sync::Arc<crate::api::MatrixVerification>,
+    );
 }
 
 #[uniffi::export(foreign)]

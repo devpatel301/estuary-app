@@ -19,7 +19,7 @@ import com.example.estuary.R
 @Composable
 fun BrandMark(modifier: Modifier = Modifier, size: Dp = 72.dp) {
     val gradient = Brush.linearGradient(
-        listOf(colorResource(R.color.estuary_river), colorResource(R.color.estuary_sea)),
+        listOf(colorResource(R.color.estuary_glow), colorResource(R.color.estuary_ember)),
     )
     Box(
         contentAlignment = Alignment.Center,

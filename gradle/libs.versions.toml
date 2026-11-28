@@ -19,11 +19,21 @@ jna = "5.19.1"
 # Kotlin half of the rustls-platform-verifier crate. MUST equal the version of the
 # `rustls-platform-verifier-android` crate in Cargo.lock (the build checks this).
 rustlsPlatformVerifier = "0.2.0"
+# Material You color schemes from a seed color (Kotlin port of Google's material-color-utilities).
+# 4.0.x is the last line built against Kotlin 2.2; 5.x+ needs Kotlin 2.4.
+materialColorUtilities = "4.0.5"
+# QR code scanning: CameraX for the preview and frames (Apache-2.0), ZXing to decode (Apache-2.0).
+camerax = "1.7.0"
+zxing = "3.5.4"
 junit = "4.13.2"
 junitVersion = "1.1.5"
 espressoCore = "3.5.1"
 
 [libraries]
+androidx-camera-camera2 = { group = "androidx.camera", name = "camera-camera2", version.ref = "camerax" }
+androidx-camera-lifecycle = { group = "androidx.camera", name = "camera-lifecycle", version.ref = "camerax" }
+androidx-camera-view = { group = "androidx.camera", name = "camera-view", version.ref = "camerax" }
+zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" }
 androidx-annotation = { group = "androidx.annotation", name = "annotation", version.ref = "androidxAnnotation" }
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
 androidx-lifecycle-runtime-ktx = { group = "androidx.lifecycle", name = "lifecycle-runtime-ktx", version.ref = "lifecycle" }
@@ -47,6 +57,7 @@ androidx-browser = { group = "androidx.browser", name = "browser", version.ref =
 rustls-platform-verifier = { group = "org.rustls", name = "rustls-platform-verifier", version.ref = "rustlsPlatformVerifier" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
 jna = { group = "net.java.dev.jna", name = "jna", version.ref = "jna" }
+material-color-utilities = { group = "com.materialkolor", name = "material-color-utilities", version.ref = "materialColorUtilities" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 androidx-junit = { group = "androidx.test.ext", name = "junit", version.ref = "junitVersion" }
 androidx-espresso-core = { group = "androidx.test.espresso", name = "espresso-core", version.ref = "espressoCore" }

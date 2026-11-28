@@ -27,10 +27,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.estuary.R
 import com.example.estuary.core.NetworkKind
-import com.example.estuary.ui.common.BrandMark
+import com.example.estuary.ui.common.AuthScaffold
 import com.example.estuary.ui.common.NetworkBadge
 import com.example.estuary.ui.theme.EstuaryTheme
 
@@ -46,61 +45,25 @@ fun AddAccountScreen(
     onWhatsApp: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Scaffold(
+    AuthScaffold(
+        network = null,
+        title = stringResource(if (onBack == null) R.string.welcome_title else R.string.add_account_title),
+        subtitle = stringResource(R.string.add_account_subtitle),
+        onBack = onBack,
         modifier = modifier,
-        topBar = {
-            TopAppBar(
-                title = {},
-                navigationIcon = {
-                    if (onBack != null) {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back))
-                        }
-                    }
-                },
-            )
-        },
-    ) { padding ->
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 16.dp),
-        ) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-                modifier = Modifier.widthIn(max = 440.dp).fillMaxWidth(),
-            ) {
-                BrandMark(Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp))
-                Text(
-                    stringResource(if (onBack == null) R.string.welcome_title else R.string.add_account_title),
-                    style = MaterialTheme.typography.headlineMedium,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Text(
-                    stringResource(R.string.add_account_subtitle),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                NetworkChoice(
-                    network = NetworkKind.MATRIX,
-                    title = stringResource(R.string.network_matrix),
-                    description = stringResource(R.string.add_account_matrix_summary),
-                    onClick = onMatrix,
-                )
-                NetworkChoice(
-                    network = NetworkKind.WHATS_APP,
-                    title = stringResource(R.string.network_whatsapp),
-                    description = stringResource(R.string.add_account_whatsapp_summary),
-                    onClick = onWhatsApp,
-                )
-            }
-        }
+    ) {
+        NetworkChoice(
+            network = NetworkKind.MATRIX,
+            title = stringResource(R.string.network_matrix),
+            description = stringResource(R.string.add_account_matrix_summary),
+            onClick = onMatrix,
+        )
+        NetworkChoice(
+            network = NetworkKind.WHATS_APP,
+            title = stringResource(R.string.network_whatsapp),
+            description = stringResource(R.string.add_account_whatsapp_summary),
+            onClick = onWhatsApp,
+        )
     }
 }
 
@@ -112,7 +75,7 @@ private fun NetworkChoice(network: NetworkKind, title: String, description: Stri
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(16.dp),
         ) {
-            NetworkBadge(network, Modifier.size(40.dp), letterSize = 18.sp)
+            NetworkBadge(network, Modifier.size(44.dp))
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, style = MaterialTheme.typography.titleMedium)
                 Text(

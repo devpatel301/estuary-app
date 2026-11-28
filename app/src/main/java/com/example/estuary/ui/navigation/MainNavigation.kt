@@ -36,16 +36,41 @@ import com.example.estuary.core.ChatRef
 import com.example.estuary.core.ChatSummary
 import com.example.estuary.ui.accounts.AddAccountScreen
 import com.example.estuary.ui.diagnostics.CoreDiagnosticsScreen
-import com.example.estuary.ui.inbox.InboxScreen
+import com.example.estuary.ui.create.CreateRoomScreen
+import com.example.estuary.ui.create.NewChatScreen
+import com.example.estuary.ui.create.RoomDirectoryScreen
+import com.example.estuary.ui.create.ScanQrScreen
+import com.example.estuary.ui.home.HomeScreen
+import com.example.estuary.ui.security.IncomingVerificationPrompt
+import com.example.estuary.ui.security.SecurityScreen
+import com.example.estuary.ui.settings.AppearanceScreen
 import com.example.estuary.ui.login.LoginScreen
 import com.example.estuary.ui.settings.SettingsScreen
+import com.example.estuary.ui.spaces.SpaceScreen
 import com.example.estuary.ui.timeline.TimelineScreen
 import com.example.estuary.ui.whatsapp.WhatsAppLinkScreen
 import kotlinx.coroutines.flow.filterNotNull
 
 /** Destinations of the app. */
 sealed interface Route {
-    data object Inbox : Route
+    /** Chats, Spaces and Search tabs. */
+    data object Home : Route
+
+    /** The chats of one space. */
+    data class Space(val space: ChatRef, val name: String) : Route
+
+    data object NewChat : Route
+
+    data object Appearance : Route
+
+    /** Verification and recovery of a Matrix account's device. */
+    data class MatrixSecurity(val accountId: String) : Route
+
+    data class CreateRoom(val isSpace: Boolean) : Route
+
+    data object RoomDirectory : Route
+
+    data object ScanQr : Route
     data class Chat(val chat: ChatRef, val name: String, val isDirect: Boolean) : Route
     data object Settings : Route
     data object Diagnostics : Route
@@ -72,8 +97,10 @@ class NavViewModel(private val startRoute: Route) : ViewModel() {
 
     /** Opening another chat replaces the open one instead of stacking chats. */
     fun openChat(route: Route.Chat) {
-        // Coming from elsewhere (e.g. Settings): back to the inbox first.
-        while (backStack.size > 1 && backStack.last() !is Route.Chat) backStack.removeAt(backStack.lastIndex)
+        // Coming from elsewhere (e.g. Settings): back to the chat list it was opened from.
+        while (backStack.size > 1 && backStack.last().let { it !is Route.Chat && !it.isChatList }) {
+            backStack.removeAt(backStack.lastIndex)
+        }
         if (backStack.lastOrNull() is Route.Chat) {
             backStack[backStack.lastIndex] = route
         } else {
@@ -118,7 +145,7 @@ private fun rememberNav(key: String, startRoute: Route): NavViewModel {
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
 @Composable
 fun MainNavigation(modifier: Modifier = Modifier) {
-    val nav = rememberNav("nav:main", Route.Inbox)
+    val nav = rememberNav("nav:main", Route.Home)
     val app = LocalContext.current.applicationContext as EstuaryApplication
 
     // Chats opened from notifications and conversation shortcuts.
@@ -129,7 +156,8 @@ fun MainNavigation(modifier: Modifier = Modifier) {
             }
         }
     }
-    RequestNotificationPermissionOnce()
+    com.example.estuary.ui.settings.RequestBackgroundAccessOnce()
+    IncomingVerificationPrompt(onOpen = { nav.push(Route.MatrixSecurity(it)) })
     val listDetail = rememberListDetailSceneStrategy<Route>()
     val selectedChat = (nav.backStack.lastOrNull { it is Route.Chat } as Route.Chat?)?.chat
 
@@ -143,15 +171,62 @@ fun MainNavigation(modifier: Modifier = Modifier) {
         ),
         modifier = modifier,
         entryProvider = entryProvider {
-            entry<Route.Inbox>(
+            entry<Route.Home>(
                 metadata = ListDetailSceneStrategy.listPane(detailPlaceholder = { NoChatSelected() }),
             ) {
-                InboxScreen(
+                HomeScreen(
                     selectedChat = selectedChat,
                     onOpenChat = nav::openChat,
+                    onOpenSpace = { space, name -> nav.push(Route.Space(space, name)) },
                     onOpenSettings = { nav.push(Route.Settings) },
                     onRelinkWhatsApp = { nav.push(Route.WhatsAppLink(it)) },
+                    onNewChat = { nav.push(Route.NewChat) },
+                    onCreateRoom = { nav.push(Route.CreateRoom(it)) },
+                    onScanQr = { nav.push(Route.ScanQr) },
+                    onRoomDirectory = { nav.push(Route.RoomDirectory) },
                 )
+            }
+            entry<Route.Space>(
+                metadata = ListDetailSceneStrategy.listPane(detailPlaceholder = { NoChatSelected() }),
+            ) { route ->
+                SpaceScreen(
+                    space = route.space,
+                    name = route.name,
+                    selectedChat = selectedChat,
+                    onOpenChat = nav::openChat,
+                    onOpenSpace = { space, name -> nav.push(Route.Space(space, name)) },
+                    onBack = nav::pop,
+                )
+            }
+            entry<Route.NewChat> {
+                NewChatScreen(onBack = nav::pop, onOpenChat = nav::openChat)
+            }
+            entry<Route.CreateRoom> { route ->
+                CreateRoomScreen(
+                    isSpace = route.isSpace,
+                    onBack = nav::pop,
+                    onCreated = { created ->
+                        if (route.isSpace) {
+                            nav.pop()
+                            nav.push(Route.Space(created.chat, created.name))
+                        } else {
+                            nav.openChat(created)
+                        }
+                    },
+                )
+            }
+            entry<Route.RoomDirectory> {
+                RoomDirectoryScreen(
+                    onBack = nav::pop,
+                    onOpenChat = nav::openChat,
+                    onOpenSpace = { space, name ->
+                        nav.pop()
+                        nav.push(Route.Space(space, name))
+                    },
+                )
+            }
+            entry<Route.ScanQr> {
+                ScanQrScreen(onBack = nav::pop, onOpenChat = nav::openChat)
             }
             entry<Route.Chat>(metadata = ListDetailSceneStrategy.detailPane()) { route ->
                 TimelineScreen(
@@ -167,7 +242,15 @@ fun MainNavigation(modifier: Modifier = Modifier) {
                     onAddAccount = { nav.push(Route.AddAccount) },
                     onRelinkWhatsApp = { nav.push(Route.WhatsAppLink(it)) },
                     onOpenDiagnostics = { nav.push(Route.Diagnostics) },
+                    onOpenAppearance = { nav.push(Route.Appearance) },
+                    onOpenSecurity = { nav.push(Route.MatrixSecurity(it)) },
                 )
+            }
+            entry<Route.Appearance> {
+                AppearanceScreen(onBack = nav::pop)
+            }
+            entry<Route.MatrixSecurity> { route ->
+                SecurityScreen(accountId = route.accountId, onBack = nav::pop)
             }
             entry<Route.Diagnostics> {
                 CoreDiagnosticsScreen(onBack = nav::pop)
@@ -226,24 +309,6 @@ private fun NoChatSelected() {
     }
 }
 
-/**
- * Asks for the notification permission the first time the app has an account. Asked once;
- * afterwards the user can change it in system settings. (Milestone 5 moves this into onboarding,
- * together with the battery optimisation exemption.)
- */
-@Composable
-private fun RequestNotificationPermissionOnce() {
-    val context = LocalContext.current
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
-    LaunchedEffect(Unit) {
-        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-            PackageManager.PERMISSION_GRANTED
-        val prefs = context.getSharedPreferences("ui", Context.MODE_PRIVATE)
-        if (!granted && !prefs.getBoolean(KEY_ASKED_NOTIFICATIONS, false)) {
-            prefs.edit { putBoolean(KEY_ASKED_NOTIFICATIONS, true) }
-            launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
-    }
-}
-
-private const val KEY_ASKED_NOTIFICATIONS = "asked_notifications"
+/** Routes that show a list of chats (chats opened from them go next to them). */
+private val Route.isChatList: Boolean
+    get() = this == Route.Home || this is Route.Space

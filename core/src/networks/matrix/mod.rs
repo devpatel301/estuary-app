@@ -3,15 +3,19 @@
 //! - [`MatrixContext`] holds what every Matrix client needs and restores saved accounts
 //!   ([`Backend`]).
 //! - [`MatrixNetwork`] is a live, signed-in account: the sync service plus background tasks that
-//!   mirror the room list into [`ChatSummary`] rows and keep the session file up to date.
+//!   mirror the room list into [`ChatSummary`] rows, index messages for search and keep the
+//!   session file up to date.
 //!
-//! Each account's directory holds the sealed `session.bin` and the SDK's encrypted store in
-//! `store/`.
+//! Each account's directory holds the sealed `session.bin`, the SDK's encrypted store in `store/`
+//! and the message search index `search.db` (see [`index`]).
 
 mod address;
 mod convert;
+mod index;
 pub(crate) mod login;
+mod notify;
 mod session;
+mod space;
 mod timeline;
 
 use std::{path::Path, pin::pin, sync::Arc, time::Duration};
@@ -20,42 +24,51 @@ use async_trait::async_trait;
 use futures_util::{StreamExt, stream::BoxStream};
 use matrix_sdk::{
     Client, ClientBuildError, ClientBuilder, Room, RoomState, SessionChange, SqliteStoreConfig,
-    encryption::{BackupDownloadStrategy, EncryptionSettings},
-    ruma::{RoomId, api::error::ErrorKind},
+    encryption::{BackupDownloadStrategy, EncryptionSettings, verification::VerificationRequest},
+    ruma::{
+        RoomId, UserId, api::error::ErrorKind,
+        events::key::verification::request::ToDeviceKeyVerificationRequestEvent,
+        profile::DisplayName,
+    },
     sliding_sync::VersionBuilder,
 };
 use matrix_sdk_ui::{
-    eyeball_im::VectorDiff,
+    eyeball_im::{Vector, VectorDiff},
     room_list_service::{RoomListItem, RoomListService, filters},
+    spaces::{SpaceFilter, SpaceService},
     sync_service::{self, SyncService},
     timeline::{LatestEventValue, RoomExt},
 };
-use tokio::sync::{broadcast::error::RecvError, watch};
+use tokio::sync::{
+    broadcast::{self, error::RecvError},
+    watch,
+};
 use tracing::{info, warn};
 
 use self::{
     address::ChatAddress,
+    index::MessageIndex,
     session::{SavedAuth, SavedSession, SessionFile, SlidingSyncFlavor},
 };
-use super::{Network, NetworkTimeline};
+use super::{Network, NetworkSpace, NetworkSpaceView, NetworkTimeline};
 use crate::{
     accounts::{AccountHandle, AccountRegistry, Backend, NewAccount, remove_dir},
     api::{
         OAuthClientConfig,
         types::{
             Account, AccountDetails, ChatInvite, ChatPreview, ChatRef, ChatSummary,
-            ConnectionState, NetworkKind,
+            ConnectionState, DirectoryPage, DirectoryRoom, NetworkKind, NewRoom, PersonResult,
         },
     },
     error::CoreError,
     runtime::{self, AbortOnDrop},
+    search::{MessageMatch, MessageQuery},
     secrets::StoreKeys,
     util::watch_stream,
 };
 
-/// Upper bound on rooms mirrored into the chat list. The unified inbox index (milestone 4)
-/// replaces this with a database-backed, paged list.
-const ROOM_LIST_LIMIT: usize = 500;
+/// Page size for the room list: all rooms. The inbox index pages them for the UI.
+const ALL_ROOMS: usize = u32::MAX as usize;
 
 /// Name of the SDK store directory inside an account directory.
 const STORE_DIR: &str = "store";
@@ -205,7 +218,16 @@ pub(crate) struct MatrixNetwork {
     handle: AccountHandle,
     client: Client,
     sync_service: Arc<SyncService>,
-    chats: watch::Receiver<Vec<ChatSummary>>,
+    /// `None` until the room list has loaded.
+    chats: watch::Receiver<Option<Vec<ChatSummary>>>,
+    /// `None` until the spaces have loaded.
+    spaces: watch::Receiver<Option<Vec<NetworkSpace>>>,
+    space_service: Arc<SpaceService>,
+    index: MessageIndex,
+    /// Verification requests from the user's other sessions.
+    verification_requests: broadcast::Sender<VerificationRequest>,
+    /// New messages to notify.
+    incoming: broadcast::Sender<crate::api::types::IncomingMessage>,
     account: watch::Receiver<Account>,
     _tasks: Vec<AbortOnDrop<()>>,
 }
@@ -222,14 +244,47 @@ impl MatrixNetwork {
             .await
             .map_err(|e| CoreError::network(format!("cannot set up sync: {e}")))?;
         let sync_service = Arc::new(sync_service);
+        let index = MessageIndex::open(handle.dir().join(index::SEARCH_DB)).await?;
+        let space_service = Arc::new(SpaceService::new(client.clone()).await);
 
-        let (chats_tx, chats) = watch::channel(Vec::new());
+        // Another session of the user asks to verify this one (e.g. "verify this session").
+        let (verification_requests, _) = broadcast::channel(8);
+        let requests = verification_requests.clone();
+        client.add_event_handler(
+            move |event: ToDeviceKeyVerificationRequestEvent, client: Client| {
+                let requests = requests.clone();
+                async move {
+                    if client.user_id() != Some(&*event.sender) {
+                        return;
+                    }
+                    if let Some(request) = client
+                        .encryption()
+                        .get_verification_request(&event.sender, &event.content.transaction_id)
+                        .await
+                    {
+                        let _ = requests.send(request);
+                    }
+                }
+            },
+        );
+
+        let (chats_tx, chats) = watch::channel(None);
+        let (spaces_tx, spaces) = watch::channel(None);
         let (account_tx, account) = watch::channel(describe_account(&client, &handle));
+        let (incoming, _) = broadcast::channel(64);
         let tasks = vec![
+            runtime::spawn_guarded(mirror_spaces(space_service.clone(), spaces_tx)),
             runtime::spawn_guarded(mirror_room_list(
                 sync_service.room_list_service(),
                 handle.id().clone(),
                 chats_tx,
+            )),
+            runtime::spawn_guarded(index::run(client.clone(), index.clone())),
+            runtime::spawn_guarded(notify::run(
+                client.clone(),
+                handle.id().clone(),
+                index.clone(),
+                incoming.clone(),
             )),
             runtime::spawn_guarded(supervise_sync(sync_service.clone(), account_tx)),
             runtime::spawn_guarded(watch_session(client.clone(), handle.clone(), keys)),
@@ -241,6 +296,11 @@ impl MatrixNetwork {
             client,
             sync_service,
             chats,
+            spaces,
+            space_service,
+            index,
+            verification_requests,
+            incoming,
             account,
             _tasks: tasks,
         }))
@@ -285,6 +345,22 @@ impl Network for MatrixNetwork {
         self.account.clone()
     }
 
+    fn incoming(&self) -> BoxStream<'static, crate::api::types::IncomingMessage> {
+        crate::util::broadcast_stream(self.incoming.subscribe())
+    }
+
+    async fn reconnect(&self) {
+        // A running sync may be stuck on the old network's connection until it times out:
+        // restart it. Otherwise (offline, failed) start it now instead of after the backoff.
+        if matches!(
+            self.sync_service.state().get(),
+            sync_service::State::Running
+        ) {
+            self.sync_service.stop().await;
+        }
+        self.sync_service.start().await;
+    }
+
     async fn sign_out(&self) {
         self.sync_service.stop().await;
         if let Err(e) = self.client.logout().await {
@@ -298,6 +374,18 @@ impl Network for MatrixNetwork {
 
     fn chats(&self) -> BoxStream<'static, Vec<ChatSummary>> {
         watch_stream(self.chats.clone())
+            .filter_map(|chats| async move { chats })
+            .boxed()
+    }
+
+    fn spaces(&self) -> BoxStream<'static, Vec<NetworkSpace>> {
+        watch_stream(self.spaces.clone())
+            .filter_map(|spaces| async move { spaces })
+            .boxed()
+    }
+
+    async fn search_messages(&self, query: &MessageQuery) -> Result<Vec<MessageMatch>, CoreError> {
+        self.index.search(query.clone()).await
     }
 
     async fn open_timeline(&self, chat_id: &str) -> Result<Arc<dyn NetworkTimeline>, CoreError> {
@@ -306,7 +394,10 @@ impl Network for MatrixNetwork {
             .timeline()
             .await
             .map_err(|e| CoreError::network(format!("cannot open timeline: {e}")))?;
-        Ok(Arc::new(timeline::MatrixTimeline::new(timeline)))
+        Ok(Arc::new(timeline::MatrixTimeline::new(
+            timeline,
+            self.client.user_id().map(ToOwned::to_owned),
+        )))
     }
 
     async fn start_chat(&self, address: &str) -> Result<ChatSummary, CoreError> {
@@ -356,9 +447,206 @@ impl Network for MatrixNetwork {
                 .map_err(|e| room_error("cannot decline the invitation", e))
         }
     }
+
+    async fn set_favourite(&self, chat_id: &str, favourite: bool) -> Result<(), CoreError> {
+        self.room(chat_id)?
+            .set_is_favourite(favourite, None)
+            .await
+            .map_err(|e| room_error("cannot change the favourite tag", e))
+    }
+
+    async fn set_low_priority(&self, chat_id: &str, low: bool) -> Result<(), CoreError> {
+        self.room(chat_id)?
+            .set_is_low_priority(low, None)
+            .await
+            .map_err(|e| room_error("cannot change the low-priority tag", e))
+    }
+
+    async fn open_space(&self, space_id: &str) -> Result<Arc<dyn NetworkSpaceView>, CoreError> {
+        let space_id = RoomId::parse(space_id)
+            .map_err(|e| CoreError::invalid_argument(format!("bad space id {space_id}: {e}")))?;
+        let view = space::MatrixSpaceView::open(
+            self.client.clone(),
+            &self.space_service,
+            self.handle.id().clone(),
+            space_id,
+        )
+        .await;
+        Ok(view)
+    }
+
+    async fn search_people(&self, query: &str) -> Result<Vec<PersonResult>, CoreError> {
+        let own = self.client.user_id().map(ToOwned::to_owned);
+        let person =
+            |user_id: &UserId, name: Option<String>, avatar: Option<String>| PersonResult {
+                account_id: self.handle.id().to_string(),
+                network: NetworkKind::Matrix,
+                address: user_id.to_string(),
+                display_name: name,
+                avatar_url: avatar,
+            };
+        let mut people = Vec::new();
+        // A full user ID first: directories often only know people who share a room with us.
+        if query.starts_with('@')
+            && let Ok(user_id) = UserId::parse(query)
+            && Some(&user_id) != own.as_ref()
+        {
+            let name = match self.client.account().fetch_user_profile_of(&user_id).await {
+                Ok(profile) => profile.get_static::<DisplayName>().ok().flatten(),
+                Err(_) => None,
+            };
+            people.push(person(&user_id, name, None));
+        }
+        match self.client.search_users(query, 20).await {
+            Ok(response) => {
+                for user in response.results {
+                    if Some(&user.user_id) == own.as_ref()
+                        || people.iter().any(|p| p.address == user.user_id.as_str())
+                    {
+                        continue;
+                    }
+                    people.push(person(
+                        &user.user_id,
+                        user.display_name,
+                        user.avatar_url.map(|url| url.to_string()),
+                    ));
+                }
+            }
+            Err(e) => warn!("Matrix user directory search failed: {e}"),
+        }
+        Ok(people)
+    }
+
+    async fn create_room(&self, new: NewRoom) -> Result<ChatSummary, CoreError> {
+        use matrix_sdk::ruma::{
+            api::client::room::{
+                Visibility,
+                create_room::v3::{CreationContent, Request, RoomPreset},
+            },
+            events::{InitialStateEvent, room::encryption::RoomEncryptionEventContent},
+            room::RoomType,
+            serde::Raw,
+        };
+        let own_server = self.client.user_id().map(|u| u.server_name().to_owned());
+        let mut request = Request::new();
+        request.name = Some(new.name.trim().to_owned());
+        request.topic = new
+            .topic
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty());
+        for invitee in new
+            .invite
+            .iter()
+            .map(|i| i.trim())
+            .filter(|i| !i.is_empty())
+        {
+            match address::parse(invitee, own_server.as_deref())? {
+                ChatAddress::User(user_id) => request.invite.push(user_id),
+                ChatAddress::Room { .. } => {
+                    return Err(CoreError::invalid_argument(format!(
+                        "{invitee} isn't a person"
+                    )));
+                }
+            }
+        }
+        if new.is_public {
+            request.preset = Some(RoomPreset::PublicChat);
+            request.visibility = Visibility::Public;
+            request.room_alias_name = new
+                .address
+                .map(|a| a.trim().trim_start_matches('#').to_owned())
+                .filter(|a| !a.is_empty());
+        } else {
+            request.preset = Some(RoomPreset::PrivateChat);
+            request.visibility = Visibility::Private;
+            if !new.is_space {
+                request.initial_state = vec![
+                    InitialStateEvent::with_empty_state_key(
+                        RoomEncryptionEventContent::with_recommended_defaults(),
+                    )
+                    .to_raw_any(),
+                ];
+            }
+        }
+        if new.is_space {
+            let mut content = CreationContent::new();
+            content.room_type = Some(RoomType::Space);
+            request.creation_content =
+                Some(Raw::new(&content).map_err(|e| CoreError::invalid_argument(e.to_string()))?);
+        }
+        let room = self
+            .client
+            .create_room(request)
+            .await
+            .map_err(|e| room_error("cannot create the room", e))?;
+        let _ = room.display_name().await;
+        Ok(chat_summary(&room, self.handle.id()).await)
+    }
+
+    async fn search_directory(
+        &self,
+        term: Option<String>,
+        server: Option<String>,
+        since: Option<String>,
+    ) -> Result<DirectoryPage, CoreError> {
+        use matrix_sdk::ruma::{
+            ServerName, api::client::directory::get_public_rooms_filtered::v3::Request,
+            directory::Filter, room::RoomType, uint,
+        };
+        let server = server
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                ServerName::parse(&s)
+                    .map_err(|_| CoreError::invalid_argument(format!("{s} isn't a server name")))
+            })
+            .transpose()?;
+        let mut filter = Filter::new();
+        filter.generic_search_term = term.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
+        let mut request = Request::new();
+        request.limit = Some(uint!(30));
+        request.since = since;
+        request.server = server.clone();
+        request.filter = filter;
+        let response = self
+            .client
+            .public_rooms_filtered(request)
+            .await
+            .map_err(|e| CoreError::network(format!("cannot search the room directory: {e}")))?;
+        let listed_by = server
+            .map(|s| s.to_string())
+            .or_else(|| self.client.user_id().map(|u| u.server_name().to_string()))
+            .unwrap_or_default();
+        Ok(DirectoryPage {
+            rooms: response
+                .chunk
+                .into_iter()
+                .map(|room| DirectoryRoom {
+                    id: room.room_id.to_string(),
+                    alias: room.canonical_alias.map(|a| a.to_string()),
+                    name: room.name,
+                    topic: room.topic,
+                    avatar_url: room.avatar_url.map(|url| url.to_string()),
+                    member_count: room.num_joined_members.into(),
+                    is_space: room.room_type == Some(RoomType::Space),
+                    server: listed_by.clone(),
+                })
+                .collect(),
+            next_batch: response.next_batch,
+        })
+    }
 }
 
 impl MatrixNetwork {
+    pub(crate) fn client(&self) -> &Client {
+        &self.client
+    }
+
+    /// Verification requests from the user's other sessions, from now on.
+    pub(crate) fn verification_requests(&self) -> broadcast::Receiver<VerificationRequest> {
+        self.verification_requests.subscribe()
+    }
+
     fn room(&self, chat_id: &str) -> Result<Room, CoreError> {
         let room_id = RoomId::parse(chat_id)
             .map_err(|e| CoreError::invalid_argument(format!("bad room id {chat_id}: {e}")))?;
@@ -378,11 +666,11 @@ fn room_error(action: &str, error: matrix_sdk::Error) -> CoreError {
 
 // --- Background tasks ---------------------------------------------------------------------------
 
-/// Keeps `tx` equal to the room list (joined rooms, as sorted by the SDK) as chat summaries.
+/// Keeps `tx` equal to the room list (joined rooms and invitations) as chat summaries.
 async fn mirror_room_list(
     service: Arc<RoomListService>,
     account_id: Arc<str>,
-    tx: watch::Sender<Vec<ChatSummary>>,
+    tx: watch::Sender<Option<Vec<ChatSummary>>>,
 ) {
     loop {
         if let Err(e) = mirror_room_list_once(&service, &account_id, &tx).await {
@@ -395,15 +683,22 @@ async fn mirror_room_list(
 async fn mirror_room_list_once(
     service: &RoomListService,
     account_id: &Arc<str>,
-    tx: &watch::Sender<Vec<ChatSummary>>,
+    tx: &watch::Sender<Option<Vec<ChatSummary>>>,
 ) -> Result<(), CoreError> {
     let list = service
         .all_rooms()
         .await
         .map_err(|e| CoreError::network(format!("room list unavailable: {e}")))?;
-    let (entries, controller) = list.entries_with_dynamic_adapters(ROOM_LIST_LIMIT);
-    // Joined rooms and pending invitations.
-    controller.set_filter(Box::new(filters::new_filter_non_left()));
+    let (entries, controller) = list.entries_with_dynamic_adapters(ALL_ROOMS);
+    // Joined rooms and pending invitations; not spaces (they have their own list), and only the
+    // current version of upgraded rooms.
+    controller.set_filter(Box::new(filters::new_filter_all(vec![
+        Box::new(filters::new_filter_non_left()),
+        Box::new(filters::new_filter_not(Box::new(
+            filters::new_filter_space(),
+        ))),
+        Box::new(filters::new_filter_deduplicate_versions()),
+    ])));
     let mut entries = pin!(entries);
 
     // Rows mirror the SDK list index-for-index; only changed rooms are recomputed.
@@ -412,7 +707,7 @@ async fn mirror_room_list_once(
         for diff in diffs {
             apply_room_diff(&mut rows, account_id, diff).await;
         }
-        tx.send_replace(rows.clone());
+        tx.send_replace(Some(rows.clone()));
     }
     Ok(())
 }
@@ -487,6 +782,8 @@ async fn chat_summary(room: &Room, account_id: &Arc<str>) -> ChatSummary {
         unread_count: count(room.num_unread_messages()),
         mention_count: count(room.num_unread_mentions()),
         is_marked_unread: room.is_marked_unread(),
+        is_favourite: room.is_favourite(),
+        is_low_priority: room.is_low_priority(),
         preview,
         invite: invite_details(room).await,
     }
@@ -549,6 +846,34 @@ async fn latest_preview(room: &Room) -> (Option<ChatPreview>, Option<u64>) {
             (None, Some(convert::millis(timestamp)))
         }
         LatestEventValue::None => (None, None),
+    }
+}
+
+/// Keeps `tx` equal to the account's joined spaces (top level and one level below), each with the
+/// rooms it contains.
+async fn mirror_spaces(service: Arc<SpaceService>, tx: watch::Sender<Option<Vec<NetworkSpace>>>) {
+    let (initial, mut updates) = service.subscribe_to_space_filters().await;
+    let mut filters: Vector<SpaceFilter> = initial;
+    loop {
+        tx.send_replace(Some(filters.iter().map(network_space).collect()));
+        let Some(diffs) = updates.next().await else {
+            return;
+        };
+        for diff in diffs {
+            diff.apply(&mut filters);
+        }
+    }
+}
+
+fn network_space(filter: &SpaceFilter) -> NetworkSpace {
+    let room = &filter.space_room;
+    NetworkSpace {
+        id: room.room_id.to_string(),
+        name: room.display_name.clone(),
+        avatar_url: room.avatar_url.as_ref().map(ToString::to_string),
+        member_count: room.num_joined_members,
+        children: filter.descendants.iter().map(ToString::to_string).collect(),
+        is_top_level: filter.level == 0,
     }
 }
 

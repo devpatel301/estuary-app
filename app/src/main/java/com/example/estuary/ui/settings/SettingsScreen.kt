@@ -1,42 +1,80 @@
 package com.example.estuary.ui.settings
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import com.example.estuary.EstuaryApplication
 import com.example.estuary.R
 import com.example.estuary.core.Account
 import com.example.estuary.core.AccountDetails
@@ -46,9 +84,11 @@ import com.example.estuary.core.CoreHolder
 import com.example.estuary.core.CoreState
 import com.example.estuary.core.NetworkKind
 import com.example.estuary.core.userMessage
-import com.example.estuary.ui.common.NetworkBadge
+import com.example.estuary.ui.common.InitialsAvatar
 import com.example.estuary.ui.common.coreViewModel
 import com.example.estuary.ui.common.networkName
+import com.example.estuary.ui.theme.ColorSource
+import com.example.estuary.ui.theme.SeedPresets
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -98,12 +138,15 @@ fun SettingsScreen(
     onAddAccount: () -> Unit,
     onRelinkWhatsApp: (accountId: String) -> Unit,
     onOpenDiagnostics: () -> Unit,
+    onOpenAppearance: () -> Unit,
+    onOpenSecurity: (accountId: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val viewModel = coreViewModel { SettingsViewModel(it) }
     val accounts by viewModel.accounts.collectAsStateWithLifecycle()
     val signingOut by viewModel.signingOut.collectAsStateWithLifecycle()
     val errors by viewModel.errors.collectAsStateWithLifecycle()
+    var expanded by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmSignOut by rememberSaveable { mutableStateOf<String?>(null) }
 
     Scaffold(
@@ -120,33 +163,62 @@ fun SettingsScreen(
         },
     ) { padding ->
         Column(
-            Modifier
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
-            accounts.forEach { account ->
-                AccountSection(
-                    account = account,
-                    signingOut = account.id in signingOut,
-                    error = errors[account.id],
-                    onRelink = { onRelinkWhatsApp(account.id) },
-                    onSignOut = { confirmSignOut = account.id },
+            SectionTitle(stringResource(R.string.settings_accounts))
+            SettingsCard {
+                accounts.forEachIndexed { index, account ->
+                    if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                    AccountRow(
+                        account = account,
+                        expanded = expanded == account.id,
+                        onToggle = { expanded = if (expanded == account.id) null else account.id },
+                        signingOut = account.id in signingOut,
+                        error = errors[account.id],
+                        onRelink = { onRelinkWhatsApp(account.id) },
+                        onSecurity = { onOpenSecurity(account.id) },
+                        onSignOut = { confirmSignOut = account.id },
+                    )
+                }
+                if (accounts.isNotEmpty()) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.settings_add_account)) },
+                    leadingContent = { Icon(Icons.Default.Add, contentDescription = null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable(onClick = onAddAccount),
                 )
             }
-            ListItem(
-                headlineContent = { Text(stringResource(R.string.settings_add_account)) },
-                leadingContent = { Icon(Icons.Default.Add, contentDescription = null) },
-                modifier = Modifier.clickable(onClick = onAddAccount),
-            )
+
+            SectionTitle(stringResource(R.string.settings_appearance))
+            SettingsCard {
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.settings_appearance_open)) },
+                    supportingContent = { Text(stringResource(R.string.settings_appearance_summary)) },
+                    leadingContent = { Icon(painterResource(R.drawable.ic_palette), contentDescription = null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable(onClick = onOpenAppearance),
+                )
+            }
+
+            SectionTitle(stringResource(R.string.settings_background))
+            SettingsCard { BackgroundAccessRows() }
 
             SectionTitle(stringResource(R.string.settings_about))
-            ListItem(
-                headlineContent = { Text(stringResource(R.string.settings_diagnostics)) },
-                supportingContent = { Text(stringResource(R.string.settings_diagnostics_summary)) },
-                leadingContent = { Icon(Icons.Default.Info, contentDescription = null) },
-                modifier = Modifier.clickable(onClick = onOpenDiagnostics),
-            )
+            SettingsCard {
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.settings_diagnostics)) },
+                    supportingContent = { Text(stringResource(R.string.settings_diagnostics_summary)) },
+                    leadingContent = { Icon(Icons.Default.Info, contentDescription = null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable(onClick = onOpenDiagnostics),
+                )
+            }
+            Spacer(Modifier.height(16.dp))
         }
     }
 
@@ -183,66 +255,144 @@ fun SettingsScreen(
     }
 }
 
+/** An account in one line (avatar, name, network and status); tap to show details and actions. */
 @Composable
-private fun AccountSection(
+private fun AccountRow(
     account: Account,
+    expanded: Boolean,
+    onToggle: () -> Unit,
     signingOut: Boolean,
     error: String?,
     onRelink: () -> Unit,
+    onSecurity: () -> Unit,
     onSignOut: () -> Unit,
 ) {
-    SectionTitle(networkName(account.network))
-    ListItem(
-        headlineContent = { Text(account.displayName ?: account.userId) },
-        supportingContent = if (account.displayName != null) {
-            { Text(account.userId) }
-        } else {
-            null
-        },
-        leadingContent = {
-            NetworkBadge(account.network, Modifier.size(32.dp), letterSize = 15.sp)
-        },
-    )
-    when (val details = account.details) {
-        is AccountDetails.Matrix -> {
-            Row(stringResource(R.string.settings_homeserver), details.homeserverUrl)
-            Row(stringResource(R.string.settings_device), details.deviceId)
-        }
-        is AccountDetails.WhatsApp -> {
-            Row(stringResource(R.string.settings_linked_device), details.deviceId.toString())
-        }
-    }
-    Row(stringResource(R.string.settings_connection), connectionLabel(account.connection))
-    if (account.network == NetworkKind.WHATS_APP && account.connection is ConnectionState.SignedOut) {
-        ListItem(
-            headlineContent = {
-                Text(stringResource(R.string.settings_relink), color = MaterialTheme.colorScheme.primary)
-            },
-            supportingContent = { Text(stringResource(R.string.settings_relink_summary)) },
-            leadingContent = {
-                Icon(Icons.Default.Refresh, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-            },
-            modifier = Modifier.clickable(onClick = onRelink),
-        )
-    }
-    ListItem(
-        headlineContent = {
-            Text(signOutLabel(account.network), color = MaterialTheme.colorScheme.error)
-        },
-        leadingContent = {
-            if (signingOut) {
-                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.padding(2.dp))
-            } else {
-                Icon(
-                    Icons.AutoMirrored.Filled.ExitToApp,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.error,
+    val chevron by animateFloatAsState(if (expanded) 180f else 0f, label = "chevron")
+    Column {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggle)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+        ) {
+            InitialsAvatar(
+                name = account.displayName ?: account.userId,
+                id = account.userId,
+                size = 44.dp,
+                network = account.network,
+            )
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    account.displayName ?: account.userId,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    StatusDot(account.connection)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (account.displayName != null) account.userId else networkName(account.network),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-        },
-        supportingContent = error?.let { message -> { Text(message) } },
-        modifier = Modifier.clickable(enabled = !signingOut, onClick = onSignOut),
-    )
+            Icon(
+                Icons.Default.KeyboardArrowDown,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.rotate(chevron),
+            )
+        }
+        AnimatedVisibility(expanded) {
+            Column(Modifier.padding(start = 74.dp, end = 16.dp, bottom = 8.dp)) {
+                Detail(stringResource(R.string.settings_network), networkName(account.network))
+                if (account.displayName != null) Detail(stringResource(R.string.settings_address), account.userId)
+                when (val details = account.details) {
+                    is AccountDetails.Matrix -> {
+                        Detail(stringResource(R.string.settings_homeserver), details.homeserverUrl)
+                        Detail(stringResource(R.string.settings_device), details.deviceId)
+                    }
+                    is AccountDetails.WhatsApp -> if (details.deviceId != 0u) {
+                        Detail(stringResource(R.string.settings_linked_device), details.deviceId.toString())
+                    }
+                }
+                Detail(stringResource(R.string.settings_connection), connectionLabel(account.connection))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = 4.dp),
+                ) {
+                    if (account.network == NetworkKind.MATRIX) {
+                        TextButton(onClick = onSecurity) {
+                            Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.settings_security))
+                        }
+                    }
+                    if (account.network == NetworkKind.WHATS_APP && account.connection is ConnectionState.SignedOut) {
+                        TextButton(onClick = onRelink) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.settings_relink))
+                        }
+                    }
+                    if (signingOut) {
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    } else {
+                        TextButton(onClick = onSignOut) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ExitToApp,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(signOutLabel(account.network), color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+                error?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Detail(label: String, value: String) {
+    Column(Modifier.padding(vertical = 4.dp)) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@Composable
+private fun StatusDot(connection: ConnectionState) {
+    val colors = MaterialTheme.colorScheme
+    val color = when (connection) {
+        ConnectionState.Connected -> Color(0xFF2E9E5B)
+        ConnectionState.Connecting, ConnectionState.Offline -> colors.outline
+        is ConnectionState.SignedOut, is ConnectionState.Error -> colors.error
+    }
+    Box(Modifier.size(8.dp).background(color, CircleShape))
+}
+
+@Composable
+private fun SettingsCard(content: @Composable () -> Unit) {
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column { content() }
+    }
 }
 
 @Composable
@@ -257,13 +407,8 @@ private fun SectionTitle(text: String) {
         text,
         style = MaterialTheme.typography.titleSmall,
         color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 4.dp),
+        modifier = Modifier.fillMaxWidth().padding(start = 8.dp, top = 12.dp),
     )
-}
-
-@Composable
-private fun Row(label: String, value: String) {
-    ListItem(headlineContent = { Text(label) }, supportingContent = { Text(value) })
 }
 
 @Composable

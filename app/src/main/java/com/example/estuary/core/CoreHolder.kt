@@ -28,7 +28,8 @@ sealed interface CoreState {
 }
 
 /**
- * Owns the process-wide [EstuaryCore]. (Milestone 5 moves ownership into SyncService.)
+ * Owns the process-wide [EstuaryCore]. [com.example.estuary.service.SyncService] keeps the
+ * process, and so the core's connections, alive while the app is closed.
  *
  * The core is created and started off the main thread on first use: native library loading,
  * the TLS platform hook, the Keystore-wrapped store key, then restoring saved accounts.

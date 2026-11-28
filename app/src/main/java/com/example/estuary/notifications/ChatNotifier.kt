@@ -5,10 +5,13 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
+import androidx.core.app.RemoteInput
+import androidx.core.graphics.drawable.IconCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.LocusIdCompat
 import com.example.estuary.R
@@ -65,8 +68,8 @@ class ChatNotifier(private val context: Context) {
     }
 
     /** Shows (or updates) the notification for new messages in a chat. */
-    fun notifyMessages(target: ChatTarget, lines: List<NotificationLine>, unreadCount: Int) {
-        post(target, lines, unreadCount, openBubble = false)
+    fun notifyMessages(target: ChatTarget, lines: List<NotificationLine>, unreadCount: Int, silent: Boolean = false) {
+        post(target, lines, unreadCount, openBubble = false, silent = silent)
     }
 
     fun cancel(target: ChatTarget) {
@@ -106,7 +109,13 @@ class ChatNotifier(private val context: Context) {
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
             PackageManager.PERMISSION_GRANTED
 
-    private fun post(target: ChatTarget, lines: List<NotificationLine>, unreadCount: Int, openBubble: Boolean) {
+    private fun post(
+        target: ChatTarget,
+        lines: List<NotificationLine>,
+        unreadCount: Int,
+        openBubble: Boolean,
+        silent: Boolean = openBubble,
+    ) {
         if (!canPost()) return
         val chatIcon = avatarIcon(target.name, target.chat.id)
         val shortcut = target.pushShortcut(context, chatIcon)
@@ -165,8 +174,9 @@ class ChatNotifier(private val context: Context) {
             )
             .setAutoCancel(true)
             .setNumber(unreadCount)
-            .setOnlyAlertOnce(openBubble)
-            .setSilent(openBubble)
+            .setOnlyAlertOnce(silent)
+            .setSilent(silent)
+            .apply { if (!openBubble) actions(target).forEach(::addAction) }
             .apply { lines.lastOrNull()?.let { setWhen(it.timestampMs) } }
             .build()
         try {
@@ -174,6 +184,47 @@ class ChatNotifier(private val context: Context) {
         } catch (_: SecurityException) {
             // The permission was revoked between the check and the call.
         }
+    }
+
+    /** Reply (sent through the core) and mark as read. */
+    private fun actions(target: ChatTarget): List<NotificationCompat.Action> {
+        fun intent(action: String) = target.writeTo(
+            Intent(context, NotificationActionReceiver::class.java).setAction(action),
+        )
+        val reply = NotificationCompat.Action.Builder(
+            IconCompat.createWithResource(context, R.drawable.ic_reply),
+            context.getString(R.string.notification_reply),
+            PendingIntent.getBroadcast(
+                context,
+                target.key.hashCode(),
+                intent(NotificationActionReceiver.ACTION_REPLY),
+                // Mutable: the system adds the typed text.
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+            ),
+        )
+            .addRemoteInput(
+                RemoteInput.Builder(NotificationActionReceiver.KEY_TEXT)
+                    .setLabel(context.getString(R.string.notification_reply_hint))
+                    .build(),
+            )
+            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
+            .setShowsUserInterface(false)
+            .setAllowGeneratedReplies(true)
+            .build()
+        val markRead = NotificationCompat.Action.Builder(
+            IconCompat.createWithResource(context, R.drawable.ic_notification),
+            context.getString(R.string.notification_mark_read),
+            PendingIntent.getBroadcast(
+                context,
+                target.key.hashCode() + 1,
+                intent(NotificationActionReceiver.ACTION_MARK_READ),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            ),
+        )
+            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ)
+            .setShowsUserInterface(false)
+            .build()
+        return listOf(reply, markRead)
     }
 
     companion object {

@@ -8,6 +8,8 @@
 //! - Only the unified types in [`types`] cross the boundary, never backend types.
 
 mod matrix_login;
+mod security;
+mod space;
 mod task;
 mod timeline;
 pub mod types;
@@ -24,21 +26,27 @@ use futures_util::StreamExt;
 use tokio::{sync::OnceCell, time::MissedTickBehavior};
 
 use self::types::{
-    Account, AccountsListener, ChatListListener, ChatRef, ChatSummary, WhatsAppLinkListener,
+    Account, AccountsListener, ChatRef, ChatSummary, DirectoryPage, InboxListener, InboxQuery,
+    MessageSearchPage, NewRoom, PersonResult, QrMatrix, SpaceListListener, WhatsAppLinkListener,
 };
 pub use self::{
-    matrix_login::MatrixLogin, task::TaskHandle, timeline::ChatTimeline,
+    matrix_login::MatrixLogin,
+    security::{MatrixSecurity, MatrixVerification},
+    space::SpaceView,
+    task::TaskHandle,
+    timeline::ChatTimeline,
     whatsapp_link::WhatsAppLink,
 };
 use crate::{
     accounts::{AccountRegistry, Backend},
     error::CoreError,
+    inbox::Inbox,
     logging,
     networks::{
         matrix::{MatrixContext, login},
         whatsapp::WhatsAppContext,
     },
-    runtime,
+    runtime::{self, AbortOnDrop},
     secrets::StoreKeys,
     util::watch_stream,
 };
@@ -83,7 +91,9 @@ struct Shared {
     user_agent: String,
     matrix: Arc<MatrixContext>,
     accounts: Arc<AccountRegistry>,
-    started: OnceCell<()>,
+    inbox: Arc<Inbox>,
+    /// Keeps the inbox index in step with the accounts, once they are restored.
+    started: OnceCell<AbortOnDrop<()>>,
 }
 
 #[uniffi::export]
@@ -117,12 +127,14 @@ impl EstuaryCore {
         });
         let backends: Vec<Arc<dyn Backend>> = vec![matrix.clone(), Arc::new(WhatsAppContext)];
         let accounts = AccountRegistry::new(data_dir.join("accounts"), backends);
+        let inbox = Inbox::open(data_dir.join("inbox.db"))?;
         Ok(Arc::new(Self {
             shared: Arc::new(Shared {
                 data_dir,
                 user_agent: config.user_agent,
                 matrix,
                 accounts,
+                inbox,
                 started: OnceCell::new(),
             }),
             started_at: Instant::now(),
@@ -130,6 +142,9 @@ impl EstuaryCore {
     }
 
     /// Restores saved accounts and starts syncing them. Later calls return immediately.
+    ///
+    /// The inbox ([`Self::subscribe_inbox`]) can be read before: it shows the chats stored at the
+    /// last run until the accounts are back.
     pub async fn start(&self) -> Result<(), CoreError> {
         let shared = self.shared.clone();
         runtime::run(async move {
@@ -141,7 +156,8 @@ impl EstuaryCore {
                         .matrix
                         .migrate_legacy(&shared.data_dir.join("matrix"), &shared.accounts)
                         .await;
-                    shared.accounts.restore().await
+                    shared.accounts.restore().await?;
+                    Ok::<_, CoreError>(shared.inbox.mirror(shared.accounts.subscribe()))
                 })
                 .await
                 .map(|_| ())
@@ -184,37 +200,41 @@ impl EstuaryCore {
         }))
     }
 
-    /// Streams the unified chat list across all accounts, most recently active first.
-    pub fn subscribe_chats(&self, listener: Arc<dyn ChatListListener>) -> Arc<TaskHandle> {
-        let registry = self.shared.accounts.clone();
-        TaskHandle::new(runtime::handle().spawn(async move {
-            let mut list = registry.subscribe();
-            loop {
-                let networks = list.borrow_and_update().clone();
-                let mut latest = vec![Vec::new(); networks.len()];
-                let mut updates = futures_util::stream::select_all(
-                    networks
-                        .iter()
-                        .enumerate()
-                        .map(|(i, network)| network.chats().map(move |chats| (i, chats))),
-                );
-                if networks.is_empty() {
-                    listener.on_chats(Vec::new());
-                }
-                loop {
-                    tokio::select! {
-                        changed = list.changed() => {
-                            if changed.is_err() { return; }
-                            break;
-                        }
-                        Some((i, chats)) = updates.next() => {
-                            latest[i] = chats;
-                            listener.on_chats(merge_chat_lists(&latest));
-                        }
-                    }
-                }
-            }
-        }))
+    /// Streams the first `limit` chats of the unified inbox that match `query`: invitations
+    /// first, then the most recently active. Emits now and whenever they change. To show more,
+    /// subscribe again with a higher limit.
+    pub fn subscribe_inbox(
+        &self,
+        query: InboxQuery,
+        limit: u32,
+        listener: Arc<dyn InboxListener>,
+    ) -> Arc<TaskHandle> {
+        TaskHandle::new(self.shared.inbox.subscribe(query, limit, listener))
+    }
+
+    /// Streams the spaces of all accounts (top-level ones first, by name).
+    pub fn subscribe_spaces(&self, listener: Arc<dyn SpaceListListener>) -> Arc<TaskHandle> {
+        TaskHandle::new(self.shared.inbox.subscribe_spaces(listener))
+    }
+
+    /// Searches the messages of all accounts for `text`: every word, as the start of a word,
+    /// ignoring case and accents. Newest first, `limit` per page; pass the page's
+    /// `next_before_ms` as `before_ms` for the next one.
+    pub async fn search_messages(
+        &self,
+        text: String,
+        before_ms: Option<u64>,
+        limit: u32,
+    ) -> Result<MessageSearchPage, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            let networks = shared.accounts.list();
+            shared
+                .inbox
+                .search_messages(networks, &text, before_ms, limit)
+                .await
+        })
+        .await
     }
 
     /// Opens a chat's timeline.
@@ -252,6 +272,196 @@ impl EstuaryCore {
                 .await
         })
         .await
+    }
+
+    /// Marks a chat as a favourite (Matrix: favourite tag; WhatsApp: pinned) or not.
+    pub async fn set_favourite(&self, chat: ChatRef, favourite: bool) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&chat.account_id)?
+                .set_favourite(&chat.id, favourite)
+                .await
+        })
+        .await
+    }
+
+    /// Marks a chat as low priority (Matrix: low-priority tag; WhatsApp: archived) or not.
+    pub async fn set_low_priority(&self, chat: ChatRef, low: bool) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&chat.account_id)?
+                .set_low_priority(&chat.id, low)
+                .await
+        })
+        .await
+    }
+
+    /// Browses a space's rooms and sub-spaces (Matrix) or a community's groups (WhatsApp),
+    /// including ones the user hasn't joined.
+    pub async fn open_space(&self, space: ChatRef) -> Result<Arc<SpaceView>, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            let view = shared
+                .accounts
+                .get(&space.account_id)?
+                .open_space(&space.id)
+                .await?;
+            Ok(SpaceView::new(view))
+        })
+        .await
+    }
+
+    /// People to start a chat with, from every account: Matrix user directories and WhatsApp
+    /// contacts whose name or address matches `query`.
+    pub async fn search_people(&self, query: String) -> Result<Vec<PersonResult>, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            let query = query.trim().to_owned();
+            if query.is_empty() {
+                return Ok(Vec::new());
+            }
+            let networks = shared.accounts.list();
+            let results = futures_util::future::join_all(
+                networks.iter().map(|network| network.search_people(&query)),
+            )
+            .await;
+            let mut people = Vec::new();
+            for result in results {
+                match result {
+                    Ok(found) => people.extend(found),
+                    Err(e) => tracing::warn!("people search failed: {e}"),
+                }
+            }
+            Ok(people)
+        })
+        .await
+    }
+
+    /// Creates a room, space (Matrix), group or community (WhatsApp) on account `account_id`.
+    pub async fn create_room(
+        &self,
+        account_id: String,
+        room: NewRoom,
+    ) -> Result<ChatSummary, CoreError> {
+        if room.name.trim().is_empty() {
+            return Err(CoreError::invalid_argument("give it a name"));
+        }
+        let shared = self.shared.clone();
+        runtime::run(async move { shared.accounts.get(&account_id)?.create_room(room).await }).await
+    }
+
+    /// Searches the public room directory of `server` (default: the account's homeserver) for
+    /// `term`. Pass the previous page's `next_batch` as `since` for more.
+    pub async fn search_room_directory(
+        &self,
+        account_id: String,
+        term: Option<String>,
+        server: Option<String>,
+        since: Option<String>,
+    ) -> Result<DirectoryPage, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&account_id)?
+                .search_directory(term, server, since)
+                .await
+        })
+        .await
+    }
+
+    /// Verification and recovery of a Matrix account's device.
+    pub fn matrix_security(&self, account_id: String) -> Result<Arc<MatrixSecurity>, CoreError> {
+        let network = self.shared.accounts.get(&account_id)?;
+        let matrix = network
+            .as_any()
+            .downcast_ref::<crate::networks::matrix::MatrixNetwork>()
+            .ok_or_else(|| CoreError::invalid_argument("not a Matrix account"))?;
+        Ok(MatrixSecurity::new(matrix.client().clone()))
+    }
+
+    /// Tells `listener` whenever another session of a Matrix account asks to verify this
+    /// device.
+    pub fn subscribe_verification_requests(
+        &self,
+        listener: Arc<dyn types::IncomingVerificationListener>,
+    ) -> Arc<TaskHandle> {
+        let registry = self.shared.accounts.clone();
+        TaskHandle::new(runtime::handle().spawn(async move {
+            let mut list = registry.subscribe();
+            loop {
+                let networks = list.borrow_and_update().clone();
+                let mut requests =
+                    futures_util::stream::select_all(networks.iter().filter_map(|n| {
+                        let matrix = n
+                            .as_any()
+                            .downcast_ref::<crate::networks::matrix::MatrixNetwork>()?;
+                        let id = n.id().to_string();
+                        Some(
+                            crate::util::broadcast_stream(matrix.verification_requests())
+                                .map(move |request| (id.clone(), request))
+                                .boxed(),
+                        )
+                    }));
+                loop {
+                    tokio::select! {
+                        changed = list.changed() => {
+                            if changed.is_err() { return; }
+                            break;
+                        }
+                        Some((account, request)) = requests.next() => {
+                            listener.on_request(account, MatrixVerification::new(request));
+                        }
+                    }
+                }
+            }
+        }))
+    }
+
+    /// Tells `listener` about every new message to notify, from every account (also accounts
+    /// added later).
+    pub fn subscribe_incoming(
+        &self,
+        listener: Arc<dyn types::IncomingMessageListener>,
+    ) -> Arc<TaskHandle> {
+        let registry = self.shared.accounts.clone();
+        TaskHandle::new(runtime::handle().spawn(async move {
+            let mut list = registry.subscribe();
+            loop {
+                let networks = list.borrow_and_update().clone();
+                let mut messages =
+                    futures_util::stream::select_all(networks.iter().map(|n| n.incoming()));
+                loop {
+                    tokio::select! {
+                        changed = list.changed() => {
+                            if changed.is_err() { return; }
+                            break;
+                        }
+                        Some(message) = messages.next() => listener.on_message(message),
+                    }
+                }
+            }
+        }))
+    }
+
+    /// The device switched networks (or came back online): reconnect every account now.
+    pub async fn reconnect(&self) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            let networks = shared.accounts.list();
+            futures_util::future::join_all(networks.iter().map(|n| n.reconnect())).await;
+            Ok(())
+        })
+        .await
+    }
+
+    /// `text` as a QR code, e.g. to share an invite link. `None` if it is too long.
+    pub fn qr_code(&self, text: String) -> Option<QrMatrix> {
+        crate::util::qr_matrix(&text)
     }
 
     /// Step 1 of signing in to Matrix: resolve `server` (a server name like `matrix.org` or a
@@ -369,21 +579,6 @@ impl EstuaryCore {
     }
 }
 
-/// Merges per-network chat lists, most recently active first. A single list keeps the order its
-/// network chose (Matrix also floats chats with unsent messages to the top).
-fn merge_chat_lists(lists: &[Vec<ChatSummary>]) -> Vec<ChatSummary> {
-    let mut non_empty = lists.iter().filter(|list| !list.is_empty());
-    match (non_empty.next(), non_empty.next()) {
-        (None, _) => Vec::new(),
-        (Some(only), None) => only.clone(),
-        _ => {
-            let mut merged: Vec<ChatSummary> = lists.iter().flatten().cloned().collect();
-            merged.sort_by_key(|chat| std::cmp::Reverse(chat.last_activity_ms));
-            merged
-        }
-    }
-}
-
 fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
@@ -430,42 +625,6 @@ pub trait HeartbeatListener: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::types::{ChatRef, NetworkKind};
-
-    fn chat(id: &str, last_activity_ms: Option<u64>) -> ChatSummary {
-        ChatSummary {
-            chat: ChatRef {
-                account_id: "a".to_owned(),
-                network: NetworkKind::Matrix,
-                id: id.to_owned(),
-            },
-            name: id.to_owned(),
-            avatar_url: None,
-            is_direct: false,
-            last_activity_ms,
-            unread_count: 0,
-            mention_count: 0,
-            is_marked_unread: false,
-            preview: None,
-            invite: None,
-        }
-    }
-
-    #[test]
-    fn single_list_keeps_network_order() {
-        let list = vec![chat("a", Some(1)), chat("b", Some(5))];
-        assert_eq!(merge_chat_lists(&[list.clone(), vec![]]), list);
-    }
-
-    #[test]
-    fn multiple_lists_merge_by_recency_unknown_last() {
-        let merged = merge_chat_lists(&[
-            vec![chat("a", Some(3)), chat("b", None)],
-            vec![chat("c", Some(7))],
-        ]);
-        let ids: Vec<_> = merged.iter().map(|c| c.chat.id.as_str()).collect();
-        assert_eq!(ids, ["c", "a", "b"]);
-    }
 
     fn test_config(name: &str) -> CoreConfig {
         CoreConfig {

@@ -8,7 +8,9 @@
 //! - `networks`           the `Network` trait and one backend per network
 //!   - `networks::matrix` Matrix (matrix-sdk + matrix-sdk-ui)
 //!   - `networks::whatsapp` WhatsApp (whatsapp-rust), as a linked device
-//! - `store`              app-owned SQLite (WhatsApp messages; the inbox index in milestone 4)
+//! - `inbox`              the unified inbox: an index of every account's chats, and search
+//! - `search`             full-text message search helpers shared by the networks
+//! - `store`              app-owned SQLite (the inbox index, WhatsApp messages, message indexes)
 //! - `runtime`            the single Tokio runtime shared by every backend
 //! - `secrets`            keys for the encrypted local stores
 //! - `platform`           Android hooks (TLS trust store) needed before networking
@@ -22,10 +24,12 @@ uniffi::setup_scaffolding!();
 mod accounts;
 pub mod api;
 mod error;
+mod inbox;
 mod logging;
 mod networks;
 mod platform;
 mod runtime;
+mod search;
 mod secrets;
 mod store;
 mod util;

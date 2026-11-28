@@ -17,9 +17,15 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
-use crate::{error::CoreError, store::Database};
+use crate::{
+    api::types::TextSpan,
+    error::CoreError,
+    search::{self, MessageQuery},
+    store::Database,
+};
 
-const MIGRATIONS: &[&str] = &[r"
+const MIGRATIONS: &[&str] = &[
+    r"
     CREATE TABLE identities (
         -- A JID form (phone number or LID, no device).
         wire TEXT PRIMARY KEY NOT NULL,
@@ -74,7 +80,68 @@ const MIGRATIONS: &[&str] = &[r"
         key TEXT PRIMARY KEY NOT NULL,
         value TEXT NOT NULL
     );
-"];
+",
+    // Full-text search (milestone 4): the searchable text of each message, indexed by FTS5 and kept
+    // in step by triggers. The tokenizer must match `search::TOKENIZER`.
+    r"
+    ALTER TABLE messages ADD COLUMN search_text TEXT GENERATED ALWAYS AS (
+        CASE json_extract(body, '$.type')
+            WHEN 'text' THEN json_extract(body, '$.text')
+            WHEN 'media' THEN json_extract(body, '$.caption')
+            WHEN 'poll' THEN json_extract(body, '$.question')
+        END
+    ) VIRTUAL;
+    CREATE VIRTUAL TABLE messages_fts USING fts5(
+        search_text, content = 'messages', content_rowid = 'rowid',
+        tokenize = 'unicode61 remove_diacritics 2'
+    );
+    CREATE TRIGGER messages_fts_insert AFTER INSERT ON messages BEGIN
+        INSERT INTO messages_fts (rowid, search_text) VALUES (new.rowid, new.search_text);
+    END;
+    CREATE TRIGGER messages_fts_delete AFTER DELETE ON messages BEGIN
+        INSERT INTO messages_fts (messages_fts, rowid, search_text)
+            VALUES ('delete', old.rowid, old.search_text);
+    END;
+    CREATE TRIGGER messages_fts_update AFTER UPDATE OF body ON messages BEGIN
+        INSERT INTO messages_fts (messages_fts, rowid, search_text)
+            VALUES ('delete', old.rowid, old.search_text);
+        INSERT INTO messages_fts (rowid, search_text) VALUES (new.rowid, new.search_text);
+    END;
+    INSERT INTO messages_fts (messages_fts) VALUES ('rebuild');
+",
+    // Pins and archive (favourites / low priority), communities, replies.
+    r"
+    ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE chats ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+    -- The community a group belongs to.
+    ALTER TABLE chats ADD COLUMN parent TEXT;
+    CREATE TABLE communities (
+        jid TEXT PRIMARY KEY NOT NULL,
+        name TEXT,
+        member_count INTEGER
+    );
+    -- JSON of StoredReply: the message this one quotes.
+    ALTER TABLE messages ADD COLUMN reply_to TEXT;
+",
+    // Who read our messages, and when.
+    r"
+    CREATE TABLE receipts (
+        chat TEXT NOT NULL,
+        id TEXT NOT NULL,
+        -- Identity id of the reader.
+        reader TEXT NOT NULL,
+        timestamp_ms INTEGER NOT NULL,
+        PRIMARY KEY (chat, id, reader)
+    ) WITHOUT ROWID;
+",
+    // Muted chats (from the phone): no notifications until `until_ms`, or ever if -1.
+    r"
+    CREATE TABLE mutes (
+        chat TEXT PRIMARY KEY,
+        until_ms INTEGER NOT NULL
+    ) WITHOUT ROWID;
+",
+];
 
 /// Message content as stored. Kept independent of both the wire format and the UniFFI types.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -109,6 +176,67 @@ pub(crate) enum StoredMedia {
     Sticker,
     Location,
     Contact,
+}
+
+/// The message a reply quotes, as quoted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct StoredReply {
+    pub(crate) id: String,
+    /// Identity id of the quoted message's sender, when known.
+    pub(crate) sender: Option<String>,
+    #[serde(default)]
+    pub(crate) from_me: bool,
+    pub(crate) body: Option<StoredBody>,
+}
+
+/// A group from the server's list of the groups we're in.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct GroupInfo {
+    pub(crate) jid: String,
+    pub(crate) name: String,
+    /// The community it belongs to.
+    pub(crate) parent: Option<String>,
+    /// A community itself (its groups are linked to it).
+    pub(crate) is_community: bool,
+    pub(crate) member_count: Option<u32>,
+}
+
+/// A community and its groups that we are in.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CommunityRow {
+    pub(crate) jid: String,
+    pub(crate) name: Option<String>,
+    pub(crate) member_count: Option<u32>,
+    pub(crate) groups: Vec<String>,
+}
+
+/// Someone who read message `id`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ReceiptRow {
+    pub(crate) id: String,
+    pub(crate) reader: String,
+    /// Address-book or push name.
+    pub(crate) name: Option<String>,
+    pub(crate) phone: Option<String>,
+    pub(crate) timestamp_ms: i64,
+}
+
+/// A contact matching [`MessageStore::search_contacts`].
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ContactRow {
+    pub(crate) jid: String,
+    pub(crate) name: Option<String>,
+    /// Their phone-number JID, if known.
+    pub(crate) phone: Option<String>,
+}
+
+/// What a reply needs to know about the message it quotes.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct QuotedRow {
+    pub(crate) sender: String,
+    pub(crate) wire_sender: String,
+    pub(crate) from_me: bool,
+    pub(crate) body: StoredBody,
 }
 
 /// Delivery state of a message (ours, or [`Status::Received`] for incoming ones).
@@ -150,6 +278,7 @@ pub(crate) struct NewMessage {
     pub(crate) wire_chat: String,
     pub(crate) wire_sender: String,
     pub(crate) is_group: bool,
+    pub(crate) reply_to: Option<StoredReply>,
 }
 
 /// What [`MessageStore::insert`] did.
@@ -176,6 +305,9 @@ pub(crate) struct MessageRow {
     pub(crate) edited: bool,
     pub(crate) status: Status,
     pub(crate) error: Option<String>,
+    pub(crate) reply_to: Option<StoredReply>,
+    /// Address-book or push name of the quoted message's sender.
+    pub(crate) reply_sender_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -188,7 +320,24 @@ pub(crate) struct ChatRow {
     pub(crate) is_group: bool,
     pub(crate) last_activity_ms: Option<i64>,
     pub(crate) unread_count: u32,
+    pub(crate) pinned: bool,
+    pub(crate) archived: bool,
     pub(crate) latest: Option<MessageRow>,
+}
+
+/// A message found by [`MessageStore::search`].
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct FoundMessage {
+    pub(crate) chat: String,
+    pub(crate) id: String,
+    pub(crate) sender: String,
+    /// Address-book name, else the push name.
+    pub(crate) sender_name: Option<String>,
+    /// The sender's phone-number JID, if known.
+    pub(crate) sender_phone: Option<String>,
+    pub(crate) from_me: bool,
+    pub(crate) timestamp_ms: i64,
+    pub(crate) snippet: Vec<TextSpan>,
 }
 
 /// A chat from history sync. Identities are resolved on import.
@@ -200,6 +349,8 @@ pub(crate) struct ImportedChat {
     pub(crate) is_group: bool,
     pub(crate) last_activity_ms: Option<i64>,
     pub(crate) unread_count: u32,
+    pub(crate) pinned: bool,
+    pub(crate) archived: bool,
     /// `chat` is ignored; `sender` holds the sender's wire JID, resolved on import (ours for
     /// our own messages, already an identity id).
     pub(crate) messages: Vec<NewMessage>,
@@ -303,19 +454,24 @@ impl MessageStore {
                         continue;
                     }
                     tx.execute(
-                        "INSERT INTO chats (jid, name, is_group, last_activity_ms, unread_count)
-                         VALUES (?1, ?2, ?3, ?4, ?5)
+                        "INSERT INTO chats (jid, name, is_group, last_activity_ms, unread_count,
+                             pinned, archived)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                          ON CONFLICT (jid) DO UPDATE SET
                              name = COALESCE(chats.name, excluded.name),
                              last_activity_ms = MAX(COALESCE(chats.last_activity_ms, 0),
                                                     COALESCE(excluded.last_activity_ms, 0)),
-                             unread_count = MAX(chats.unread_count, excluded.unread_count)",
+                             unread_count = MAX(chats.unread_count, excluded.unread_count),
+                             pinned = excluded.pinned,
+                             archived = excluded.archived",
                         params![
                             jid,
                             chat.name.clone().filter(|_| chat.is_group),
                             chat.is_group,
                             chat.last_activity_ms,
-                            chat.unread_count
+                            chat.unread_count,
+                            chat.pinned,
+                            chat.archived
                         ],
                     )?;
                     if !chat.is_group
@@ -543,17 +699,6 @@ impl MessageStore {
         Ok(())
     }
 
-    /// Group chats that have no name yet.
-    pub(crate) async fn unnamed_groups(&self) -> Result<Vec<String>, CoreError> {
-        self.db
-            .call(|conn| {
-                let mut stmt =
-                    conn.prepare("SELECT jid FROM chats WHERE is_group = 1 AND name IS NULL")?;
-                stmt.query_map([], |r| r.get(0))?.collect()
-            })
-            .await
-    }
-
     pub(crate) async fn chat(&self, jid: &str) -> Result<Option<ChatRow>, CoreError> {
         let jid = jid.to_owned();
         self.db
@@ -566,14 +711,15 @@ impl MessageStore {
             .await
     }
 
-    /// Chats, most recently active first.
+    /// Chats, most recently active first. Communities themselves aren't chats.
     pub(crate) async fn chats(&self, limit: usize) -> Result<Vec<ChatRow>, CoreError> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         self.db
             .call(move |conn| {
                 let rows: Vec<ChatRow> = {
                     let mut stmt = conn.prepare(&format!(
-                        "{CHAT_QUERY} ORDER BY c.last_activity_ms IS NULL,
+                        "{CHAT_QUERY} WHERE c.jid NOT IN (SELECT jid FROM communities)
+                         ORDER BY c.last_activity_ms IS NULL,
                                                c.last_activity_ms DESC LIMIT ?1"
                     ))?;
                     stmt.query_map([limit], chat_row)?
@@ -633,6 +779,378 @@ impl MessageStore {
             .await
     }
 
+    /// Messages whose text (or caption, or poll question) matches `query`, newest first.
+    pub(crate) async fn search(&self, query: MessageQuery) -> Result<Vec<FoundMessage>, CoreError> {
+        self.db
+            .call(move |conn| {
+                let mut stmt = conn.prepare_cached(&format!(
+                    "SELECT m.chat, m.id, m.sender,
+                            COALESCE(k.full_name, m.sender_name, k.push_name),
+                            (SELECT i.wire FROM identities i
+                             WHERE i.id = m.sender AND i.wire LIKE '%@s.whatsapp.net' LIMIT 1),
+                            m.from_me, m.timestamp_ms, {}
+                     FROM messages_fts
+                     JOIN messages m ON m.rowid = messages_fts.rowid
+                     LEFT JOIN contacts k ON k.jid = m.sender
+                     WHERE messages_fts MATCH ?1 AND m.timestamp_ms < ?2
+                     ORDER BY m.timestamp_ms DESC, m.rowid DESC LIMIT ?3",
+                    search::snippet_sql("messages_fts")
+                ))?;
+                stmt.query_map(
+                    params![
+                        query.expression,
+                        query.before_ms.unwrap_or(i64::MAX),
+                        query.limit
+                    ],
+                    |row| {
+                        Ok(FoundMessage {
+                            chat: row.get(0)?,
+                            id: row.get(1)?,
+                            sender: row.get(2)?,
+                            sender_name: row.get(3)?,
+                            sender_phone: row.get(4)?,
+                            from_me: row.get(5)?,
+                            timestamp_ms: row.get(6)?,
+                            snippet: search::snippet_spans(&row.get::<_, String>(7)?),
+                        })
+                    },
+                )?
+                .collect()
+            })
+            .await
+    }
+
+    /// Sets a chat's pinned and/or archived flag (from the phone, or our own change).
+    /// Mutes `chat` until `until_ms` (-1: until unmuted), or unmutes it (`None`).
+    pub(crate) async fn set_muted(
+        &self,
+        chat: &str,
+        until_ms: Option<i64>,
+    ) -> Result<(), CoreError> {
+        let chat = chat.to_owned();
+        self.db
+            .call(move |conn| match until_ms {
+                Some(until) => conn.execute(
+                    "INSERT OR REPLACE INTO mutes (chat, until_ms) VALUES (?1, ?2)",
+                    params![chat, until],
+                ),
+                None => conn.execute("DELETE FROM mutes WHERE chat = ?1", [chat]),
+            })
+            .await
+            .map(drop)
+    }
+
+    /// Whether `chat` is muted at `now_ms`.
+    pub(crate) async fn is_muted(&self, chat: &str, now_ms: i64) -> Result<bool, CoreError> {
+        let chat = chat.to_owned();
+        self.db
+            .call(move |conn| {
+                conn.query_row(
+                    "SELECT until_ms FROM mutes WHERE chat = ?1",
+                    [chat],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()
+            })
+            .await
+            .map(|until| until.is_some_and(|until| until == -1 || until > now_ms))
+    }
+
+    pub(crate) async fn set_chat_flags(
+        &self,
+        jid: &str,
+        pinned: Option<bool>,
+        archived: Option<bool>,
+    ) -> Result<(), CoreError> {
+        let jid_owned = jid.to_owned();
+        let changed = self
+            .db
+            .call(move |conn| {
+                conn.execute(
+                    "UPDATE chats SET pinned = COALESCE(?2, pinned), archived = COALESCE(?3, archived)
+                     WHERE jid = ?1
+                       AND (pinned IS NOT COALESCE(?2, pinned)
+                            OR archived IS NOT COALESCE(?3, archived))",
+                    params![jid_owned, pinned, archived],
+                )
+            })
+            .await?;
+        if changed > 0 {
+            self.changed(jid);
+        }
+        Ok(())
+    }
+
+    /// Records the groups we're in (names, communities and which community each belongs to).
+    pub(crate) async fn set_groups(&self, groups: Vec<GroupInfo>) -> Result<(), CoreError> {
+        self.db
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                tx.execute("DELETE FROM communities", [])?;
+                for group in &groups {
+                    if group.is_community {
+                        tx.execute(
+                            "INSERT INTO communities (jid, name, member_count) VALUES (?1, ?2, ?3)",
+                            params![
+                                group.jid,
+                                Some(&group.name).filter(|n| !n.is_empty()),
+                                group.member_count
+                            ],
+                        )?;
+                    } else {
+                        tx.execute(
+                            "INSERT INTO chats (jid, name, is_group, parent) VALUES (?1, ?2, 1, ?3)
+                             ON CONFLICT (jid) DO UPDATE SET
+                                 name = COALESCE(excluded.name, chats.name),
+                                 parent = excluded.parent",
+                            params![
+                                group.jid,
+                                Some(&group.name).filter(|n| !n.is_empty()),
+                                group.parent
+                            ],
+                        )?;
+                    }
+                }
+                tx.commit()
+            })
+            .await?;
+        self.changed("");
+        Ok(())
+    }
+
+    /// Ids of people we only know by LID (no phone number yet), whose names can't be matched
+    /// to the address book.
+    pub(crate) async fn lid_only_ids(&self) -> Result<Vec<String>, CoreError> {
+        self.db
+            .call(|conn| {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT DISTINCT i.id FROM identities i
+                     WHERE i.id LIKE '%@lid'
+                       AND NOT EXISTS (SELECT 1 FROM identities p
+                                       WHERE p.id = i.id AND p.wire LIKE '%@s.whatsapp.net')",
+                )?;
+                stmt.query_map([], |r| r.get(0))?.collect()
+            })
+            .await
+    }
+
+    /// Records that each list of JID forms (phone number, LID) is one person, merging what is
+    /// stored under them. Lists whose forms are already linked are skipped. Returns how many
+    /// people gained a link.
+    pub(crate) async fn link_identities(
+        &self,
+        people: Vec<Vec<String>>,
+    ) -> Result<usize, CoreError> {
+        let linked = self
+            .db
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                let mut linked = 0;
+                {
+                    let mut lookup =
+                        tx.prepare_cached("SELECT id FROM identities WHERE wire = ?1")?;
+                    for forms in &people {
+                        let mut ids = Vec::with_capacity(forms.len());
+                        for form in forms {
+                            ids.push(
+                                lookup
+                                    .query_row([form], |r| r.get::<_, String>(0))
+                                    .optional()?,
+                            );
+                        }
+                        let first = ids.first().cloned().flatten();
+                        if first.is_some() && ids.iter().all(|id| *id == first) {
+                            continue;
+                        }
+                        resolve_tx(&tx, forms)?;
+                        linked += 1;
+                    }
+                }
+                tx.commit()?;
+                Ok(linked)
+            })
+            .await?;
+        if linked > 0 {
+            // Chats and senders may have merged anywhere.
+            self.changed("");
+        }
+        Ok(linked)
+    }
+
+    /// Records that `reader` read messages `ids` of `chat` (the first time counts).
+    pub(crate) async fn add_read_receipts(
+        &self,
+        chat: &str,
+        ids: Vec<String>,
+        reader: String,
+        timestamp_ms: i64,
+    ) -> Result<(), CoreError> {
+        let chat_owned = chat.to_owned();
+        self.db
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                {
+                    let mut insert = tx.prepare_cached(
+                        "INSERT OR IGNORE INTO receipts (chat, id, reader, timestamp_ms)
+                         VALUES (?1, ?2, ?3, ?4)",
+                    )?;
+                    for id in &ids {
+                        insert.execute(params![chat_owned, id, reader, timestamp_ms])?;
+                    }
+                }
+                tx.commit()
+            })
+            .await?;
+        self.changed(chat);
+        Ok(())
+    }
+
+    /// Who read which of messages `ids` of `chat`.
+    pub(crate) async fn read_receipts(
+        &self,
+        chat: &str,
+        ids: Vec<String>,
+    ) -> Result<Vec<ReceiptRow>, CoreError> {
+        let chat = chat.to_owned();
+        let ids = serde_json::to_string(&ids).map_err(|e| CoreError::storage(e.to_string()))?;
+        self.db
+            .call(move |conn| {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT r.id, r.reader, COALESCE(k.full_name, k.push_name),
+                            (SELECT i.wire FROM identities i
+                             WHERE i.id = r.reader AND i.wire LIKE '%@s.whatsapp.net' LIMIT 1),
+                            r.timestamp_ms
+                     FROM receipts r LEFT JOIN contacts k ON k.jid = r.reader
+                     WHERE r.chat = ?1 AND r.id IN (SELECT value FROM json_each(?2))",
+                )?;
+                stmt.query_map(params![chat, ids], |row| {
+                    Ok(ReceiptRow {
+                        id: row.get(0)?,
+                        reader: row.get(1)?,
+                        name: row.get(2)?,
+                        phone: row.get(3)?,
+                        timestamp_ms: row.get(4)?,
+                    })
+                })?
+                .collect()
+            })
+            .await
+    }
+
+    /// Records one group we just joined or created.
+    pub(crate) async fn add_group(
+        &self,
+        jid: &str,
+        name: &str,
+        parent: Option<&str>,
+    ) -> Result<(), CoreError> {
+        let (jid_owned, name, parent) = (
+            jid.to_owned(),
+            Some(name.to_owned()).filter(|n| !n.is_empty()),
+            parent.map(ToOwned::to_owned),
+        );
+        self.db
+            .call(move |conn| {
+                conn.execute(
+                    "INSERT INTO chats (jid, name, is_group, parent) VALUES (?1, ?2, 1, ?3)
+                     ON CONFLICT (jid) DO UPDATE SET
+                         name = COALESCE(excluded.name, chats.name),
+                         parent = COALESCE(excluded.parent, chats.parent)",
+                    params![jid_owned, name, parent],
+                )
+            })
+            .await?;
+        self.changed(jid);
+        Ok(())
+    }
+
+    /// Communities we're in, with the groups of each that we're in.
+    pub(crate) async fn communities(&self) -> Result<Vec<CommunityRow>, CoreError> {
+        self.db
+            .call(|conn| {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT m.jid, m.name, m.member_count,
+                            (SELECT json_group_array(c.jid) FROM chats c WHERE c.parent = m.jid)
+                     FROM communities m ORDER BY lower(m.name), m.jid",
+                )?;
+                stmt.query_map([], |row| {
+                    Ok(CommunityRow {
+                        jid: row.get(0)?,
+                        name: row.get(1)?,
+                        member_count: row.get(2)?,
+                        groups: serde_json::from_str(&row.get::<_, String>(3)?).unwrap_or_default(),
+                    })
+                })?
+                .collect()
+            })
+            .await
+    }
+
+    /// Contacts whose name or number contains `query`.
+    pub(crate) async fn search_contacts(
+        &self,
+        query: &str,
+        limit: u32,
+    ) -> Result<Vec<ContactRow>, CoreError> {
+        let mut pattern = String::from("%");
+        for c in query.trim().chars() {
+            if matches!(c, '\\' | '%' | '_') {
+                pattern.push('\\');
+            }
+            pattern.push(c);
+        }
+        pattern.push('%');
+        self.db
+            .call(move |conn| {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT k.jid, COALESCE(k.full_name, k.push_name),
+                            (SELECT i.wire FROM identities i
+                             WHERE i.id = k.jid AND i.wire LIKE '%@s.whatsapp.net' LIMIT 1)
+                     FROM contacts k
+                     WHERE k.full_name LIKE ?1 ESCAPE '\\' OR k.push_name LIKE ?1 ESCAPE '\\'
+                        OR k.jid LIKE ?1 ESCAPE '\\'
+                     ORDER BY k.full_name IS NULL, COALESCE(k.full_name, k.push_name)
+                     LIMIT ?2",
+                )?;
+                stmt.query_map(params![pattern, limit], |row| {
+                    Ok(ContactRow {
+                        jid: row.get(0)?,
+                        name: row.get(1)?,
+                        phone: row.get(2)?,
+                    })
+                })?
+                .collect()
+            })
+            .await
+    }
+
+    /// The message `id` of `chat`, as a reply quotes it.
+    pub(crate) async fn quoted(
+        &self,
+        chat: &str,
+        id: &str,
+    ) -> Result<Option<QuotedRow>, CoreError> {
+        let (chat, id) = (chat.to_owned(), id.to_owned());
+        self.db
+            .call(move |conn| {
+                conn.query_row(
+                    "SELECT sender, wire_sender, from_me, body FROM messages
+                     WHERE chat = ?1 AND id = ?2",
+                    params![chat, id],
+                    |row| {
+                        Ok(QuotedRow {
+                            sender: row.get(0)?,
+                            wire_sender: row.get(1)?,
+                            from_me: row.get(2)?,
+                            body: parse_body(&row.get::<_, String>(3)?),
+                        })
+                    },
+                )
+                .optional()
+            })
+            .await
+    }
+
     pub(crate) async fn meta(&self, key: &'static str) -> Result<Option<String>, CoreError> {
         self.db
             .call(move |conn| {
@@ -660,7 +1178,7 @@ impl MessageStore {
         self.db
             .call(|conn| {
                 conn.execute_batch(
-                    "DELETE FROM messages; DELETE FROM chats; DELETE FROM contacts;
+                    "DELETE FROM messages; DELETE FROM chats; DELETE FROM contacts; DELETE FROM receipts;
                      DELETE FROM identities;",
                 )
             })
@@ -673,7 +1191,8 @@ impl MessageStore {
 const CHAT_QUERY: &str = "SELECT c.jid, COALESCE(c.name, k.full_name, k.push_name),
                                  (SELECT i.wire FROM identities i
                                   WHERE i.id = c.jid AND i.wire LIKE '%@s.whatsapp.net' LIMIT 1),
-                                 c.is_group, c.last_activity_ms, c.unread_count
+                                 c.is_group, c.last_activity_ms, c.unread_count, c.pinned,
+                                 c.archived
                           FROM chats c LEFT JOIN contacts k ON k.jid = c.jid";
 
 const MESSAGE_QUERY: &str = "SELECT m.rowid, m.id, m.sender,
@@ -681,7 +1200,10 @@ const MESSAGE_QUERY: &str = "SELECT m.rowid, m.id, m.sender,
                                     (SELECT i.wire FROM identities i
                                      WHERE i.id = m.sender AND i.wire LIKE '%@s.whatsapp.net'
                                      LIMIT 1),
-                                    m.from_me, m.timestamp_ms, m.body, m.edited, m.status, m.error
+                                    m.from_me, m.timestamp_ms, m.body, m.edited, m.status, m.error,
+                                    m.reply_to,
+                                    (SELECT COALESCE(r.full_name, r.push_name) FROM contacts r
+                                     WHERE r.jid = json_extract(m.reply_to, '$.sender'))
                              FROM messages m LEFT JOIN contacts k ON k.jid = m.sender";
 
 /// See [`MessageStore::resolve`]. Returns the id and the ids merged into it.
@@ -728,6 +1250,16 @@ fn merge_identity(tx: &Transaction<'_>, old: &str, new: &str) -> rusqlite::Resul
         params![old, new],
     )?;
     tx.execute("DELETE FROM messages WHERE chat = ?1", [old])?;
+    tx.execute(
+        "UPDATE OR IGNORE receipts SET chat = ?2 WHERE chat = ?1",
+        params![old, new],
+    )?;
+    tx.execute("DELETE FROM receipts WHERE chat = ?1", [old])?;
+    tx.execute(
+        "UPDATE OR IGNORE receipts SET reader = ?2 WHERE reader = ?1",
+        params![old, new],
+    )?;
+    tx.execute("DELETE FROM receipts WHERE reader = ?1", [old])?;
     tx.execute(
         "UPDATE OR IGNORE messages SET sender = ?2 WHERE sender = ?1",
         params![old, new],
@@ -785,6 +1317,12 @@ fn insert_tx(
 ) -> rusqlite::Result<Inserted> {
     let body = serde_json::to_string(&m.body)
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    let reply_to = m
+        .reply_to
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     let existing: Option<String> = tx
         .query_row(
             "SELECT body FROM messages WHERE chat = ?1 AND sender = ?2 AND id = ?3",
@@ -797,8 +1335,8 @@ fn insert_tx(
             tx.execute(
                 "INSERT INTO messages
                      (chat, id, sender, sender_name, from_me, timestamp_ms, body, media, status,
-                      wire_chat, wire_sender, receipt_pending)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                      wire_chat, wire_sender, receipt_pending, reply_to)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     m.chat,
                     m.id,
@@ -811,7 +1349,8 @@ fn insert_tx(
                     m.status as i64,
                     m.wire_chat,
                     m.wire_sender,
-                    receipt_pending
+                    receipt_pending,
+                    reply_to
                 ],
             )?;
             Ok(Inserted::New)
@@ -819,9 +1358,17 @@ fn insert_tx(
         Some(old) if m.body != StoredBody::Pending && parse_body(&old) == StoredBody::Pending => {
             tx.execute(
                 "UPDATE messages SET body = ?4, media = ?5,
-                     sender_name = COALESCE(?6, sender_name)
+                     sender_name = COALESCE(?6, sender_name), reply_to = COALESCE(?7, reply_to)
                  WHERE chat = ?1 AND sender = ?2 AND id = ?3",
-                params![m.chat, m.sender, m.id, body, m.media, m.sender_name],
+                params![
+                    m.chat,
+                    m.sender,
+                    m.id,
+                    body,
+                    m.media,
+                    m.sender_name,
+                    reply_to
+                ],
             )?;
             Ok(Inserted::Replaced)
         }
@@ -866,6 +1413,8 @@ fn chat_row(row: &Row<'_>) -> rusqlite::Result<ChatRow> {
         is_group: row.get(3)?,
         last_activity_ms: row.get(4)?,
         unread_count: row.get(5)?,
+        pinned: row.get(6)?,
+        archived: row.get(7)?,
         latest: None,
     })
 }
@@ -897,6 +1446,10 @@ fn message_row(row: &Row<'_>) -> rusqlite::Result<MessageRow> {
         edited: row.get(8)?,
         status: Status::from_i64(row.get(9)?),
         error: row.get(10)?,
+        reply_to: row
+            .get::<_, Option<String>>(11)?
+            .and_then(|json| serde_json::from_str(&json).ok()),
+        reply_sender_name: row.get(12)?,
     })
 }
 
@@ -935,6 +1488,7 @@ mod tests {
             wire_chat: chat.into(),
             wire_sender: chat.into(),
             is_group: false,
+            reply_to: None,
         }
     }
 
@@ -1060,5 +1614,156 @@ mod tests {
         assert_eq!(store.since(PN, (0, 0)).await.unwrap().len(), 2);
         // Both forms now resolve to the same id.
         assert_eq!(store.resolve(vec![LID.into()]).await.unwrap(), PN);
+    }
+
+    fn query(text: &str) -> MessageQuery {
+        MessageQuery {
+            expression: search::match_expression(text).unwrap(),
+            before_ms: None,
+            limit: 10,
+        }
+    }
+
+    async fn found(store: &MessageStore, text: &str) -> Vec<String> {
+        store
+            .search(query(text))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|m| m.id)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn search_follows_edits_deletions_and_merges() {
+        assert!(MIGRATIONS[1].contains(search::TOKENIZER));
+        let path =
+            std::env::temp_dir().join(format!("estuary-wa-search-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        // A message stored before the index existed is indexed by the migration.
+        let old = Database::open(path.clone(), &MIGRATIONS[..1])
+            .await
+            .unwrap();
+        old.call(|conn| {
+            conn.execute(
+                "INSERT INTO messages (chat, id, sender, from_me, timestamp_ms, body, status,
+                     wire_chat, wire_sender)
+                 VALUES ('c', 'old', 'c', 0, 5, '{\"type\":\"text\",\"text\":\"Café olé\"}', 10,
+                     'c', 'c')",
+                [],
+            )
+        })
+        .await
+        .unwrap();
+        drop(old);
+        let store = MessageStore::open(path).await.unwrap();
+        assert_eq!(found(&store, "cafe").await, ["old"]);
+
+        let mut text = message(PN, "a", 10, false);
+        text.body = StoredBody::Text {
+            text: "See you at the station".into(),
+        };
+        store.insert(text, true).await.unwrap();
+        let mut photo = message(PN, "b", 20, false);
+        photo.body = StoredBody::Media {
+            kind: StoredMedia::Image,
+            caption: Some("station photo".into()),
+        };
+        store.insert(photo, true).await.unwrap();
+
+        let hits = store.search(query("STAT")).await.unwrap();
+        assert_eq!(
+            hits.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["b", "a"]
+        );
+        assert_eq!(hits[1].snippet.iter().filter(|s| s.highlighted).count(), 1);
+        let older = store
+            .search(MessageQuery {
+                before_ms: Some(20),
+                ..query("station")
+            })
+            .await
+            .unwrap();
+        assert_eq!(older.len(), 1);
+
+        assert!(
+            store
+                .edit(
+                    PN,
+                    "a",
+                    StoredBody::Text {
+                        text: "at the airport".into()
+                    }
+                )
+                .await
+                .unwrap()
+        );
+        assert_eq!(found(&store, "station").await, ["b"]);
+        assert_eq!(found(&store, "airport").await, ["a"]);
+        assert!(store.edit(PN, "b", StoredBody::Revoked).await.unwrap());
+        assert!(found(&store, "station").await.is_empty());
+
+        // Messages stay findable when two identities of a person merge.
+        assert_eq!(store.resolve(vec![PN.into()]).await.unwrap(), PN);
+        let lid_id = store.resolve(vec![LID.into()]).await.unwrap();
+        let mut lid_message = message(&lid_id, "c", 30, false);
+        lid_message.body = StoredBody::Text {
+            text: "airport pickup".into(),
+        };
+        store.insert(lid_message, true).await.unwrap();
+        store.resolve(vec![PN.into(), LID.into()]).await.unwrap();
+        let hits = store.search(query("airport")).await.unwrap();
+        assert_eq!(
+            hits.iter()
+                .map(|m| (m.chat.as_str(), m.id.as_str()))
+                .collect::<Vec<_>>(),
+            [(PN, "c"), (PN, "a")]
+        );
+
+        store.clear().await.unwrap();
+        assert!(found(&store, "airport").await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn linking_a_lid_to_a_number_brings_the_address_book_name() {
+        let store = store("link").await;
+        // A group message from someone known only by LID; their name is in the address book
+        // under their phone number.
+        let lid_id = store.resolve(vec![LID.into()]).await.unwrap();
+        let mut group_message = message("123@g.us", "g1", 10, false);
+        group_message.sender = lid_id.clone();
+        group_message.sender_name = None;
+        group_message.is_group = true;
+        store.insert(group_message, true).await.unwrap();
+        let pn_id = store.resolve(vec![PN.into()]).await.unwrap();
+        store
+            .set_contact(&pn_id, Some("Alice".into()), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            store.lid_only_ids().await.unwrap(),
+            std::slice::from_ref(&lid_id)
+        );
+        let before = &store.since("123@g.us", (0, 0)).await.unwrap()[0];
+        assert_eq!(before.sender_name, None);
+
+        assert_eq!(
+            store
+                .link_identities(vec![vec![PN.into(), LID.into()]])
+                .await
+                .unwrap(),
+            1
+        );
+        let after = &store.since("123@g.us", (0, 0)).await.unwrap()[0];
+        assert_eq!(after.sender_name.as_deref(), Some("Alice"));
+        assert!(store.lid_only_ids().await.unwrap().is_empty());
+        // Linking again changes nothing.
+        assert_eq!(
+            store
+                .link_identities(vec![vec![PN.into(), LID.into()]])
+                .await
+                .unwrap(),
+            0
+        );
     }
 }

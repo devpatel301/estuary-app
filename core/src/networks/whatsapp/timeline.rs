@@ -3,7 +3,10 @@
 //! The timeline shows a window of the newest messages that grows backwards with pagination. On
 //! every store change for the chat the window is rebuilt and diffed against what the UI has.
 
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, PoisonError, Weak},
+};
 
 use async_trait::async_trait;
 use chrono::{Local, TimeZone};
@@ -14,12 +17,13 @@ use whatsapp_rust::Jid;
 use super::{
     WhatsAppNetwork,
     convert::message_body,
-    messages::{MessageRow, MessageStore, Status},
+    messages::{MessageRow, MessageStore, ReceiptRow, Status, StoredBody},
     person_label,
 };
 use crate::{
     api::types::{
-        EventContent, SendState, TimelineDiff, TimelineEvent, TimelineItem, TimelineItemContent,
+        EventContent, ReadReceipt, ReplyPreview, SendState, TimelineDiff, TimelineEvent,
+        TimelineItem, TimelineItemContent,
     },
     error::CoreError,
     networks::{NetworkTimeline, diff::diff_items},
@@ -110,7 +114,21 @@ impl NetworkTimeline for WhatsAppTimeline {
             loop {
                 match load(&store, &chat, &window).await {
                     Ok(rows) => {
-                        let new_items = build_items(&rows, is_group);
+                        // Who read our messages, so the items can say "seen by".
+                        let own_ids: Vec<String> = rows
+                            .iter()
+                            .filter(|r| r.from_me)
+                            .map(|r| r.id.clone())
+                            .collect();
+                        let receipts = if own_ids.is_empty() {
+                            Vec::new()
+                        } else {
+                            store
+                                .read_receipts(&chat, own_ids)
+                                .await
+                                .unwrap_or_default()
+                        };
+                        let new_items = build_items(&rows, is_group, &receipts);
                         let diffs = if first {
                             vec![TimelineDiff::Reset {
                                 items: new_items.clone(),
@@ -177,7 +195,13 @@ impl NetworkTimeline for WhatsAppTimeline {
     }
 
     async fn send_text(&self, body: String) -> Result<(), CoreError> {
-        self.network()?.send_text(&self.chat, body).await
+        self.network()?.send_text(&self.chat, body, None).await
+    }
+
+    async fn send_reply(&self, body: String, in_reply_to: &str) -> Result<(), CoreError> {
+        self.network()?
+            .send_text(&self.chat, body, Some(in_reply_to))
+            .await
     }
 
     async fn mark_as_read(&self) -> Result<(), CoreError> {
@@ -186,7 +210,44 @@ impl NetworkTimeline for WhatsAppTimeline {
 }
 
 /// Timeline items for `rows` (oldest first): messages, with a date divider before each new day.
-fn build_items(rows: &[MessageRow], is_group: bool) -> Vec<TimelineItem> {
+fn build_items(rows: &[MessageRow], is_group: bool, receipts: &[ReceiptRow]) -> Vec<TimelineItem> {
+    // Each reader shows once, on the newest message they have read (like Matrix receipts).
+    let mut newest: HashMap<&str, &ReceiptRow> = HashMap::new();
+    let position: HashMap<&str, usize> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (r.id.as_str(), i))
+        .collect();
+    for receipt in receipts {
+        let Some(&at) = position.get(receipt.id.as_str()) else {
+            continue;
+        };
+        let entry = newest.entry(receipt.reader.as_str()).or_insert(receipt);
+        if position
+            .get(entry.id.as_str())
+            .is_some_and(|&current| at > current)
+        {
+            *entry = receipt;
+        }
+    }
+    let mut read_by: HashMap<&str, Vec<ReadReceipt>> = HashMap::new();
+    for receipt in newest.values() {
+        read_by
+            .entry(receipt.id.as_str())
+            .or_default()
+            .push(ReadReceipt {
+                user_id: receipt.reader.clone(),
+                name: receipt
+                    .name
+                    .clone()
+                    .or_else(|| Some(person_label(receipt.phone.as_deref(), &receipt.reader))),
+                timestamp_ms: u64::try_from(receipt.timestamp_ms).ok(),
+            });
+    }
+    for readers in read_by.values_mut() {
+        readers.sort_by_key(|r| std::cmp::Reverse(r.timestamp_ms));
+    }
+
     let mut items = Vec::with_capacity(rows.len() + 8);
     let mut current_day = None;
     for row in rows {
@@ -206,14 +267,18 @@ fn build_items(rows: &[MessageRow], is_group: bool) -> Vec<TimelineItem> {
         items.push(TimelineItem {
             id: format!("wa:{}", row.id),
             content: TimelineItemContent::Event {
-                event: event(row, is_group),
+                event: event(
+                    row,
+                    is_group,
+                    read_by.remove(row.id.as_str()).unwrap_or_default(),
+                ),
             },
         });
     }
     items
 }
 
-fn event(row: &MessageRow, is_group: bool) -> TimelineEvent {
+fn event(row: &MessageRow, is_group: bool, read_by: Vec<ReadReceipt>) -> TimelineEvent {
     let sender_name = if row.from_me {
         None
     } else if is_group {
@@ -242,6 +307,27 @@ fn event(row: &MessageRow, is_group: bool) -> TimelineEvent {
             },
             _ => SendState::Sent,
         },
+        in_reply_to: row.reply_to.as_ref().map(|reply| ReplyPreview {
+            event_id: reply.id.clone(),
+            sender_id: reply.sender.clone(),
+            sender_name: if reply.from_me {
+                None
+            } else {
+                row.reply_sender_name.clone().or_else(|| {
+                    reply
+                        .sender
+                        .as_deref()
+                        .map(|sender| person_label(None, sender))
+                })
+            },
+            is_own: reply.from_me,
+            content: reply.body.as_ref().map(|body| EventContent::Message {
+                body: message_body(body),
+            }),
+        }),
+        can_reply: !matches!(row.status, Status::Sending | Status::Failed)
+            && !matches!(row.body, StoredBody::Pending | StoredBody::Revoked),
+        read_by,
     }
 }
 
@@ -252,7 +338,6 @@ fn millis(ms: i64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::networks::whatsapp::messages::StoredBody;
 
     fn row(id: &str, timestamp_ms: i64) -> MessageRow {
         MessageRow {
@@ -267,6 +352,8 @@ mod tests {
             edited: false,
             status: Status::Received,
             error: None,
+            reply_to: None,
+            reply_sender_name: None,
         }
     }
 
@@ -278,7 +365,7 @@ mod tests {
             row("b", 10 * DAY + 2000),
             row("c", 12 * DAY),
         ];
-        let items = build_items(&rows, true);
+        let items = build_items(&rows, true, &[]);
         let kinds: Vec<_> = items
             .iter()
             .map(|i| match &i.content {

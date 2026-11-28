@@ -50,7 +50,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.estuary.R
-import com.example.estuary.ui.common.BrandMark
+import com.example.estuary.core.NetworkKind
+import com.example.estuary.ui.common.AuthScaffold
 import com.example.estuary.ui.common.coreViewModel
 
 /**
@@ -84,42 +85,27 @@ fun LoginScreen(
     // From the first step, system back belongs to the navigation (predictive back animation).
     BackHandler(enabled = state.step != LoginStep.Server) { viewModel.back() }
 
-    Scaffold(
-        modifier = modifier,
-        topBar = {
-            TopAppBar(
-                title = {},
-                navigationIcon = {
-                    if (state.step != LoginStep.Server || onBack != null) {
-                        IconButton(onClick = goBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back))
-                        }
-                    }
-                },
-            )
+    val homeserver = state.homeserver
+    val signingIn = state.step == LoginStep.SignIn && homeserver != null
+    AuthScaffold(
+        network = NetworkKind.MATRIX,
+        title = if (signingIn) {
+            stringResource(R.string.login_sign_in_title, Uri.parse(homeserver.url).host ?: homeserver.url)
+        } else {
+            stringResource(R.string.login_title)
         },
-    ) { padding ->
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 16.dp),
-        ) {
-            Column(Modifier.widthIn(max = 440.dp).fillMaxWidth()) {
-                AnimatedContent(targetState = state.step, label = "login-step") { step ->
-                    when (step) {
-                        LoginStep.Server -> ServerStep(state, viewModel)
-                        LoginStep.SignIn -> SignInStep(state, viewModel)
-                    }
-                }
-                state.error?.let { error ->
-                    Spacer(Modifier.height(16.dp))
-                    Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-                }
+        subtitle = if (signingIn) homeserver.url else stringResource(R.string.login_server_subtitle),
+        onBack = if (state.step != LoginStep.Server || onBack != null) goBack else null,
+        modifier = modifier,
+    ) {
+        AnimatedContent(targetState = state.step, label = "login-step") { step ->
+            when (step) {
+                LoginStep.Server -> ServerStep(state, viewModel)
+                LoginStep.SignIn -> SignInStep(state, viewModel)
             }
+        }
+        state.error?.let { error ->
+            Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
         }
     }
 }
@@ -128,11 +114,6 @@ fun LoginScreen(
 private fun ServerStep(state: LoginUiState, viewModel: LoginViewModel) {
     val busy = state.busy == LoginBusy.CheckingServer
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        BrandMark(Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp))
-        Header(
-            title = stringResource(R.string.login_title),
-            subtitle = stringResource(R.string.login_server_subtitle),
-        )
         OutlinedTextField(
             value = state.server,
             onValueChange = viewModel::onServerChange,
@@ -156,13 +137,8 @@ private fun ServerStep(state: LoginUiState, viewModel: LoginViewModel) {
 @Composable
 private fun SignInStep(state: LoginUiState, viewModel: LoginViewModel) {
     val homeserver = state.homeserver ?: return
-    val host = Uri.parse(homeserver.url).host ?: homeserver.url
     val idle = state.busy == LoginBusy.None
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Header(
-            title = stringResource(R.string.login_sign_in_title, host),
-            subtitle = homeserver.url,
-        )
 
         if (homeserver.supportsOauth) {
             if (state.busy == LoginBusy.WaitingForBrowser) {
@@ -246,23 +222,6 @@ private fun PasswordForm(state: LoginUiState, viewModel: LoginViewModel, enabled
             enabled = enabled && state.username.isNotBlank() && state.password.isNotEmpty(),
             onClick = viewModel::signInWithPassword,
             outlined = state.homeserver?.supportsOauth == true,
-        )
-    }
-}
-
-@Composable
-private fun Header(title: String, subtitle: String) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-    ) {
-        Text(title, style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
-        Text(
-            subtitle,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
         )
     }
 }

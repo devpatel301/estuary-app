@@ -6,6 +6,12 @@ import com.example.estuary.core.CoreHolder
 import com.example.estuary.notifications.ChatNotifier
 import com.example.estuary.notifications.ChatTarget
 import com.example.estuary.notifications.MessageNotifier
+import com.example.estuary.service.SyncService
+import com.example.estuary.core.CoreState
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import com.example.estuary.ui.theme.AppearanceStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -23,6 +29,15 @@ class EstuaryApplication : Application() {
     val core: CoreHolder by lazy { CoreHolder(this, appScope) }
 
     val notifier: ChatNotifier by lazy { ChatNotifier(this) }
+
+    /** Message notifications; run by [SyncService] while it is up. */
+    val messageNotifier: MessageNotifier by lazy { MessageNotifier(core, notifier, visibleChats, resources) }
+
+    /** Theme choices (color source); read by [com.example.estuary.ui.theme.EstuaryTheme]. */
+    val appearance: AppearanceStore by lazy { AppearanceStore(this) }
+
+    /** A verification request from another Matrix session the user chose to open: (account id, request). */
+    val pendingVerification = MutableStateFlow<Pair<String, com.example.estuary.core.MatrixVerification>?>(null)
 
     private val _visibleChats = MutableStateFlow<Set<ChatRef>>(emptySet())
 
@@ -47,6 +62,14 @@ class EstuaryApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         notifier.createChannels()
-        MessageNotifier(core, notifier, visibleChats, resources).start(appScope)
+        // Keep the connections open whenever there is an account (e.g. right after the first
+        // sign-in). Starting it only works while the app is in the foreground; boot and the
+        // system's restarts of the sticky service cover the rest.
+        appScope.launch {
+            core.state
+                .map { it is CoreState.Running && it.accounts.isNotEmpty() }
+                .distinctUntilChanged()
+                .collect { if (it) SyncService.start(this@EstuaryApplication) }
+        }
     }
 }

@@ -20,6 +20,7 @@
 
     <!-- WhatsApp linking -->
     <string name="whatsapp_link_title">Link WhatsApp</string>
+    <string name="whatsapp_link_subtitle">Estuary becomes a linked device of the WhatsApp on your phone, like WhatsApp Web.</string>
     <string name="whatsapp_relink_title">Relink WhatsApp</string>
     <string name="whatsapp_link_connecting">Connecting to WhatsApp…</string>
     <string name="whatsapp_link_pairing">Linked. Finishing setup…</string>
@@ -52,8 +53,9 @@
 
     <!-- Inbox -->
     <string name="inbox_title">Chats</string>
-    <string name="inbox_empty">No chats yet.</string>
-    <string name="inbox_empty_filtered">No chats on this network.</string>
+    <string name="inbox_empty">No chats yet</string>
+    <string name="inbox_empty_hint">Start one with New below, or wait for your chats to sync.</string>
+    <string name="inbox_empty_filtered">Nothing here</string>
     <string name="inbox_no_selection">Select a chat</string>
     <string name="new_chat">New chat</string>
     <string name="invites_header">Invitations</string>
@@ -69,6 +71,103 @@
     <string name="start_chat_hint_phone">With country code, e.g. +1 555 123 4567</string>
     <string name="start_chat_action">Start</string>
     <string name="filter_all">All</string>
+    <string name="filter_unread">Unread</string>
+    <string name="filter_people">People</string>
+    <string name="filter_rooms">Rooms</string>
+    <string name="filter_favourites">Favourites</string>
+    <string name="filter_low_priority">Low priority</string>
+    <string name="filter_invites">Invites</string>
+    <string name="filter_clear">Clear filters</string>
+    <string name="chat_option_favourite">Favourite</string>
+    <string name="chat_option_favourite_matrix">Kept with your favourites on all your Matrix apps</string>
+    <string name="chat_option_favourite_whatsapp">Pins the chat in WhatsApp too</string>
+    <string name="chat_option_low_priority">Low priority</string>
+    <string name="chat_option_low_priority_matrix">Moves it to the bottom of the list</string>
+    <string name="chat_option_low_priority_whatsapp">Archives the chat in WhatsApp</string>
+
+    <!-- Home tabs -->
+    <string name="tab_chats">Chats</string>
+    <string name="tab_spaces">Spaces</string>
+    <string name="tab_new">New</string>
+    <string name="tab_search">Search</string>
+    <string name="new_chat_summary">Message a person, a phone number or a room</string>
+    <string name="new_chat_search_hint">Name, @user:server or phone number</string>
+    <string name="new_chat_hint">Search people by name in your Matrix server\'s directory and your WhatsApp contacts, or type a Matrix ID (@alice:matrix.org), a room address (#room:server) or a phone number with its country code.</string>
+    <string name="new_chat_with">Message %1$s</string>
+    <string name="new_chat_existing">Your chats</string>
+    <string name="new_chat_people">People</string>
+    <string name="via_account">via %1$s</string>
+    <string name="new_room">New room</string>
+    <string name="new_room_summary">A Matrix room or a WhatsApp group</string>
+    <string name="new_space">New space</string>
+    <string name="new_space_summary">A Matrix space or a WhatsApp community</string>
+    <string name="room_directory">Room directory</string>
+    <string name="room_directory_summary">Browse public Matrix rooms</string>
+    <string name="scan_summary">Matrix and WhatsApp links</string>
+    <string name="share_summary">Let others start a chat with you</string>
+    <string name="create_room">New room</string>
+    <string name="create_space">New space</string>
+    <string name="create_group">New group</string>
+    <string name="create_community">New community</string>
+    <string name="create_name">Name</string>
+    <string name="create_topic">Topic (optional)</string>
+    <string name="create_public">Public</string>
+    <string name="create_public_on">Anyone can find it in the room directory and join</string>
+    <string name="create_public_off">Only people who are invited can join; messages are end-to-end encrypted</string>
+    <string name="create_address">Address</string>
+    <string name="create_invite">Invite (optional)</string>
+    <string name="create_invite_matrix">Matrix IDs, separated by commas</string>
+    <string name="create_invite_whatsapp">Phone numbers with country code, separated by commas</string>
+    <string name="create_action">Create</string>
+    <string name="directory_title">Room directory</string>
+    <string name="directory_search">Search rooms</string>
+    <string name="directory_server">Server</string>
+    <string name="directory_empty">No public rooms found.</string>
+    <string name="directory_no_matrix">Add a Matrix account to browse public rooms.</string>
+    <string name="scan_title">Scan a QR code</string>
+    <string name="scan_hint">Point the camera at a matrix.to, wa.me or WhatsApp group invite code.</string>
+    <string name="scan_permission">Estuary needs the camera to scan QR codes. Pictures never leave your phone.</string>
+    <string name="scan_allow_camera">Allow camera</string>
+    <string name="scan_unsupported">That code isn\'t a Matrix or WhatsApp link.</string>
+    <string name="scan_no_account">Add an account on that network first.</string>
+    <string name="share_title">Share invite link</string>
+    <string name="share_hint_matrix">Anyone with a Matrix account can open this to message you.</string>
+    <string name="share_hint_whatsapp">Opens a WhatsApp chat with your number.</string>
+    <string name="share_copy">Copy</string>
+    <string name="share_action">Share</string>
+    <string name="space_your_chats">Your chats</string>
+    <string name="space_more_rooms">Rooms you haven\'t joined</string>
+    <string name="space_more_groups">Groups you\'re not in</string>
+    <string name="space_load_more">Show more</string>
+    <string name="space_join">Join</string>
+    <plurals name="space_rooms">
+        <item quantity="one">%1$d room</item>
+        <item quantity="other">%1$d rooms</item>
+    </plurals>
+    <plurals name="space_members">
+        <item quantity="one">%1$d member</item>
+        <item quantity="other">%1$d members</item>
+    </plurals>
+
+    <!-- Spaces -->
+    <string name="spaces_empty">No spaces yet</string>
+    <string name="spaces_empty_hint">Spaces group Matrix rooms. Join one with New › New chat and its address or matrix.to link.</string>
+    <string name="space_empty">No chats here yet</string>
+    <string name="space_empty_hint">You haven\'t joined any of this space\'s rooms.</string>
+    <plurals name="space_summary">
+        <item quantity="one">%1$d chat · %2$d members</item>
+        <item quantity="other">%1$d chats · %2$d members</item>
+    </plurals>
+
+    <!-- Search -->
+    <string name="search_placeholder">Search chats and messages</string>
+    <string name="search_clear">Clear</string>
+    <string name="search_hint_title">Search everything</string>
+    <string name="search_hint_body">Find chats by name or phone number, and messages by their words, across all your accounts.</string>
+    <string name="search_no_results">Nothing matches</string>
+    <string name="search_messages">Messages</string>
+    <string name="search_no_messages">No messages match.</string>
+    <string name="search_messages_scope">Searches the messages stored on this device. Older Matrix messages are added as you scroll back through a chat.</string>
     <string name="preview_own">You: %1$s</string>
     <string name="preview_sender">%1$s: %2$s</string>
     <string name="connection_connected">Connected</string>
@@ -83,8 +182,18 @@
     <string name="timeline_start">This is the beginning of the conversation.</string>
     <string name="timeline_new_messages">New</string>
     <string name="timeline_edited">edited</string>
-    <string name="timeline_sent">Sent</string>
     <string name="timeline_send_failed">Not sent</string>
+    <string name="timeline_seen_by">Seen by %1$s</string>
+    <plurals name="timeline_seen_by_more">
+        <item quantity="one">and %1$d other</item>
+        <item quantity="other">and %1$d others</item>
+    </plurals>
+    <string name="timeline_seen_at">%1$s at %2$s</string>
+    <string name="timeline_you">You</string>
+    <string name="timeline_replying_to">Replying to %1$s</string>
+    <string name="timeline_reply_cancel">Cancel reply</string>
+    <string name="timeline_reply_loading">Loading the message…</string>
+    <string name="timeline_reply_unknown">Someone</string>
     <string name="composer_placeholder">Message</string>
     <string name="composer_send">Send</string>
     <string name="timeline_open_bubble">Open as bubble</string>
@@ -97,8 +206,6 @@
     <string name="notification_you">You</string>
     <string name="notification_channel_connection">Connection</string>
     <string name="notification_channel_connection_description">Shown while Estuary stays connected in the background</string>
-    <string name="service_linking_title">Linking WhatsApp</string>
-    <string name="service_linking_text">Staying connected while you enter the code in WhatsApp</string>
 
     <!-- Message content -->
     <string name="content_poll">Poll: %1$s</string>
@@ -139,7 +246,92 @@
 
     <!-- Settings -->
     <string name="settings_title">Settings</string>
+    <string name="settings_accounts">Accounts</string>
     <string name="settings_add_account">Add account</string>
+    <string name="settings_network">Network</string>
+    <string name="settings_address">Address</string>
+    <string name="settings_security">Verification</string>
+    <string name="security_title">Verification and recovery</string>
+    <string name="security_no_identity">This account has no cross-signing identity yet. Set it up in another Matrix app such as Element, then come back.</string>
+    <string name="security_verify_title">Verify this device</string>
+    <string name="security_verify_subtitle">Confirm it\'s you, so this device can read your encrypted messages and others can trust it.</string>
+    <string name="security_verified_title">This device is verified</string>
+    <string name="security_verified_subtitle">Your encrypted messages are available here.</string>
+    <string name="security_device_verified">Verified with your other sessions</string>
+    <string name="security_use_other_device">Use another device</string>
+    <string name="security_or">or</string>
+    <string name="security_recovery_key">Recovery key or passphrase</string>
+    <string name="security_recovery_key_hint">The key you saved when you set up recovery</string>
+    <string name="security_continue">Continue</string>
+    <string name="security_no_way">Sign in to Element on another device, or set up recovery there, to verify this one.</string>
+    <string name="security_recovery_on">Recovery is set up: you can get your messages back on a new device with your recovery key.</string>
+    <string name="security_recovery_off">Recovery isn\'t set up. Without it, you lose your encrypted history if you lose your devices.</string>
+    <string name="security_recovery_incomplete">This device is missing some of your keys. Enter your recovery key to restore them.</string>
+    <string name="security_set_up_recovery">Set up recovery</string>
+    <string name="security_change_key">Change recovery key</string>
+    <string name="security_key_title">Save your recovery key</string>
+    <string name="security_key_subtitle">Keep it somewhere safe, like a password manager. You\'ll need it to read your encrypted messages on a new device.</string>
+    <string name="security_key_saved">I\'ve saved it</string>
+    <string name="security_waiting">Open another Matrix session (for example Element) and accept the verification request there.</string>
+    <string name="security_incoming">Another of your sessions wants to verify this device.</string>
+    <string name="security_start">Start verification</string>
+    <string name="security_compare">Check that these emojis appear on your other session, in the same order.</string>
+    <string name="security_match">They match</string>
+    <string name="security_no_match">They don\'t match</string>
+    <string name="security_confirmed">Waiting for your other session to confirm…</string>
+    <string name="security_done">This device is now verified.</string>
+    <string name="security_cancelled">Verification stopped: %1$s</string>
+    <string name="security_request_title">Verification request</string>
+    <string name="security_request_body">Another of your Matrix sessions asks to verify this device. Start only if you asked for it.</string>
+    <string name="settings_appearance_open">Appearance and layout</string>
+    <string name="settings_appearance_summary">Theme, colors, text, chat list, bubbles</string>
+    <string name="appearance_reset">Reset</string>
+    <string name="appearance_theme">Theme</string>
+    <string name="appearance_theme_system">System</string>
+    <string name="appearance_theme_light">Light</string>
+    <string name="appearance_theme_dark">Dark</string>
+    <string name="appearance_pure_black">Pure black</string>
+    <string name="appearance_pure_black_summary">Black backgrounds in dark mode, easier on OLED screens</string>
+    <string name="appearance_text">Text</string>
+    <string name="appearance_font_quicksand">Quicksand</string>
+    <string name="appearance_font_system">Phone\'s font</string>
+    <string name="appearance_text_size">Text size</string>
+    <string name="appearance_chat_list">Chat list</string>
+    <string name="appearance_density">Density</string>
+    <string name="appearance_density_comfortable">Comfortable</string>
+    <string name="appearance_density_compact">Compact</string>
+    <string name="appearance_preview_lines">Message preview</string>
+    <string name="appearance_preview_none">None</string>
+    <string name="appearance_preview_one">1 line</string>
+    <string name="appearance_preview_two">2 lines</string>
+    <string name="appearance_avatar_shape">Avatars</string>
+    <string name="appearance_shape_circle">Circle</string>
+    <string name="appearance_shape_rounded">Rounded</string>
+    <string name="appearance_shape_square">Square</string>
+    <string name="appearance_badges">Network badges</string>
+    <string name="appearance_badges_summary">The Matrix or WhatsApp logo on each avatar</string>
+    <string name="appearance_messages">Messages</string>
+    <string name="appearance_bubble_color">Your bubbles</string>
+    <string name="appearance_bubble_accent">Accent color</string>
+    <string name="appearance_bubble_subtle">Subtle</string>
+    <string name="appearance_bubble_corners">Bubble corners</string>
+    <string name="appearance_times">Message times</string>
+    <string name="appearance_times_swipe">Swipe left to show</string>
+    <string name="appearance_times_bubbles">In every bubble</string>
+    <string name="appearance_navigation">Navigation</string>
+    <string name="appearance_tab_labels">Tab labels</string>
+    <string name="appearance_tab_labels_summary">Names under the icons of the bottom bar</string>
+    <string name="appearance_preview_name">Alex</string>
+    <string name="appearance_preview_theirs">Running late, start without me!</string>
+    <string name="appearance_preview_mine">No worries, see you soon</string>
+    <string name="settings_appearance">Appearance</string>
+    <string name="appearance_color">Color</string>
+    <string name="appearance_estuary">Estuary</string>
+    <string name="appearance_wallpaper">Wallpaper</string>
+    <string name="appearance_custom">Custom</string>
+    <string name="appearance_wallpaper_summary">Colors follow your wallpaper (Material You) and change with it.</string>
+    <string name="appearance_swatch">Color</string>
+    <string name="appearance_any_color">Or any color</string>
     <string name="settings_homeserver">Homeserver</string>
     <string name="settings_device">Device ID</string>
     <string name="settings_linked_device">Linked device number</string>
@@ -187,4 +379,19 @@
     <string name="heartbeat_title">Heartbeat</string>
     <string name="heartbeat_waiting">Waiting for the first event…</string>
     <string name="heartbeat_value">#%1$s · core uptime %2$s s</string>
+    <string name="service_connecting">Connecting…</string>
+    <string name="service_connected">Connected</string>
+    <string name="service_offline">Waiting for network</string>
+    <string name="service_problem">An account needs attention</string>
+    <string name="service_text">Keeps your chats up to date so messages arrive right away</string>
+    <string name="notification_reply">Reply</string>
+    <string name="notification_reply_hint">Message</string>
+    <string name="notification_mark_read">Mark as read</string>
+    <string name="settings_background">Background</string>
+    <string name="settings_notifications">Notifications</string>
+    <string name="settings_notifications_on">On</string>
+    <string name="settings_notifications_off">Off: new messages won\'t be shown</string>
+    <string name="settings_battery">Battery optimisation</string>
+    <string name="settings_battery_on">Unrestricted: Estuary stays connected</string>
+    <string name="settings_battery_off">Optimised: Android may stop Estuary in the background. Tap to allow.</string>
 </resources>

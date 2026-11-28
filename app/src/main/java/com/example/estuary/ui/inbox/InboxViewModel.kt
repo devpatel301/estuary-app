@@ -3,39 +3,91 @@ package com.example.estuary.ui.inbox
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.estuary.core.Account
+import com.example.estuary.core.ChatKind
 import com.example.estuary.core.ChatRef
 import com.example.estuary.core.ChatSummary
 import com.example.estuary.core.ConnectionState
 import com.example.estuary.core.CoreException
 import com.example.estuary.core.CoreHolder
 import com.example.estuary.core.CoreState
+import com.example.estuary.core.InboxPage
+import com.example.estuary.core.InboxQuery
 import com.example.estuary.core.NetworkKind
-import com.example.estuary.core.chatsFlow
+import com.example.estuary.core.inboxFlow
 import com.example.estuary.core.userMessage
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-enum class InboxFilter(val network: NetworkKind?) {
-    All(null),
-    Matrix(NetworkKind.MATRIX),
-    WhatsApp(NetworkKind.WHATS_APP),
+/**
+ * Quick filters of the chat list, like Element X's: any combination that makes sense (selecting
+ * one hides those it [excludes]).
+ */
+enum class ChatFilter {
+    Unread,
+    People,
+    Rooms,
+    Favourites,
+    LowPriority,
+    Invites,
+    Matrix,
+    WhatsApp,
+    ;
+
+    fun excludes(other: ChatFilter): Boolean = other != this && when (this) {
+        Invites -> other != Matrix && other != WhatsApp
+        Unread, Favourites, LowPriority, People, Rooms -> other == Invites || pair(other)
+        Matrix, WhatsApp -> pair(other)
+    }
+
+    private fun pair(other: ChatFilter) = setOf(this, other) in exclusivePairs
+
+    private companion object {
+        val exclusivePairs = setOf(
+            setOf(People, Rooms),
+            setOf(Favourites, LowPriority),
+            setOf(Matrix, WhatsApp),
+        )
+    }
 }
 
+/** The core query for a set of [ChatFilter]s. */
+fun Set<ChatFilter>.toQuery(): InboxQuery = InboxQuery(
+    network = when {
+        ChatFilter.Matrix in this -> NetworkKind.MATRIX
+        ChatFilter.WhatsApp in this -> NetworkKind.WHATS_APP
+        else -> null
+    },
+    unreadOnly = ChatFilter.Unread in this,
+    kind = when {
+        ChatFilter.People in this -> ChatKind.PEOPLE
+        ChatFilter.Rooms in this -> ChatKind.GROUPS
+        else -> null
+    },
+    favouritesOnly = ChatFilter.Favourites in this,
+    lowPriorityOnly = ChatFilter.LowPriority in this,
+    invitesOnly = ChatFilter.Invites in this,
+)
+
 data class InboxUiState(
-    /** `null` until the first chat list arrives. */
+    /** The chats loaded so far (see [hasMore]); `null` until the first page arrives. */
     val chats: List<ChatSummary>? = null,
-    val filter: InboxFilter = InboxFilter.All,
+    /** More chats match than are loaded; scrolling down loads them. */
+    val hasMore: Boolean = false,
+    /** Active quick filters, in the order they were picked. */
+    val filters: List<ChatFilter> = emptyList(),
     /** All accounts, for starting chats. */
     val accounts: List<Account> = emptyList(),
     /** The account whose connection is in the worst state, unless all are connected. */
@@ -44,26 +96,28 @@ data class InboxUiState(
     val respondingInvites: Set<ChatRef> = emptySet(),
 )
 
-data class StartChatState(val busy: Boolean = false, val error: String? = null)
-
+@OptIn(ExperimentalCoroutinesApi::class)
 class InboxViewModel(private val holder: CoreHolder) : ViewModel() {
 
-    private val filter = MutableStateFlow(InboxFilter.All)
+    private val filters = MutableStateFlow<List<ChatFilter>>(emptyList())
 
-    private val chats: Flow<List<ChatSummary>?> = flow {
-        emit(null)
-        emitAll(holder.get().chatsFlow())
-    }
+    /** How many chats to load; grows by [PAGE_SIZE] as the list is scrolled down. */
+    private val limit = MutableStateFlow(PAGE_SIZE)
+
+    /** The core filters and pages the inbox; a new query or limit is a new subscription. */
+    private val page: Flow<InboxPage?> =
+        combine(filters, limit) { filters, limit -> filters.toSet().toQuery() to limit }
+            .flatMapLatest { (query, limit) -> flow<InboxPage?> { emitAll(holder.get().inboxFlow(query, limit)) } }
+            .onStart { emit(null) }
 
     private val responding = MutableStateFlow<Set<ChatRef>>(emptySet())
 
     val state: StateFlow<InboxUiState> =
-        combine(chats, filter, holder.state, responding) { chats, filter, core, responding ->
+        combine(page, filters, holder.state, responding) { page, filters, core, responding ->
             InboxUiState(
-                chats = chats?.let { list ->
-                    filter.network?.let { network -> list.filter { it.chat.network == network } } ?: list
-                },
-                filter = filter,
+                chats = page?.chats,
+                hasMore = page != null && page.chats.size.toUInt() < page.total,
+                filters = filters,
                 accounts = (core as? CoreState.Running)?.accounts.orEmpty(),
                 connectionIssue = (core as? CoreState.Running)?.accounts?.let(::worstConnection),
                 respondingInvites = responding,
@@ -75,35 +129,47 @@ class InboxViewModel(private val holder: CoreHolder) : ViewModel() {
     /** One-off messages for a snackbar. */
     val messages: Flow<String> = _messages.receiveAsFlow()
 
-    private val _startChat = MutableStateFlow(StartChatState())
-    val startChat: StateFlow<StartChatState> = _startChat.asStateFlow()
-
     private val _openChat = Channel<ChatSummary>(Channel.BUFFERED)
 
     /** Chats to navigate to once started. */
     val openChat: Flow<ChatSummary> = _openChat.receiveAsFlow()
 
-    fun setFilter(value: InboxFilter) {
-        filter.value = value
+    fun toggleFilter(filter: ChatFilter) {
+        filters.update { current ->
+            if (filter in current) current - filter else current.filterNot(filter::excludes) + filter
+        }
+        limit.value = PAGE_SIZE
     }
 
-    /** Opens or creates a chat with [address] (a user, room or phone number) from [accountId]. */
-    fun startChat(accountId: String, address: String) {
-        if (_startChat.value.busy || address.isBlank()) return
-        _startChat.value = StartChatState(busy = true)
+    fun clearFilters() {
+        filters.value = emptyList()
+        limit.value = PAGE_SIZE
+    }
+
+    /** Favourite (Matrix tag / WhatsApp pin) on or off. */
+    fun setFavourite(chat: ChatSummary, favourite: Boolean) = launchAction {
+        holder.get().setFavourite(chat.chat, favourite)
+    }
+
+    /** Low priority (Matrix tag / WhatsApp archive) on or off. */
+    fun setLowPriority(chat: ChatSummary, low: Boolean) = launchAction {
+        holder.get().setLowPriority(chat.chat, low)
+    }
+
+    private fun launchAction(action: suspend () -> Unit) {
         viewModelScope.launch {
             try {
-                val chat = holder.get().startChat(accountId, address.trim())
-                _startChat.value = StartChatState()
-                _openChat.send(chat)
+                action()
             } catch (e: CoreException) {
-                _startChat.value = StartChatState(error = e.userMessage())
+                _messages.send(e.userMessage())
             }
         }
     }
 
-    fun resetStartChat() {
-        if (!_startChat.value.busy) _startChat.value = StartChatState()
+    /** Loads the next page, once the current one has arrived. */
+    fun loadMore() {
+        val loaded = state.value.chats?.size ?: return
+        if (state.value.hasMore && loaded >= limit.value) limit.update { it + PAGE_SIZE }
     }
 
     /** Accepting opens the chat; declining just removes it from the list (the core updates it). */
@@ -122,6 +188,9 @@ class InboxViewModel(private val holder: CoreHolder) : ViewModel() {
         }
     }
 }
+
+/** Chats per page of the inbox. */
+internal const val PAGE_SIZE = 60
 
 /** Picks the account to show in the connection banner: errors first, then offline, then connecting. */
 internal fun worstConnection(accounts: List<Account>): Account? =

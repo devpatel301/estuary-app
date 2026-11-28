@@ -53,6 +53,8 @@ data class TimelineUiState(
     val error: String? = null,
     /** The newest event, e.g. for the notification behind a bubble. */
     val latest: TimelineEvent? = null,
+    /** The message the composer replies to. */
+    val replyTo: TimelineEvent? = null,
 )
 
 class TimelineViewModel(
@@ -108,16 +110,26 @@ class TimelineViewModel(
         }
     }
 
+    /** Sends [text], as a reply if one is being composed. */
     fun send(text: String) {
         if (text.isBlank()) return
+        val replyTo = _state.value.replyTo?.eventId
+        _state.update { it.copy(replyTo = null) }
         viewModelScope.launch {
             try {
-                opened.await().sendText(text)
+                val timeline = opened.await()
+                if (replyTo != null) timeline.sendReply(text, replyTo) else timeline.sendText(text)
             } catch (e: CoreException) {
                 _state.update { it.copy(error = e.userMessage()) }
             }
         }
     }
+
+    fun startReply(event: TimelineEvent) {
+        if (event.canReply && event.eventId != null) _state.update { it.copy(replyTo = event) }
+    }
+
+    fun cancelReply() = _state.update { it.copy(replyTo = null) }
 
     /** Called while the chat is visible and new items arrive; debounced. */
     fun markAsRead() {

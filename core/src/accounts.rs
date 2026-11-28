@@ -127,7 +127,6 @@ impl AccountRegistry {
     }
 
     /// Live accounts, in the order they were added.
-    #[cfg(test)]
     pub(crate) fn list(&self) -> Vec<Arc<dyn Network>> {
         self.accounts.borrow().clone()
     }

@@ -3,23 +3,28 @@ package com.example.estuary.ui.common
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.estuary.R
+import com.example.estuary.ui.theme.LocalAppearance
 import com.example.estuary.core.NetworkKind
+import com.example.estuary.ui.theme.WhatsAppGreen
 
 /**
  * Stable color for an id (user, room), so the same person always gets the same avatar/name tint.
@@ -39,7 +44,11 @@ fun initialsOf(name: String): String {
     return first.uppercaseChar().toString()
 }
 
-/** Initials avatar (images arrive with media support in milestone 6). */
+/**
+ * Initials avatar (images arrive with media support in milestone 6), with an optional network
+ * badge. Its shape and whether badges show follow the user's [LocalAppearance]; [shape] overrides
+ * the shape (spaces use rounded squares).
+ */
 @Composable
 fun InitialsAvatar(
     name: String,
@@ -47,27 +56,30 @@ fun InitialsAvatar(
     modifier: Modifier = Modifier,
     size: Dp = 52.dp,
     network: NetworkKind? = null,
+    shape: Shape? = null,
 ) {
+    val appearance = LocalAppearance.current
     Box(modifier.size(size).clearAndSetSemantics { }) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .size(size)
-                .background(identityColor(id), CircleShape),
+                .background(identityColor(id), shape ?: appearance.avatarShape.shape),
         ) {
             Text(
                 text = initialsOf(name),
                 color = Color.White,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Bold,
                 fontSize = (size.value * 0.42f).sp,
             )
         }
-        if (network != null) {
+        if (network != null && appearance.networkBadges) {
             NetworkBadge(
                 network = network,
+                ring = true,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .size(size * 0.38f),
+                    .size(size * 0.4f),
             )
         }
     }
@@ -80,28 +92,31 @@ fun networkName(network: NetworkKind): String = when (network) {
     NetworkKind.WHATS_APP -> stringResource(R.string.network_whatsapp)
 }
 
-/** Small round marker telling which network a chat or account belongs to. */
+/**
+ * The network's logo on a round badge: WhatsApp's glyph on its green, Matrix's [m] in the theme's
+ * strongest contrast. [ring] separates it from an avatar it overlaps.
+ */
 @Composable
-fun NetworkBadge(network: NetworkKind, modifier: Modifier = Modifier, letterSize: TextUnit = 9.sp) {
-    val (letter, color) = when (network) {
-        NetworkKind.MATRIX -> "M" to MaterialTheme.colorScheme.primary
-        NetworkKind.WHATS_APP -> "W" to MaterialTheme.colorScheme.tertiary
+fun NetworkBadge(network: NetworkKind, modifier: Modifier = Modifier, ring: Boolean = false) {
+    val colors = MaterialTheme.colorScheme
+    val (background, glyph, tint, inset) = when (network) {
+        NetworkKind.MATRIX -> BadgeStyle(colors.onSurface, R.drawable.ic_network_matrix, colors.surface, 0.24f)
+        NetworkKind.WHATS_APP -> BadgeStyle(WhatsAppGreen, R.drawable.ic_network_whatsapp, Color.White, 0.18f)
     }
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape)
-            .background(color, CircleShape),
+            .then(if (ring) Modifier.border(1.5.dp, colors.surface, CircleShape) else Modifier)
+            .background(background, CircleShape),
     ) {
-        Text(
-            text = letter,
-            color = if (network == NetworkKind.MATRIX) {
-                MaterialTheme.colorScheme.onPrimary
-            } else {
-                MaterialTheme.colorScheme.onTertiary
-            },
-            fontSize = letterSize,
-            fontWeight = FontWeight.Bold,
+        Icon(
+            painter = painterResource(glyph),
+            contentDescription = networkName(network),
+            tint = tint,
+            // The glyph fills the badge minus a margin of `inset` on each side.
+            modifier = Modifier.fillMaxSize(1f - 2 * inset),
         )
     }
 }
+
+private data class BadgeStyle(val background: Color, val glyph: Int, val tint: Color, val inset: Float)

@@ -4,9 +4,15 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Scanning QR codes (matrix.to and WhatsApp links); asked for when the scanner opens. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- Restart the sync service after a reboot, and let Android restart it from the background. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <application
         android:name=".EstuaryApplication"
@@ -44,7 +50,7 @@
         </activity>
         <!-- Keeps the messaging connections open while the app is off screen (Android 15+ cuts
              background network within seconds). specialUse, not dataSync: dataSync is limited to
-             6 hours a day. Milestone 3 runs it only while linking WhatsApp; milestone 5 always. -->
+             6 hours a day. Runs whenever there is an account. -->
         <service
             android:name=".service.SyncService"
             android:exported="false"
@@ -53,6 +59,18 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Keeps the user's own messaging connections (Matrix sync and a WhatsApp linked-device connection) open so messages arrive in real time. Estuary connects directly from the device, without a server that could send push messages." />
         </service>
+        <receiver
+            android:name=".service.BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <!-- Direct reply and mark as read from message notifications. -->
+        <receiver
+            android:name=".notifications.NotificationActionReceiver"
+            android:exported="false" />
         <!-- One chat inside an Android conversation bubble. Bubbles require an embeddable,
              resizeable activity; documentLaunchMode gives every chat its own bubble. -->
         <activity

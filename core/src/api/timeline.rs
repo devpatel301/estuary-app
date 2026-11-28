@@ -48,6 +48,15 @@ impl ChatTimeline {
         runtime::run(async move { inner.send_text(body).await }).await
     }
 
+    /// Sends a plain-text reply to the event `in_reply_to`, which quotes it.
+    pub async fn send_reply(&self, body: String, in_reply_to: String) -> Result<(), CoreError> {
+        if body.trim().is_empty() {
+            return Err(CoreError::invalid_argument("message is empty"));
+        }
+        let inner = self.inner.clone();
+        runtime::run(async move { inner.send_reply(body, &in_reply_to).await }).await
+    }
+
     pub async fn mark_as_read(&self) -> Result<(), CoreError> {
         let inner = self.inner.clone();
         runtime::run(async move { inner.mark_as_read().await }).await

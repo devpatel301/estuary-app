@@ -31,6 +31,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "macros", "rt-multi-thread", "sync", "time"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
+unicode-normalization.workspace = true
 uniffi.workspace = true
 whatsapp-rust.workspace = true
 whatsapp-rust-sqlite-storage.workspace = true

@@ -17,7 +17,7 @@ use whatsapp_rust::{
 
 use super::{
     convert::{self, Incoming, is_supported_chat, media_reference},
-    messages::{ImportedChat, MessageStore, NewMessage, Status},
+    messages::{ImportedChat, MessageStore, NewMessage, Status, StoredReply},
 };
 use crate::error::CoreError;
 
@@ -146,6 +146,8 @@ fn conversation_to_chat(conversation: &wa::Conversation, own_id: &str) -> Option
         is_group,
         last_activity_ms,
         unread_count: conversation.unread_count.unwrap_or(0),
+        pinned: conversation.pinned.is_some_and(|pinned| pinned > 0),
+        archived: conversation.archived.unwrap_or(false),
         messages,
     })
 }
@@ -201,5 +203,12 @@ fn history_message(
         wire_chat: wire_chat.to_owned(),
         wire_sender,
         is_group,
+        // The quoted sender is resolved later, when it's shown.
+        reply_to: convert::quote(message).map(|quote| StoredReply {
+            id: quote.id,
+            sender: quote.participant,
+            from_me: false,
+            body: quote.body,
+        }),
     })
 }

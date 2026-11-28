@@ -3,6 +3,40 @@ package com.example.estuary.ui.timeline
 import android.content.Intent
 import android.content.res.Resources
 import android.provider.Settings
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.unit.IntOffset
+import com.example.estuary.core.ReadReceipt
+import com.example.estuary.core.ReplyPreview
+import com.example.estuary.ui.common.eventContentText
+import com.example.estuary.ui.theme.BubbleColor
+import com.example.estuary.ui.theme.LocalAppearance
+import com.example.estuary.ui.theme.MessageTimes
+import kotlin.math.roundToInt
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +47,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -26,12 +61,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -45,8 +80,6 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -59,9 +92,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -142,7 +176,7 @@ fun TimelineScreen(
                 },
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        InitialsAvatar(name = name, id = chat.id, size = 36.dp)
+                        InitialsAvatar(name = name, id = chat.id, size = 36.dp, network = chat.network)
                         Spacer(Modifier.width(12.dp))
                         Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
@@ -170,7 +204,14 @@ fun TimelineScreen(
                 },
             )
         },
-        bottomBar = { Composer(onSend = viewModel::send) },
+        bottomBar = {
+            Composer(
+                onSend = viewModel::send,
+                inBubble = inBubble,
+                replyTo = state.replyTo,
+                onCancelReply = viewModel::cancelReply,
+            )
+        },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         val rows = state.rows
@@ -184,6 +225,11 @@ fun TimelineScreen(
     }
 }
 
+/**
+ * The messages, newest at the bottom. Swiping the background between messages to the left slides
+ * everything over to reveal each message's time; swiping a message itself to the left replies to
+ * it (the two gestures never compete: a message takes the drags that start on it).
+ */
 @Composable
 private fun TimelineList(
     rows: List<TimelineRow>,
@@ -193,6 +239,9 @@ private fun TimelineList(
 ) {
     val listState = rememberLazyListState()
     val newestFirst = remember(rows) { rows.asReversed() }
+    val scope = rememberCoroutineScope()
+    val revealWidth = with(LocalDensity.current) { TIME_REVEAL_WIDTH.toPx() }
+    val reveal = remember { Animatable(0f) }
 
     // Near the oldest loaded message (end of the reversed list): fetch older history.
     LaunchedEffect(listState, rows.size) {
@@ -205,6 +254,11 @@ private fun TimelineList(
     // The chat is on screen: new messages count as read.
     LaunchedEffect(rows.lastOrNull()?.key) { viewModel.markAsRead() }
 
+    val scrollToEvent: (String) -> Unit = { eventId ->
+        val index = newestFirst.indexOfFirst { it is TimelineRow.Bubble && it.event.eventId == eventId }
+        if (index >= 0) scope.launch { listState.animateScrollToItem(index) }
+    }
+
     LazyColumn(
         state = listState,
         reverseLayout = true,
@@ -214,11 +268,28 @@ private fun TimelineList(
             top = padding.calculateTopPadding() + 8.dp,
             bottom = padding.calculateBottomPadding() + 8.dp,
         ),
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(revealWidth) {
+                detectHorizontalDragGestures(
+                    onDragEnd = { scope.launch { reveal.animateTo(0f) } },
+                    onDragCancel = { scope.launch { reveal.animateTo(0f) } },
+                ) { change, amount ->
+                    change.consume()
+                    val next = (reveal.value + amount).coerceIn(-revealWidth, 0f)
+                    scope.launch { reveal.snapTo(next) }
+                }
+            },
     ) {
         items(newestFirst, key = { it.key }, contentType = { it::class }) { row ->
             when (row) {
-                is TimelineRow.Bubble -> MessageBubble(row)
+                is TimelineRow.Bubble -> MessageBubble(
+                    row = row,
+                    reveal = { reveal.value },
+                    revealWidth = revealWidth,
+                    onReply = viewModel::startReply,
+                    onQuoteClick = scrollToEvent,
+                )
                 is TimelineRow.Notice -> CenteredNote(stateChangeText(row.change))
                 is TimelineRow.DateDivider -> DateChip(formatDateDivider(row.timestampMs))
                 is TimelineRow.ReadMarker -> ReadMarker()
@@ -237,12 +308,32 @@ private fun TimelineList(
 
 private const val PAGINATION_THRESHOLD = 10
 
+/** How far the messages slide to show their times. */
+private val TIME_REVEAL_WIDTH = 72.dp
+
+/** How far a message is swiped to reply. */
+private val REPLY_SWIPE = 64.dp
+
 @Composable
-private fun MessageBubble(row: TimelineRow.Bubble) {
+private fun MessageBubble(
+    row: TimelineRow.Bubble,
+    reveal: () -> Float,
+    revealWidth: Float,
+    onReply: (TimelineEvent) -> Unit,
+    onQuoteClick: (String) -> Unit,
+) {
     val event = row.event
     val own = event.isOwn
-    val big = 18.dp
-    val small = 4.dp
+    val appearance = LocalAppearance.current
+    val colors = MaterialTheme.colorScheme
+    val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+    val replyDistance = with(LocalDensity.current) { REPLY_SWIPE.toPx() }
+    val swipe = remember { Animatable(0f) }
+    val canReply = event.canReply && event.eventId != null
+
+    val big = appearance.bubbleRadius.dp
+    val small = minOf(4.dp, big)
     val shape = if (own) {
         RoundedCornerShape(
             topStart = big,
@@ -258,30 +349,204 @@ private fun MessageBubble(row: TimelineRow.Bubble) {
             bottomStart = if (row.groupEnd) big else small,
         )
     }
-    val container = if (own) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh
-    val onContainer = if (own) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+    val container = when {
+        !own -> colors.surfaceContainerHigh
+        appearance.bubbleColor == BubbleColor.Accent -> colors.primaryContainer
+        else -> colors.surfaceContainerHighest
+    }
+    val onContainer = if (own && appearance.bubbleColor == BubbleColor.Accent) colors.onPrimaryContainer else colors.onSurface
 
-    Column(
-        horizontalAlignment = if (own) Alignment.End else Alignment.Start,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = if (row.groupStart) 8.dp else 2.dp)
-            .padding(start = if (own) 48.dp else 0.dp, end = if (own) 0.dp else 48.dp),
-    ) {
-        if (row.showSender) {
+    Box(Modifier.fillMaxWidth().padding(top = if (row.groupStart) 8.dp else 2.dp)) {
+        if (appearance.messageTimes == MessageTimes.OnSwipe) {
             Text(
-                event.senderName ?: event.senderId,
-                style = MaterialTheme.typography.labelLarge,
-                color = identityColor(event.senderId),
+                remember(event.timestampMs) { formatTime(event.timestampMs) },
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant,
                 maxLines = 1,
-                modifier = Modifier.padding(start = 12.dp, bottom = 2.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(bottom = 4.dp)
+                    .offset { IntOffset((revealWidth + reveal()).roundToInt(), 0) }
+                    .graphicsLayer { alpha = (-reveal() / revealWidth).coerceIn(0f, 1f) },
             )
         }
-        Surface(shape = shape, color = container, contentColor = onContainer, modifier = Modifier.widthIn(max = 520.dp)) {
-            Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 6.dp)) {
-                BubbleBody(event.content, event.senderName ?: event.senderId)
-                BubbleFooter(event.timestampMs, event.isEdited, event.sendState, own)
+        if (canReply) {
+            Icon(
+                painterResource(R.drawable.ic_reply),
+                contentDescription = null,
+                tint = colors.primary,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .size(24.dp)
+                    .graphicsLayer {
+                        val progress = (-swipe.value / replyDistance).coerceIn(0f, 1f)
+                        alpha = progress
+                        scaleX = 0.6f + 0.4f * progress
+                        scaleY = scaleX
+                    },
+            )
+        }
+        Column(
+            horizontalAlignment = if (own) Alignment.End else Alignment.Start,
+            modifier = Modifier
+                .fillMaxWidth()
+                // Own messages slide over to make room for the times; received ones stay put.
+                .offset { IntOffset(((if (own) reveal() else 0f) + swipe.value).roundToInt(), 0) }
+                .padding(start = if (own) 48.dp else 0.dp, end = if (own) 0.dp else 48.dp),
+        ) {
+            if (row.showSender) {
+                Text(
+                    event.senderName ?: event.senderId,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = identityColor(event.senderId),
+                    maxLines = 1,
+                    modifier = Modifier.padding(start = 12.dp, bottom = 2.dp),
+                )
             }
+            val replyGesture = if (!canReply) {
+                Modifier
+            } else {
+                Modifier.pointerInput(event.eventId) {
+                    var armed = false
+                    detectHorizontalDragGestures(
+                        onDragStart = { armed = false },
+                        onDragEnd = {
+                            if (swipe.value <= -replyDistance) onReply(event)
+                            scope.launch { swipe.animateTo(0f) }
+                        },
+                        onDragCancel = { scope.launch { swipe.animateTo(0f) } },
+                    ) { change, amount ->
+                        change.consume()
+                        val next = (swipe.value + amount).coerceIn(-replyDistance * 1.3f, 0f)
+                        if (!armed && next <= -replyDistance) {
+                            armed = true
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
+                        scope.launch { swipe.snapTo(next) }
+                    }
+                }
+            }
+            Surface(
+                shape = shape,
+                color = container,
+                contentColor = onContainer,
+                modifier = Modifier.widthIn(max = 520.dp).then(replyGesture),
+            ) {
+                Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 6.dp)) {
+                    event.inReplyTo?.let { reply -> ReplyQuote(reply, onClick = { onQuoteClick(reply.eventId) }) }
+                    BubbleBody(event.content, event.senderName ?: event.senderId)
+                    BubbleFooter(
+                        event.timestampMs,
+                        event.isEdited,
+                        event.sendState,
+                        own,
+                        showTime = appearance.messageTimes == MessageTimes.InBubbles,
+                    )
+                }
+            }
+            if (event.readBy.isNotEmpty()) SeenBy(event.readBy)
+        }
+    }
+}
+
+/** "Seen by Vedant, Chinmay, Sriram and 3 others"; tapping lists everyone with when they read it. */
+@Composable
+private fun SeenBy(readers: List<ReadReceipt>) {
+    var open by remember { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    val names = readers.map { (it.name ?: it.userId).trim().substringBefore(' ') }
+    val others = names.size - 3
+    val style = MaterialTheme.typography.labelSmall
+    Box {
+        // The names shorten with "…" when space runs out; "and N others" always stays visible.
+        Row(
+            Modifier
+                .padding(top = 2.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { open = true }
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+        ) {
+            Text(
+                stringResource(R.string.timeline_seen_by, names.take(3).joinToString(", ")),
+                style = style,
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (others > 0) {
+                Text(
+                    " " + pluralStringResource(R.plurals.timeline_seen_by_more, others, others),
+                    style = style,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = colors.surfaceContainerHigh,
+        ) {
+            readers.forEach { reader ->
+                val name = reader.name ?: reader.userId
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.widthIn(min = 260.dp).padding(horizontal = 20.dp, vertical = 10.dp),
+                ) {
+                    InitialsAvatar(name, reader.userId, size = 44.dp)
+                    Spacer(Modifier.width(16.dp))
+                    Column {
+                        Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        reader.timestampMs?.let { ms ->
+                            Text(
+                                stringResource(R.string.timeline_seen_at, remember(ms) { formatDay(ms) }, remember(ms) { formatTime(ms) }),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** "Fri, 20 Nov" in the user's locale and time zone. */
+private fun formatDay(ms: ULong): String =
+    java.time.format.DateTimeFormatter.ofPattern("EEE, d MMM", java.util.Locale.getDefault())
+        .format(java.time.Instant.ofEpochMilli(ms.toLong()).atZone(java.time.ZoneId.systemDefault()))
+
+/** The message a reply quotes, inside the reply's bubble. Tapping it scrolls to it. */
+@Composable
+private fun ReplyQuote(reply: ReplyPreview, onClick: () -> Unit) {
+    val content = LocalContentColor.current
+    val accent = identityColor(reply.senderId.orEmpty())
+    val name = when {
+        reply.isOwn -> stringResource(R.string.timeline_you)
+        else -> reply.senderName ?: reply.senderId ?: stringResource(R.string.timeline_reply_unknown)
+    }
+    val text = reply.content?.let { eventContentText(it) } ?: stringResource(R.string.timeline_reply_loading)
+    Row(
+        modifier = Modifier
+            .padding(bottom = 6.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(content.copy(alpha = 0.08f))
+            .clickable(onClick = onClick)
+            .height(IntrinsicSize.Min),
+    ) {
+        Box(Modifier.width(3.dp).fillMaxHeight().background(accent))
+        Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+            Text(name, style = MaterialTheme.typography.labelMedium, color = accent, maxLines = 1)
+            Text(
+                text,
+                style = MaterialTheme.typography.bodySmall,
+                color = content.copy(alpha = 0.8f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -316,8 +581,17 @@ private fun BubbleBody(content: com.example.estuary.core.EventContent, senderNam
 }
 
 @Composable
-private fun ColumnScope.BubbleFooter(timestampMs: ULong, edited: Boolean, sendState: SendState, own: Boolean) {
-    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+private fun ColumnScope.BubbleFooter(
+    timestampMs: ULong,
+    edited: Boolean,
+    sendState: SendState,
+    own: Boolean,
+    showTime: Boolean,
+) {
+    val muted = LocalContentColor.current.copy(alpha = 0.7f)
+    // No tick for sent messages: "Seen by …" under the bubble says more.
+    val status = own && sendState != SendState.Sent
+    if (!showTime && !edited && !status) return
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -326,16 +600,13 @@ private fun ColumnScope.BubbleFooter(timestampMs: ULong, edited: Boolean, sendSt
         if (edited) {
             Text(stringResource(R.string.timeline_edited), style = MaterialTheme.typography.labelSmall, color = muted)
         }
-        Text(remember(timestampMs) { formatTime(timestampMs) }, style = MaterialTheme.typography.labelSmall, color = muted)
-        if (own) {
+        if (showTime) {
+            Text(remember(timestampMs) { formatTime(timestampMs) }, style = MaterialTheme.typography.labelSmall, color = muted)
+        }
+        if (status) {
             when (sendState) {
                 SendState.Sending -> Text("…", style = MaterialTheme.typography.labelSmall, color = muted)
-                SendState.Sent -> Icon(
-                    Icons.Default.Check,
-                    contentDescription = stringResource(R.string.timeline_sent),
-                    tint = muted,
-                    modifier = Modifier.size(14.dp),
-                )
+                SendState.Sent -> Unit
                 is SendState.Failed -> Icon(
                     Icons.Default.Warning,
                     contentDescription = stringResource(R.string.timeline_send_failed),
@@ -385,42 +656,121 @@ private fun ReadMarker() {
     }
 }
 
-/** Message input; sits above the navigation bar and moves up with the keyboard. */
+/**
+ * Message input: a rounded, outlined field on the screen's own background, with a send button that
+ * appears once there is something to send, and the message being replied to above it. Sits above
+ * the navigation bar (not in a bubble, which has none) and moves up with the keyboard.
+ */
 @Composable
-private fun Composer(onSend: (String) -> Unit) {
+private fun Composer(
+    onSend: (String) -> Unit,
+    inBubble: Boolean,
+    replyTo: TimelineEvent?,
+    onCancelReply: () -> Unit,
+) {
     var text by rememberSaveable { mutableStateOf("") }
-    Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
-        Row(
-            verticalAlignment = Alignment.Bottom,
-            modifier = Modifier
-                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
-                .padding(horizontal = 8.dp, vertical = 8.dp),
-        ) {
-            TextField(
+    val colors = MaterialTheme.colorScheme
+    val insets = if (inBubble) WindowInsets.ime else WindowInsets.navigationBars.union(WindowInsets.ime)
+    val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(replyTo) {
+        if (replyTo != null) {
+            focus.requestFocus()
+            keyboard?.show()
+        }
+    }
+    val send = {
+        if (text.isNotBlank()) {
+            onSend(text.trim())
+            text = ""
+        }
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(insets)
+            .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 10.dp),
+    ) {
+        AnimatedVisibility(visible = replyTo != null) {
+            replyTo?.let { ReplyBar(it, onCancelReply) }
+        }
+        Row(verticalAlignment = Alignment.Bottom) {
+            BasicTextField(
                 value = text,
                 onValueChange = { text = it },
-                placeholder = { Text(stringResource(R.string.composer_placeholder)) },
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
+                cursorBrush = SolidColor(colors.primary),
                 maxLines = 6,
-                shape = RoundedCornerShape(24.dp),
-                colors = TextFieldDefaults.colors(
-                    focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent,
-                    disabledIndicatorColor = Color.Transparent,
-                ),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(Modifier.width(8.dp))
-            FilledIconButton(
-                onClick = {
-                    onSend(text.trim())
-                    text = ""
+                modifier = Modifier.weight(1f).focusRequester(focus),
+                decorationBox = { field ->
+                    Box(
+                        contentAlignment = Alignment.CenterStart,
+                        modifier = Modifier
+                            .heightIn(min = 44.dp)
+                            .border(1.dp, colors.outlineVariant, RoundedCornerShape(22.dp))
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                    ) {
+                        if (text.isEmpty()) {
+                            Text(
+                                stringResource(R.string.composer_placeholder),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                        field()
+                    }
                 },
-                enabled = text.isNotBlank(),
-                modifier = Modifier.size(56.dp),
+            )
+            AnimatedVisibility(
+                visible = text.isNotBlank(),
+                enter = fadeIn() + scaleIn(),
+                exit = fadeOut() + scaleOut(),
             ) {
-                Icon(Icons.AutoMirrored.Filled.Send, stringResource(R.string.composer_send))
+                FilledIconButton(onClick = send, modifier = Modifier.padding(start = 8.dp).size(44.dp)) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.Send,
+                        stringResource(R.string.composer_send),
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
+        }
+    }
+}
+
+/** "Replying to …" above the composer, with the quoted text and a way to cancel. */
+@Composable
+private fun ReplyBar(replyTo: TimelineEvent, onCancel: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val name = if (replyTo.isOwn) stringResource(R.string.timeline_you) else replyTo.senderName ?: replyTo.senderId
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 6.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.surfaceContainer)
+            .height(IntrinsicSize.Min),
+    ) {
+        Box(Modifier.width(4.dp).fillMaxHeight().background(colors.primary))
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 6.dp)) {
+            Text(
+                stringResource(R.string.timeline_replying_to, name),
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.primary,
+                maxLines = 1,
+            )
+            Text(
+                eventContentText(replyTo.content),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        IconButton(onClick = onCancel) {
+            Icon(Icons.Default.Close, stringResource(R.string.timeline_reply_cancel))
         }
     }
 }

@@ -1,0 +1,244 @@
+package com.example.estuary.ui.inbox
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.estuary.R
+import com.example.estuary.core.ChatPreview
+import com.example.estuary.core.ChatSummary
+import com.example.estuary.core.EventContent
+import com.example.estuary.ui.common.InitialsAvatar
+import com.example.estuary.ui.common.eventContentText
+import com.example.estuary.ui.common.formatChatTimestamp
+import com.example.estuary.ui.theme.ListDensity
+import com.example.estuary.ui.theme.LocalAppearance
+
+/**
+ * One chat in a list: avatar with network badge, name and time, latest message and unread state.
+ * Density and preview lines follow the user's appearance settings.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun ChatRow(
+    chat: ChatSummary,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
+) {
+    val unread = chat.unreadCount > 0u || chat.isMarkedUnread
+    val colors = MaterialTheme.colorScheme
+    val appearance = LocalAppearance.current
+    val compact = appearance.density == ListDensity.Compact
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp)
+            .clip(MaterialTheme.shapes.large)
+            .background(if (selected) colors.secondaryContainer else colors.surface)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(horizontal = 8.dp, vertical = if (compact) 6.dp else 10.dp),
+    ) {
+        InitialsAvatar(
+            name = chat.name,
+            id = chat.chat.id,
+            network = chat.chat.network,
+            size = if (compact) 40.dp else 52.dp,
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    chat.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = if (unread) FontWeight.Bold else FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (chat.isFavourite) {
+                    Icon(
+                        Icons.Default.Star,
+                        contentDescription = stringResource(R.string.chat_option_favourite),
+                        tint = colors.primary,
+                        modifier = Modifier.padding(start = 4.dp).size(16.dp),
+                    )
+                }
+                chat.lastActivityMs?.let { ms ->
+                    val time = remember(ms) { formatChatTimestamp(ms) }
+                    Text(
+                        time,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (unread) FontWeight.Bold else FontWeight.Medium,
+                        color = if (unread) colors.primary else colors.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 8.dp),
+                    )
+                }
+            }
+            if (appearance.previewLines > 0) {
+                Spacer(Modifier.height(2.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        chat.preview?.let { previewText(it, chat.isDirect) }.orEmpty(),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (unread) colors.onSurface else colors.onSurfaceVariant,
+                        maxLines = if (compact) 1 else appearance.previewLines,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    UnreadIndicator(chat)
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                    UnreadIndicator(chat)
+                }
+            }
+        }
+    }
+}
+
+/** An invitation: who invited, with Accept / Decline. */
+@Composable
+fun InviteRow(chat: ChatSummary, responding: Boolean, onRespond: (Boolean) -> Unit) {
+    val invite = chat.invite ?: return
+    val inviter = invite.inviterName ?: invite.inviterId
+    Row(
+        verticalAlignment = Alignment.Top,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+    ) {
+        InitialsAvatar(name = chat.name, id = chat.chat.id, network = chat.chat.network)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                chat.name,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                when {
+                    chat.isDirect -> stringResource(R.string.invite_direct)
+                    inviter != null -> stringResource(R.string.invite_from, inviter)
+                    else -> stringResource(R.string.invite_unknown)
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(top = 8.dp),
+            ) {
+                if (responding) {
+                    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                } else {
+                    OutlinedButton(onClick = { onRespond(false) }) { Text(stringResource(R.string.invite_decline)) }
+                    Button(onClick = { onRespond(true) }) { Text(stringResource(R.string.invite_accept)) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SectionHeader(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 4.dp),
+    )
+}
+
+/** A centred message for empty or loading lists. */
+@Composable
+fun EmptyState(title: String, body: String? = null, modifier: Modifier = Modifier) {
+    Box(modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.widthIn(max = 360.dp),
+        ) {
+            Text(title, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+            if (body != null) {
+                Text(
+                    body,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun previewText(preview: ChatPreview, isDirect: Boolean): String {
+    val text = eventContentText(preview.content)
+    if (preview.content is EventContent.State) return text
+    return when {
+        preview.isOwn -> stringResource(R.string.preview_own, text)
+        !isDirect && preview.senderName != null -> stringResource(R.string.preview_sender, preview.senderName, text)
+        else -> text
+    }
+}
+
+/** Unread count (or "@" for mentions) in an accent pill, or a dot for "marked unread". */
+@Composable
+private fun UnreadIndicator(chat: ChatSummary) {
+    val count = chat.unreadCount.toInt()
+    val colors = MaterialTheme.colorScheme
+    val text = when {
+        chat.mentionCount > 0u -> "@"
+        count > 0 -> if (count > 999) "999+" else count.toString()
+        chat.isMarkedUnread -> null
+        else -> return
+    }
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .padding(start = 8.dp)
+            .then(if (text == null) Modifier.size(10.dp) else Modifier.height(20.dp).widthIn(min = 20.dp))
+            .background(colors.primary, CircleShape)
+            .padding(horizontal = if (text == null) 0.dp else 6.dp),
+    ) {
+        if (text != null) {
+            Text(text, style = MaterialTheme.typography.labelSmall, color = colors.onPrimary, maxLines = 1)
+        }
+    }
+}

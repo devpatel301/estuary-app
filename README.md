@@ -9,11 +9,12 @@ device. There are no bridges and no hosted service.
 - **Bridge:** [UniFFI](https://mozilla.github.io/uniffi-rs/) generates the Kotlin bindings from the
   Rust core at build time. The core exposes its own small unified API (no `matrix-sdk-ffi`).
 
-> **Status: milestone 3 (WhatsApp).** Several accounts on several networks: Matrix (OAuth or
-> password) and WhatsApp (linked as a device with a pairing code or QR code). Chats from all
-> accounts in one list, text messaging, WhatsApp messages stored locally, and conversation
-> notifications that can float as Android bubbles while the app runs. See
-> [Known limitations](#known-limitations).
+> **Status: milestone 5 (background sync and notifications).** Several accounts on several networks: Matrix
+> (OAuth or password) and WhatsApp (linked as a device with a pairing code or QR code). One inbox
+> of every account's chats, kept in an index database (instant at startup, paged, filtered by
+> network, unread and space), spaces, search across chat names and message text of all accounts,
+> text messaging, and an always-on foreground service that keeps every account connected and
+> posts conversation notifications (with direct reply) that can float as Android bubbles. See [Known limitations](#known-limitations).
 
 ## Repository layout
 
@@ -24,14 +25,17 @@ rust-toolchain.toml     pinned Rust toolchain + Android targets (rustup installs
 core/                   estuary-core: the Rust core (cdylib libestuary_core.so)
   uniffi.toml           Kotlin binding settings (package com.example.estuary.core)
   src/api/              the UniFFI surface: the only API Kotlin sees
-    mod.rs              EstuaryCore, CoreConfig, accounts/chats streams, start chat, invites
+    mod.rs              EstuaryCore, CoreConfig, accounts/inbox/spaces streams, search, start chat
     types.rs            unified types (Account, ChatSummary, TimelineItem, …) and listener traits
     matrix_login.rs     MatrixLogin: password and OAuth sign-in
     whatsapp_link.rs    WhatsAppLink: linking by pairing code or QR code
     timeline.rs         ChatTimeline: subscribe, paginate, send, mark read
   src/accounts.rs       the account registry: every account of every network, one directory each
+  src/inbox.rs          the unified inbox index (inbox.db) and the merged message search
+  src/search.rs         full-text search helpers shared by the networks' message indexes
   src/networks/         the Network / NetworkTimeline traits, one module per network
-    matrix/             matrix-sdk + matrix-sdk-ui backend (login, session, room list, timeline)
+    matrix/             matrix-sdk + matrix-sdk-ui backend (login, session, room list, timeline,
+                        message index fed from the event cache)
     whatsapp/           whatsapp-rust backend (session, events, message store, history, timeline)
   src/store.rs          app-owned SQLite (migrations, async access)
   src/runtime.rs        the single shared Tokio runtime
@@ -42,12 +46,15 @@ uniffi-bindgen/         host tool that generates Kotlin from the built .so (same
 buildSrc/               Gradle task classes that run cargo-ndk and uniffi-bindgen
 app/src/main/java/com/example/estuary/
   core/                 CoreHolder (creates/starts the core), Flow adapters, Keystore key, OAuth config
-  notifications/        conversation notifications, shortcuts and bubbles (in-process until M5)
+  notifications/        conversation notifications, direct reply, shortcuts and bubbles
   BubbleActivity.kt     one chat inside an Android bubble
   ui/accounts/          welcome / add account (choose a network)
   ui/login/             Matrix: server → OAuth (Custom Tab) and/or password
   ui/whatsapp/          WhatsApp linking: pairing code (default) or QR code
-  ui/inbox/             chat list, invitations, network filters, "New chat"
+  ui/home/              the list pane: Chats / Spaces / Search tabs and the floating tab bar
+  ui/inbox/             the Chats tab: paged inbox, invitations, filters, "New chat"
+  ui/spaces/            spaces and the chats in them
+  ui/search/            chat and message search
   ui/timeline/          chat bubbles, composer, "open as bubble"
   ui/settings/          accounts (add, relink, sign out), diagnostics
   ui/navigation/        Navigation 3 back stacks (onboarding, main), adaptive list-detail layout
@@ -155,6 +162,94 @@ account that is already present replaces the older session. Adding a network mea
 The single Matrix account of milestone 2 (`core/matrix/`) is moved into this layout on first start,
 keeping its session and keys.
 
+### Inbox index
+
+All chats of all accounts live in one SQLite table, `core/inbox.db` (account, chat, network, name,
+last activity, unread and mention counts, the latest message as JSON, invitation), next to the
+accounts' spaces and which chats they contain. Networks don't write it themselves: `inbox.rs`
+follows each account's chat-list stream and writes only rows that changed, in one transaction per
+update, and deletes the rows of accounts that are gone. The UI reads only from the index:
+
+- `subscribe_inbox(query, limit)` streams the first `limit` chats matching a query (network,
+  unread only, space, name or phone number), invitations first, then by last activity, with the
+  total count. Kotlin asks for 60 at a time and raises the limit as the list scrolls.
+- Because the index persists, the inbox shows the last known chats right away at startup and keeps
+  the chats of an account that can't connect (e.g. an unlinked WhatsApp).
+- Spaces come from the index too; their chat count is the number of joined chats.
+
+### Message search
+
+Each account keeps the searchable text of its messages in an SQLite FTS5 index next to its other
+data, and `search_messages` queries all of them and merges the results newest first, a page at a
+time (with the matching words marked). Matching is by word prefix, ignoring case and accents
+("cafe sto" finds "Café Stories").
+
+- **WhatsApp:** `messages.db` gains an FTS5 table over each message's text, caption or poll
+  question, kept in step by triggers (edits, deletions for everyone, identity merges, relinking a
+  different number). Existing messages are indexed when the app updates.
+- **Matrix:** `search.db` in the account directory holds a plaintext copy of message text, media
+  captions and file names, fed from matrix-sdk's event cache: new messages from sync, messages
+  decrypted once their keys arrive, older ones loaded by scrolling back, edits (the latest text is
+  indexed) and redactions (removed). At first start it indexes what every room has cached. History
+  that never reached the device isn't searchable until it is loaded.
+
+### Matrix verification and recovery
+
+Settings › a Matrix account › Verification opens `ui/security/SecurityScreen.kt`, backed by
+`api/security.rs` (`MatrixSecurity`, `MatrixVerification`):
+
+- **Verify this device** with the recovery key or passphrase (restores the cross-signing keys and
+  turns on the key backup; older messages then decrypt as they are shown), or with another
+  session by comparing emojis. Requests started on another session ("verify this session") pop up
+  a prompt.
+- **Recovery:** once verified, set up recovery (creates a key backup and a recovery key, shown
+  once) or change the recovery key. Not offered on an unverified device, where it would store
+  incomplete secrets.
+- Not yet: resetting the identity when every session and the recovery key are lost (needs
+  interactive authentication), and setting up cross-signing for an account that never had it.
+
+### Other features
+
+- **Chat list filters** like Element X (Unread, People, Rooms, Favourites, Low priority, Invites,
+  network); favourites and low priority are Matrix tags and WhatsApp pins / archive, set with a
+  long press.
+- **Timeline:** swipe the space between messages left to see every message's time; swipe a
+  message left to reply (both networks).
+- **Spaces** show their rooms and sub-spaces from the server's hierarchy, joined or not, with
+  Join; WhatsApp communities appear as spaces.
+- **New:** chat (people search in Matrix user directories and WhatsApp contacts), room or group,
+  space or community, room directory, QR code scanner (matrix.to, wa.me and WhatsApp group invite
+  links), and an invite link with its QR code.
+- **Appearance:** theme, pure black, font, text size, density, preview lines, avatar shape,
+  network badges, bubble color and corners, where message times show, tab labels.
+- **WhatsApp names:** people known only by LID are linked to their phone numbers from group member
+  lists and whatsapp-rust's LID map, so their address-book names show in history.
+
+### Background sync and notifications
+
+Estuary has no push server, so `service/SyncService.kt`, a `specialUse` foreground service, keeps
+the connections open whenever there is an account. It is started when the app opens (or right
+after the first sign-in), by `BootReceiver` after a reboot or app update, and by Android after it
+kills the process (`START_STICKY`). Onboarding asks for the notification permission and the
+battery optimisation exemption (without it Android may not restart the service); Settings ›
+Background shows both. When the default network changes, every account reconnects at once
+(`EstuaryCore.reconnect`) instead of waiting for timeouts.
+
+Notifications come from per-message events of the core (`subscribe_incoming`):
+
+- **Matrix** (`networks/matrix/notify.rs`) reads the event cache: new messages and stickers from
+  others, including ones that become readable once their keys arrive, filtered by the account's
+  push rules (muted rooms, mentions-only) and the user's read receipts (read on another device:
+  no notification). Messages that arrived while the app wasn't running are notified on the next
+  start, back to the last one notified (at most a day).
+- **WhatsApp** reports live messages (also those delivered after reconnecting), except in chats
+  muted on the phone (`mutes` table; mutes made before this version apply after their next
+  change).
+
+`notifications/MessageNotifier.kt` keeps each chat's latest unread messages in one MessagingStyle
+notification with **Reply** (sent through the core) and **Mark as read**, and removes it when the
+chat is read anywhere or opened.
+
 ### Storage and secrets
 
 - All core data lives in the app's `noBackupFilesDir`: end-to-end encryption state must never be
@@ -170,6 +265,11 @@ keeping its session and keys.
 - **WhatsApp's stores are not encrypted by the app**, only by Android's file-based encryption and
   the app sandbox: whatsapp-rust's session store (`whatsapp.db`, Signal keys) has no encryption
   option without SQLCipher, and our message store (`messages.db`) follows suit for now.
+- **Searchable text is stored unencrypted** by design, so it can be searched: the inbox index
+  (`inbox.db`: chat names and latest messages), WhatsApp's `messages.db` and each Matrix account's
+  `search.db` (message text). Like the WhatsApp stores they rely on Android's file-based encryption
+  and the app sandbox, and live in `noBackupFilesDir`. matrix-sdk's own stores (keys, state, event
+  cache) stay encrypted.
 
 ### TLS
 
@@ -231,18 +331,19 @@ Keep new APIs consistent with these.
   one Tokio runtime in `runtime.rs`; exported `async fn`s wrap their body in `runtime::run(...)`,
   so cancelling the Kotlin coroutine aborts the Rust task. (UniFFI's `async_runtime = "tokio"` is
   deliberately not used: it would run futures on a second, private runtime.)
-- **Networks behind traits.** `networks::Network` (chat list, open timeline, start chat, invites)
-  and `NetworkTimeline` (subscribe, paginate, send, mark read). The API layer routes by network
-  and only ever exposes the unified types from `api/types.rs`.
+- **Networks behind traits.** `networks::Network` (chat list and spaces streams, message search,
+  open timeline, start chat, invites) and `NetworkTimeline` (subscribe, paginate, send, mark read).
+  The API layer routes by network and only ever exposes the unified types from `api/types.rs`.
 - **Streams are push-based.** Kotlin passes a listener (a `#[uniffi::export(foreign)]` trait) and
-  gets back a `TaskHandle`. `core/CoreFlows.kt` wraps that pair in a `callbackFlow`. Chat lists
-  arrive as full snapshots; timelines as diffs (`TimelineDiff`) applied in Kotlin.
+  gets back a `TaskHandle`. `core/CoreFlows.kt` wraps that pair in a `callbackFlow`. Inbox pages
+  arrive as snapshots of the requested window; timelines as diffs (`TimelineDiff`) applied in
+  Kotlin.
 - **Data, not text.** State changes, media kinds etc. cross the FFI as enums; Kotlin turns them
   into localised strings.
 - **Errors** are variants of `CoreError` (thiserror) carrying context strings. Kotlin sees a sealed
   `CoreException`; `userMessage()` gives a presentable string.
-- **Bounded resources.** The runtime is capped at 4 worker threads; each account's chat list holds
-  at most 500 chats; SQLite page caches are 2 MB. Android 17 enforces per-app memory limits.
+- **Bounded resources.** The runtime is capped at 4 worker threads; the UI gets the inbox in
+  pages; SQLite page caches are 2 MB. Android 17 enforces per-app memory limits.
 - **Logs.** No message content, keys or tokens are logged. whatsapp-rust logs through `log`
   (bridged into tracing) and stays at WARN: its debug output contains phone numbers and names.
 
@@ -271,6 +372,7 @@ already resolves, so nothing is compiled twice):
 | rusqlite | 0.41.1 | MIT |
 | reqwest / rustls | 0.13.5 / 0.23.46 | MIT OR Apache-2.0 / Apache-2.0 OR ISC OR MIT |
 | chrono / qrcode / getrandom | 0.4.45 / 0.15.0 / 0.4.3 | MIT OR Apache-2.0 |
+| unicode-normalization (name search without accents) | 0.1.26 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | uniffi | 0.33.0 | MPL-2.0 |
 | tokio | 1.54.1 | MIT |
 | rustls-platform-verifier (+ `-android` 0.2.0) | 0.7.1 | MIT OR Apache-2.0 |
@@ -297,6 +399,22 @@ Android (exact versions in `gradle/libs.versions.toml`):
 | AndroidX Browser (Custom Tabs) | 1.10.0 | Apache-2.0 |
 | Compose BOM | 2026.02.01 | Apache-2.0 |
 | kotlinx-coroutines | 1.11.0 | Apache-2.0 |
+| material-color-utilities (MaterialKolor port, themes from a seed color) | 4.0.5 | MIT (upstream Apache-2.0) |
+| CameraX (camera2, lifecycle, view), for the QR scanner | 1.7.0 | Apache-2.0 |
+| ZXing core (QR decoding) | 3.5.4 | Apache-2.0 |
+
+Assets:
+
+| Asset | Source | License |
+|---|---|---|
+| Quicksand variable font (`assets/fonts`) | google/fonts @ `e3b5462` | SIL OFL 1.1 (`assets/licenses/Quicksand-OFL.txt`) |
+| WhatsApp and Matrix logo glyphs (network badges) | Simple Icons 16.38.1 | CC0-1.0 data; the logos are trademarks of their owners, used to identify the network |
+
+The font lives in `assets/` rather than `res/font/`: Compose only applies a variable font's weight
+reliably to asset fonts on recent Android versions.
+
+material-color-utilities stays on 4.0.x, the last line built for Kotlin 2.2; 5.x and later need
+Kotlin 2.4.
 
 Compose BOM 2026.11.x (Compose 1.13) needs compileSdk 37.1; install SDK Platform 37.1 before
 bumping it.
@@ -305,14 +423,17 @@ bumping it.
 
 - **WhatsApp is an unofficial client.** WhatsApp may restrict accounts that use one; the link
   screen says so.
-- **Matrix encrypted history** shows "Waiting for this message" until session verification / key
-  backup (milestone 7). New messages in encrypted chats work.
+- **Matrix encrypted history** shows "Waiting for this message" until the device is verified
+  (Settings › Verification); identity reset isn't available yet.
 - **WhatsApp history** is what the phone sends at linking (recent chats, up to 200 messages per
   chat); older history on demand is milestone 7.
-- **Media** shows as placeholders; replies, reactions, receipts and typing are milestone 6.
-- **Notifications and bubbles** only work while the app process is alive, and show the latest
-  message only; the foreground service (milestone 5) keeps sync running and posts per message.
-- **Chat lists** are capped at 500 chats per account until the inbox index (milestone 4).
+- **Media** shows as placeholders; reactions, receipts and typing are milestone 6 (replies are
+  done). WhatsApp contact QR codes (`wa.me/qr/…`) aren't supported by whatsapp-rust 0.7.
+- **Notifications** need the service: if Android stops it (battery optimisation on, or a
+  "force stop"), nothing arrives until the app is opened again.
+- **Search** opens the chat a message is in but doesn't scroll to the message yet. Matrix messages
+  are searchable once they reached the device (see [Message search](#message-search)). Languages
+  written without spaces (Chinese, Japanese, Thai) only match at the start of a run of text.
 
 ## Troubleshooting
 

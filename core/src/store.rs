@@ -1,4 +1,4 @@
-//! App-owned SQLite databases (WhatsApp messages now, the unified inbox index in milestone 4).
+//! App-owned SQLite databases: the inbox index, WhatsApp messages, the Matrix message index.
 //!
 //! rusqlite on the same bundled SQLite that matrix-sdk uses. A [`Database`] is one file with one
 //! connection behind a mutex; every query runs on Tokio's blocking pool, so callers just `await`.
@@ -31,15 +31,17 @@ impl Database {
         path: PathBuf,
         migrations: &'static [&'static str],
     ) -> Result<Self, CoreError> {
-        let conn = tokio::task::spawn_blocking(move || -> Result<Connection, CoreError> {
-            let mut conn = Connection::open(&path)
-                .map_err(|e| CoreError::storage(format!("cannot open {}: {e}", path.display())))?;
-            configure(&conn).map_err(storage_error)?;
-            migrate(&mut conn, migrations)?;
-            Ok(conn)
-        })
-        .await
-        .map_err(|e| CoreError::storage(format!("database task failed: {e}")))??;
+        tokio::task::spawn_blocking(move || Self::open_blocking(path, migrations))
+            .await
+            .map_err(|e| CoreError::storage(format!("database task failed: {e}")))?
+    }
+
+    /// [`Self::open`] on the calling thread, for callers outside the runtime.
+    pub(crate) fn open_blocking(path: PathBuf, migrations: &[&str]) -> Result<Self, CoreError> {
+        let mut conn = Connection::open(&path)
+            .map_err(|e| CoreError::storage(format!("cannot open {}: {e}", path.display())))?;
+        configure(&conn).map_err(storage_error)?;
+        migrate(&mut conn, migrations)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })

@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Brand: "river to sea" gradient (top-left → bottom-right) with a white mark. -->
-    <color name="estuary_river">#FF0FA3A3</color>
-    <color name="estuary_sea">#FF1B4F8C</color>
+    <!-- Brand: warm orange gradient (top-left → bottom-right) with a white mark. The theme's
+         default seed (EstuaryOrange in Color.kt) sits between the two. -->
+    <color name="estuary_glow">#FFFFA04A</color>
+    <color name="estuary_ember">#FFE4500E</color>
     <color name="estuary_mark">#FFFFFFFF</color>
 </resources>

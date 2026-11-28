@@ -21,15 +21,78 @@ fun EstuaryCore.accountsFlow(): Flow<List<Account>> = callbackFlow {
     awaitClose { handle.cancel(); handle.close() }
 }.conflate()
 
-/** The unified chat list, most recently active first. */
-fun EstuaryCore.chatsFlow(): Flow<List<ChatSummary>> = callbackFlow {
-    val handle = subscribeChats(object : ChatListListener {
-        override fun onChats(chats: List<ChatSummary>) {
-            trySend(chats)
+/**
+ * The first [limit] chats of the unified inbox matching [query] (invitations first, then most
+ * recently active), from the core's index; re-emitted whenever they change.
+ */
+fun EstuaryCore.inboxFlow(query: InboxQuery, limit: Int): Flow<InboxPage> = callbackFlow {
+    val handle = subscribeInbox(query, limit.coerceAtLeast(0).toUInt(), object : InboxListener {
+        override fun onInbox(page: InboxPage) {
+            trySend(page)
         }
     })
     awaitClose { handle.cancel(); handle.close() }
 }.conflate()
+
+/** Spaces of all accounts: top-level ones first, then by name. */
+fun EstuaryCore.spacesFlow(): Flow<List<SpaceSummary>> = callbackFlow {
+    val handle = subscribeSpaces(object : SpaceListListener {
+        override fun onSpaces(spaces: List<SpaceSummary>) {
+            trySend(spaces)
+        }
+    })
+    awaitClose { handle.cancel(); handle.close() }
+}.conflate()
+
+/** The children of a space loaded so far, re-emitted on every change. */
+fun SpaceView.childrenFlow(): Flow<SpaceChildren> = callbackFlow {
+    val handle = subscribe(object : SpaceChildrenListener {
+        override fun onChildren(children: SpaceChildren) {
+            trySend(children)
+        }
+    })
+    awaitClose { handle.cancel(); handle.close() }
+}.conflate()
+
+/** Whether the device is verified and recovery set up, re-emitted on every change. */
+fun MatrixSecurity.stateFlow(): Flow<SecurityState> = callbackFlow {
+    val handle = subscribe(object : SecurityListener {
+        override fun onState(state: SecurityState) {
+            trySend(state)
+        }
+    })
+    awaitClose { handle.cancel(); handle.close() }
+}.conflate()
+
+/** Where a verification is, re-emitted on every change. */
+fun MatrixVerification.phaseFlow(): Flow<VerificationPhase> = callbackFlow {
+    val handle = subscribe(object : VerificationListener {
+        override fun onPhase(phase: VerificationPhase) {
+            trySend(phase)
+        }
+    })
+    awaitClose { handle.cancel(); handle.close() }
+}.conflate()
+
+/** New messages to notify, from every account. */
+fun EstuaryCore.incomingMessages(): Flow<IncomingMessage> = callbackFlow {
+    val handle = subscribeIncoming(object : IncomingMessageListener {
+        override fun onMessage(message: IncomingMessage) {
+            trySend(message)
+        }
+    })
+    awaitClose { handle.cancel(); handle.close() }
+}
+
+/** Verification requests from the user's other Matrix sessions: (account id, verification). */
+fun EstuaryCore.verificationRequests(): Flow<Pair<String, MatrixVerification>> = callbackFlow {
+    val handle = subscribeVerificationRequests(object : IncomingVerificationListener {
+        override fun onRequest(accountId: String, verification: MatrixVerification) {
+            trySend(accountId to verification)
+        }
+    })
+    awaitClose { handle.cancel(); handle.close() }
+}
 
 /** The timeline's items (oldest first), re-emitted after every batch of diffs. */
 fun ChatTimeline.itemsFlow(): Flow<List<TimelineItem>> = callbackFlow {

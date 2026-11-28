@@ -52,6 +52,70 @@ pub(crate) fn incoming(message: &wa::Message) -> Incoming {
     }
 }
 
+/// The message an incoming message replies to, as it quotes it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Quote {
+    pub(crate) id: String,
+    /// The quoted message's sender (a JID as WhatsApp addressed them).
+    pub(crate) participant: Option<String>,
+    pub(crate) body: Option<StoredBody>,
+}
+
+/// The quote of a reply. Replies are extended text or media messages carrying a context.
+pub(crate) fn quote(message: &wa::Message) -> Option<Quote> {
+    let base = message.get_base_message();
+    let context = [
+        base.extended_text_message
+            .as_option()
+            .and_then(|m| m.context_info.as_option()),
+        base.image_message
+            .as_option()
+            .and_then(|m| m.context_info.as_option()),
+        base.video_message
+            .as_option()
+            .and_then(|m| m.context_info.as_option()),
+        base.audio_message
+            .as_option()
+            .and_then(|m| m.context_info.as_option()),
+        base.document_message
+            .as_option()
+            .and_then(|m| m.context_info.as_option()),
+        base.sticker_message
+            .as_option()
+            .and_then(|m| m.context_info.as_option()),
+    ]
+    .into_iter()
+    .flatten()
+    .next()?;
+    let id = context.stanza_id.clone().filter(|id| !id.is_empty())?;
+    Some(Quote {
+        id,
+        participant: context.participant.clone().filter(|p| !p.is_empty()),
+        body: context.quoted_message.as_option().and_then(body),
+    })
+}
+
+/// Plain text standing for `body` inside a reply's quote.
+pub(crate) fn quote_text(body: &StoredBody) -> String {
+    match body {
+        StoredBody::Text { text } => text.clone(),
+        StoredBody::Media { caption, kind } => caption.clone().unwrap_or_else(|| {
+            match kind {
+                StoredMedia::Image => "Photo",
+                StoredMedia::Video => "Video",
+                StoredMedia::Audio => "Audio",
+                StoredMedia::Document => "Document",
+                StoredMedia::Sticker => "Sticker",
+                StoredMedia::Location => "Location",
+                StoredMedia::Contact => "Contact",
+            }
+            .to_owned()
+        }),
+        StoredBody::Poll { question } => question.clone(),
+        StoredBody::Pending | StoredBody::Revoked | StoredBody::Unsupported { .. } => String::new(),
+    }
+}
+
 /// The displayable content of a message, or `None` for messages that are not shown on their own
 /// (reactions, poll votes, key shares, …).
 pub(crate) fn body(message: &wa::Message) -> Option<StoredBody> {
