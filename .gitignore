@@ -3,6 +3,7 @@
 # ---------------------------------------------------------------------------
 .gradle/
 build/
+!buildSrc/src/main/kotlin/chat/estuary/build/
 .kotlin/
 captures/
 .externalNativeBuild/
@@ -14,18 +15,7 @@ local.properties
 /app/src/main/jniLibs/
 
 # Android Studio / IntelliJ (keep shared code style and run configs, drop per-user state)
-/.idea/caches/
-/.idea/libraries/
-/.idea/modules.xml
-/.idea/workspace.xml
-/.idea/navEditor.xml
-/.idea/assetWizardSettings.xml
-/.idea/deploymentTargetSelector.xml
-/.idea/deploymentTargetDropDown.xml
-/.idea/appInsightsSettings.xml
-/.idea/androidTestResultsUserPreferences.xml
-/.idea/studiobot.xml
-/.idea/other.xml
+.idea/
 
 # ---------------------------------------------------------------------------
 # Rust / Cargo
