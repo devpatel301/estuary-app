@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="link_no_matrix_account">Add a Matrix account to open Matrix links</string>
+    <string name="link_no_whatsapp_account">Link WhatsApp to open WhatsApp links</string>
+    <string name="link_not_understood">This link does not lead to a chat</string>
+</resources>

@@ -1,4 +1,5 @@
-//! Signing in to a homeserver: discovery, password login and OAuth 2.0 (MAS) login.
+//! Signing in to a homeserver: discovery, password login and OAuth 2.0 (MAS) login. Signing in
+//! with a QR code from another session is in [`super::qr_login`].
 //!
 //! matrix-sdk lets a `Client` receive authentication data only once, so every attempt gets a
 //! fresh client and account directory ([`LoginAttempt`]), deleted again unless the attempt
@@ -36,6 +37,8 @@ pub(crate) struct HomeserverDetails {
     pub(crate) sliding_sync: SlidingSyncFlavor,
     pub(crate) supports_password: bool,
     pub(crate) supports_oauth: bool,
+    /// OAuth with the device authorization grant, which signing in with a QR code needs.
+    pub(crate) supports_qr_login: bool,
 }
 
 /// Resolves a user-typed server name or URL and checks what it supports.
@@ -72,12 +75,12 @@ pub(crate) async fn discover(
             false
         }
     };
-    let supports_oauth = match client.oauth().server_metadata().await {
-        Ok(_) => true,
-        Err(e) if e.is_not_supported() => false,
+    let (supports_oauth, supports_qr_login) = match client.oauth().server_metadata().await {
+        Ok(metadata) => (true, metadata.device_authorization_endpoint.is_some()),
+        Err(e) if e.is_not_supported() => (false, false),
         Err(e) => {
             warn!("OAuth discovery failed: {e}");
-            false
+            (false, false)
         }
     };
     if !supports_password && !supports_oauth {
@@ -91,6 +94,7 @@ pub(crate) async fn discover(
         sliding_sync,
         supports_password,
         supports_oauth,
+        supports_qr_login,
     })
 }
 
@@ -125,8 +129,7 @@ impl LoginAttempt {
         (self.client, self.account)
     }
 
-    // For sign-in by QR code, which is still being built.
-    #[allow(dead_code)]
+    /// The attempt's client, e.g. to sign in with a QR code.
     pub(super) fn client(&self) -> &Client {
         &self.client
     }

@@ -1,5 +1,6 @@
 package chat.estuary.notifications
 
+import chat.estuary.R
 import android.content.res.Resources
 import chat.estuary.core.ChatRef
 import chat.estuary.core.ChatSummary
@@ -9,6 +10,8 @@ import chat.estuary.core.IncomingMessage
 import chat.estuary.core.InboxQuery
 import chat.estuary.core.inboxFlow
 import chat.estuary.core.incomingMessages
+import chat.estuary.prefs.AppPrefs
+import chat.estuary.prefs.AppPrefsStore
 import androidx.core.graphics.drawable.IconCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,7 +30,8 @@ import kotlinx.coroutines.withContext
  * while it keeps the connections open).
  *
  * Each chat's notification lists its latest unread messages. It goes away when the chat is read,
- * here or on another device, and is not posted for a chat that is on screen.
+ * here or on another device, and is not posted for a chat that is on screen. With
+ * [AppPrefs.groupsMentionsOnly], group chats notify only for messages that mention the user.
  *
  * [SyncService]: chat.estuary.service.SyncService
  */
@@ -36,6 +40,9 @@ class MessageNotifier(
     private val notifier: ChatNotifier,
     private val visibleChats: StateFlow<Set<ChatRef>>,
     private val resources: Resources,
+    private val prefs: AppPrefsStore,
+    /** Locked chats notify without their name, pictures or text. */
+    private val isLocked: (ChatRef) -> Boolean = { false },
 ) {
     /** Every change to the state below runs here, one at a time. */
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -68,20 +75,32 @@ class MessageNotifier(
 
     private suspend fun onMessage(message: IncomingMessage) {
         if (message.chat in visibleChats.value) return
-        val target = ChatTarget(message.chat, message.chatName, message.isDirect)
+        // Direct chats always notify.
+        if (!message.isDirect && !message.isMention && prefs.current.groupsMentionsOnly) return
+        val locked = isLocked(message.chat)
+        val lockedName = resources.getString(R.string.chat_lock_notification_name)
+        val target = if (locked) {
+            ChatTarget(message.chat, lockedName, isDirect = true)
+        } else {
+            ChatTarget(message.chat, message.chatName, message.isDirect)
+        }
         val entry = shown.getOrPut(message.chat) { Shown(target, ArrayDeque(), HashSet()) }
         entry.target = target
         if (!entry.ids.add(message.eventId)) return
         val account = message.chat.accountId
-        entry.chatIcon = notifier.icons.icon(account, message.chatAvatar) ?: entry.chatIcon
-        val sender = message.senderName ?: message.senderId
+        entry.chatIcon = if (locked) null else notifier.icons.icon(account, message.chatAvatar) ?: entry.chatIcon
+        val sender = if (locked) lockedName else message.senderName ?: message.senderId
         entry.lines.addLast(
             NotificationLine(
-                text = resources.notificationText(message.body),
+                text = if (locked) {
+                    resources.getString(R.string.chat_lock_notification_text)
+                } else {
+                    resources.notificationText(message.body)
+                },
                 timestampMs = message.timestampMs.toLong(),
                 senderName = sender,
                 senderId = message.senderId,
-                senderIcon = if (message.isDirect) null else notifier.icons.icon(account, message.senderAvatar),
+                senderIcon = if (locked || message.isDirect) null else notifier.icons.icon(account, message.senderAvatar),
             ),
         )
         while (entry.lines.size > MAX_LINES) entry.lines.removeFirst()

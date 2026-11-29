@@ -16,4 +16,5 @@
     <string name="wa_disappearing_hint">New messages disappear from this chat after this time</string>
     <string name="wa_default_timer">Default message timer</string>
     <string name="wa_default_timer_hint">New one-to-one chats start with disappearing messages</string>
+    <string name="privacy_default_timer">Default message timer</string>
 </resources>

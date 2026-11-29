@@ -45,6 +45,10 @@ import chat.estuary.ui.security.IncomingVerificationPrompt
 import chat.estuary.ui.security.SecurityScreen
 import chat.estuary.ui.settings.AppearanceScreen
 import chat.estuary.ui.login.LoginScreen
+import chat.estuary.ui.matrix.NotificationSettingsScreen
+import chat.estuary.ui.matrix.QrLoginScreen
+import chat.estuary.ui.matrix.SessionsScreen
+import chat.estuary.ui.matrix.VerifyUserScreen
 import chat.estuary.ui.settings.SettingsScreen
 import chat.estuary.ui.spaces.SpaceScreen
 import chat.estuary.ui.timeline.TimelineScreen
@@ -84,6 +88,15 @@ sealed interface Route {
 
     /** Verification and recovery of a Matrix account's device. */
     data class MatrixSecurity(val accountId: String) : Route
+
+    /** A Matrix account's sessions (devices). */
+    data class MatrixSessions(val accountId: String) : Route
+
+    /** A Matrix account's notification settings (push rules). */
+    data class MatrixNotifications(val accountId: String) : Route
+
+    /** Verify another Matrix user [userId] from account [accountId]. */
+    data class VerifyUser(val accountId: String, val userId: String, val name: String?) : Route
 
     data class CreateRoom(val isSpace: Boolean, val parent: ChatRef? = null) : Route
 
@@ -126,6 +139,9 @@ sealed interface Route {
     data object AddAccount : Route
     data object MatrixLogin : Route
 
+    /** Sign in to Matrix with the QR code of another signed-in session. */
+    data object MatrixQrLogin : Route
+
     /** Link a new WhatsApp account, or relink [relinkAccountId] after the phone unlinked it. */
     data class WhatsAppLink(val relinkAccountId: String? = null) : Route
 }
@@ -165,7 +181,9 @@ class NavViewModel(private val startRoute: Route) : ViewModel() {
 
     /** Leaves the add-account flow, back to where it was started. */
     fun finishAddAccount() {
-        backStack.removeAll { it == Route.AddAccount || it == Route.MatrixLogin || it is Route.WhatsAppLink }
+        backStack.removeAll {
+            it == Route.AddAccount || it == Route.MatrixLogin || it == Route.MatrixQrLogin || it is Route.WhatsAppLink
+        }
         if (backStack.isEmpty()) backStack.add(startRoute)
     }
 }
@@ -219,7 +237,11 @@ fun MainNavigation(modifier: Modifier = Modifier) {
         }
     }
     RequestBackgroundAccessOnce()
-    IncomingVerificationPrompt(onOpen = { nav.push(Route.MatrixSecurity(it)) })
+    IncomingVerificationPrompt(
+        onOpen = { accountId, otherUserId ->
+            nav.push(if (otherUserId == null) Route.MatrixSecurity(accountId) else Route.VerifyUser(accountId, otherUserId, null))
+        },
+    )
     val listDetail = rememberListDetailSceneStrategy<Route>()
     val selectedChat = (nav.backStack.lastOrNull { it is Route.Chat } as Route.Chat?)?.chat
 
@@ -311,6 +333,7 @@ fun MainNavigation(modifier: Modifier = Modifier) {
                     onOpenThread = { root -> nav.push(Route.Thread(route.chat, route.name, root)) },
                     onOpenInfo = { nav.push(Route.ChatInfo(route.chat)) },
                     onOpenThreads = { nav.push(Route.Threads(route.chat, route.name)) },
+                    onVerifyUser = { userId, name -> nav.push(Route.VerifyUser(route.chat.accountId, userId, name)) },
                 )
             }
             entry<Route.ChatInfo>(metadata = ListDetailSceneStrategy.detailPane()) { route ->
@@ -326,6 +349,8 @@ fun MainNavigation(modifier: Modifier = Modifier) {
                         override fun gallery(chat: ChatRef) = nav.push(Route.Gallery(chat))
                         override fun starred(chat: ChatRef) = nav.push(Route.Starred(chat))
                         override fun threads(chat: ChatRef) = nav.push(Route.Threads(chat, ""))
+                        override fun verifyUser(accountId: String, userId: String, name: String) =
+                            nav.push(Route.VerifyUser(accountId, userId, name))
                         override fun back() = nav.pop()
                         override fun left() {
                             nav.pop()
@@ -356,6 +381,7 @@ fun MainNavigation(modifier: Modifier = Modifier) {
                     isDirect = false,
                     onBack = nav::pop,
                     threadRoot = route.rootEventId,
+                    onVerifyUser = { userId, name -> nav.push(Route.VerifyUser(route.chat.accountId, userId, name)) },
                 )
             }
             entry<Route.Settings> {
@@ -368,6 +394,7 @@ fun MainNavigation(modifier: Modifier = Modifier) {
                     onOpenSecurity = { nav.push(Route.MatrixSecurity(it)) },
                     onOpenProfile = { id, network -> nav.push(Route.Profile(id, network)) },
                     onOpenPrivacy = { id, network -> nav.push(Route.Privacy(id, network)) },
+                    onOpenNotifications = { nav.push(Route.MatrixNotifications(it)) },
                     onOpenStarred = { nav.push(Route.Starred(null)) },
                     onOpenAbout = { nav.push(Route.About) },
                     onOpenPreferences = { nav.push(Route.Preferences) },
@@ -421,7 +448,20 @@ fun MainNavigation(modifier: Modifier = Modifier) {
                 AppearanceScreen(onBack = nav::pop)
             }
             entry<Route.MatrixSecurity> { route ->
-                SecurityScreen(accountId = route.accountId, onBack = nav::pop)
+                SecurityScreen(
+                    accountId = route.accountId,
+                    onBack = nav::pop,
+                    onOpenSessions = { nav.push(Route.MatrixSessions(route.accountId)) },
+                )
+            }
+            entry<Route.MatrixSessions> { route ->
+                SessionsScreen(accountId = route.accountId, onBack = nav::pop)
+            }
+            entry<Route.MatrixNotifications> { route ->
+                NotificationSettingsScreen(accountId = route.accountId, onBack = nav::pop)
+            }
+            entry<Route.VerifyUser>(metadata = ListDetailSceneStrategy.detailPane()) { route ->
+                VerifyUserScreen(accountId = route.accountId, userId = route.userId, name = route.name, onBack = nav::pop)
             }
             entry<Route.Diagnostics> {
                 CoreDiagnosticsScreen(onBack = nav::pop)
@@ -459,7 +499,14 @@ private fun EntryProviderScope<Route>.addAccountEntries(nav: NavViewModel, canLe
         )
     }
     entry<Route.MatrixLogin> {
-        LoginScreen(onBack = nav::pop, onSignedIn = nav::finishAddAccount)
+        LoginScreen(
+            onBack = nav::pop,
+            onSignedIn = nav::finishAddAccount,
+            onQrLogin = { nav.push(Route.MatrixQrLogin) },
+        )
+    }
+    entry<Route.MatrixQrLogin> {
+        QrLoginScreen(onBack = nav::pop, onSignedIn = nav::finishAddAccount)
     }
     entry<Route.WhatsAppLink> { route ->
         WhatsAppLinkScreen(

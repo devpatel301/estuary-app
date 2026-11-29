@@ -357,12 +357,18 @@ fun PrivacyScreen(accountId: String, network: NetworkKind, onBack: () -> Unit) {
     var blocked by remember { mutableStateOf<List<BlockedPerson>?>(null) }
     var choosing by remember { mutableStateOf<PrivacySetting?>(null) }
     var previews by remember { mutableStateOf(PreviewPrefs.inEncrypted(context)) }
+    // WhatsApp: the timer new chats start with (seconds; 0 = off), and its dialog.
+    var defaultTimer by remember { mutableStateOf<UInt?>(null) }
+    var choosingTimer by remember { mutableStateOf(false) }
     var reload by remember { mutableIntStateOf(0) }
     LaunchedEffect(reload) {
         val core = app.core.get()
         try {
             prefs = core.accountPrefs(accountId)
-            if (network == NetworkKind.WHATS_APP) settings = core.privacySettings(accountId)
+            if (network == NetworkKind.WHATS_APP) {
+                settings = core.privacySettings(accountId)
+                defaultTimer = runCatching { core.whatsappDefaultTimer(accountId) }.getOrNull()
+            }
             blocked = core.blockedPeople(accountId)
         } catch (e: CoreException) {
             snackbar.showSnackbar(e.userMessage())
@@ -419,6 +425,16 @@ fun PrivacyScreen(accountId: String, network: NetworkKind, onBack: () -> Unit) {
                     }
                 }
             }
+            if (network == NetworkKind.WHATS_APP && defaultTimer != null) {
+                item {
+                    Card(stringResource(R.string.ci_disappearing)) {
+                        InfoRow(
+                            title = stringResource(R.string.privacy_default_timer),
+                            subtitle = timerLabel(defaultTimer ?: 0u),
+                        ) { choosingTimer = true }
+                    }
+                }
+            }
             item {
                 Card(stringResource(R.string.privacy_section_blocked)) {
                     val list = blocked
@@ -445,6 +461,18 @@ fun PrivacyScreen(accountId: String, network: NetworkKind, onBack: () -> Unit) {
                     }
                 }
             }
+        }
+    }
+    if (choosingTimer) {
+        val values = listOf(0u, 86_400u, 604_800u, 7_776_000u)
+        ChoiceDialog(
+            title = stringResource(R.string.privacy_default_timer),
+            options = values.map { timerLabel(it) },
+            selected = values.indexOf(defaultTimer ?: 0u).coerceAtLeast(0),
+            onDismiss = { choosingTimer = false },
+        ) { i ->
+            choosingTimer = false
+            run { app.core.get().setWhatsappDefaultTimer(accountId, values[i]) }
         }
     }
     choosing?.let { setting ->
@@ -512,3 +540,13 @@ private fun privacyChoiceLabel(choice: PrivacyChoice): String = stringResource(
     },
 )
 
+/** "Off", "24 hours", "7 days" or "90 days" for a disappearing-messages timer in seconds. */
+@Composable
+private fun timerLabel(seconds: UInt): String = stringResource(
+    when {
+        seconds == 0u -> R.string.ci_disappearing_off
+        seconds <= 86_400u -> R.string.ci_disappearing_24h
+        seconds <= 604_800u -> R.string.ci_disappearing_7d
+        else -> R.string.ci_disappearing_90d
+    },
+)

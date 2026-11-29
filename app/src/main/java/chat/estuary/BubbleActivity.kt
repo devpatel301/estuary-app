@@ -1,8 +1,6 @@
 package chat.estuary
 
 import android.os.Bundle
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,14 +19,13 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import chat.estuary.core.CoreState
 import chat.estuary.notifications.ChatTarget
-import chat.estuary.ui.theme.EstuaryTheme
 import chat.estuary.ui.timeline.TimelineScreen
 
 /**
  * One chat inside an Android conversation bubble. Launched by the system from a notification's
  * bubble metadata; each chat gets its own instance (documentLaunchMode="always").
  */
-class BubbleActivity : ComponentActivity() {
+class BubbleActivity : EstuaryActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -37,11 +34,7 @@ class BubbleActivity : ComponentActivity() {
             finish()
             return
         }
-        setContent {
-            EstuaryTheme {
-                BubbleChat(target, (application as EstuaryApplication))
-            }
-        }
+        setAppContent { BubbleChat(target, app) }
     }
 }
 

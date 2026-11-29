@@ -58,6 +58,39 @@
 
                 <data android:scheme="com.example.estuary" />
             </intent-filter>
+            <!-- Links Estuary opens (links/DeepLinks.kt): Matrix URIs, estuary:// and WhatsApp's own
+                 scheme (Android lets the user pick when WhatsApp is installed too). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
+                <data android:scheme="matrix" />
+                <data android:scheme="estuary" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
+                <data android:scheme="whatsapp" android:host="send" />
+            </intent-filter>
+            <!-- Web links to Matrix and WhatsApp chats. Not verified app links (we don't own the
+                 domains): Android opens them here once allowed in the app's "Open by default". -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
+                <data android:scheme="https" />
+                <data android:host="matrix.to" />
+                <data android:host="wa.me" />
+                <data android:host="api.whatsapp.com" />
+                <data android:host="chat.whatsapp.com" />
+            </intent-filter>
             <!-- Sharing from other apps: text, files, or several files. -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

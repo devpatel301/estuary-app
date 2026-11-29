@@ -204,10 +204,64 @@ class EmojiPrefs(context: Context) {
         putInt(KEY_SKIN_TONE, tone.coerceIn(0, SKIN_TONES.size))
     }
 
-    private companion object {
-        const val KEY_RECENT = "recent"
-        const val KEY_SKIN_TONE = "skin_tone"
-        const val MAX_RECENT = 32
+    // --- Quick reactions (the six offered first when reacting) ---
+
+    /** Whether the quick reactions are the user's own six, or the most used ones. */
+    fun reactionsByUse(): Boolean = prefs.getBoolean(KEY_REACTIONS_BY_USE, false)
+
+    fun setReactionsByUse(byUse: Boolean) = prefs.edit { putBoolean(KEY_REACTIONS_BY_USE, byUse) }
+
+    /** The user's six (WhatsApp's set until changed). */
+    fun customReactions(): List<String> {
+        val stored = prefs.getString(KEY_REACTIONS, null)?.split('\n')?.filter(String::isNotEmpty).orEmpty()
+        return (stored + DEFAULT_REACTIONS).distinct().take(DEFAULT_REACTIONS.size)
+    }
+
+    fun setCustomReaction(index: Int, emoji: String) {
+        val list = customReactions().toMutableList()
+        if (index !in list.indices) return
+        // Already among them: the two swap places.
+        val other = list.indexOf(emoji)
+        if (other >= 0) list[other] = list[index]
+        list[index] = emoji
+        prefs.edit { putString(KEY_REACTIONS, list.joinToString("\n")) }
+    }
+
+    /**
+     * Counts a reaction the user gave. Each use adds 1 to its score and fades all scores a little,
+     * so recent favourites rise and old ones drift down; only the top few are kept.
+     */
+    fun usedReaction(emoji: String) {
+        val scores = reactionScores().mapValues { it.value * REACTION_DECAY }.toMutableMap()
+        scores[emoji] = (scores[emoji] ?: 0.0) + 1.0
+        val kept = scores.entries.filter { it.value >= 0.05 }.sortedByDescending { it.value }.take(24)
+        prefs.edit { putString(KEY_REACTION_SCORES, kept.joinToString("\n") { "${it.key}\t${it.value}" }) }
+    }
+
+    /** The six quick reactions: the user's own, or the most used topped up with theirs. */
+    fun quickReactions(): List<String> {
+        val custom = customReactions()
+        if (!reactionsByUse()) return custom
+        val used = reactionScores().entries.sortedByDescending { it.value }.map { it.key }
+        return (used + custom).distinct().take(DEFAULT_REACTIONS.size)
+    }
+
+    private fun reactionScores(): Map<String, Double> =
+        prefs.getString(KEY_REACTION_SCORES, "").orEmpty().split('\n').mapNotNull { line ->
+            val (emoji, score) = line.split('\t').takeIf { it.size == 2 } ?: return@mapNotNull null
+            score.toDoubleOrNull()?.let { emoji to it }
+        }.toMap()
+
+    companion object {
+        /** The quick reactions until the user picks their own. */
+        val DEFAULT_REACTIONS = listOf("👍", "❤️", "😂", "😮", "😢", "🙏")
+        private const val REACTION_DECAY = 0.9
+        private const val KEY_REACTIONS = "reactions"
+        private const val KEY_REACTIONS_BY_USE = "reactions_by_use"
+        private const val KEY_REACTION_SCORES = "reaction_scores"
+        private const val KEY_RECENT = "recent"
+        private const val KEY_SKIN_TONE = "skin_tone"
+        private const val MAX_RECENT = 32
     }
 }
 

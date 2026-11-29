@@ -351,7 +351,7 @@
     <string name="format_strikethrough">Strikethrough</string>
     <string name="format_monospace">Monospace</string>
     <string name="preferences_title">Preferences</string>
-    <string name="preferences_summary">Emoji skin tone, names from phone contacts</string>
+    <string name="preferences_summary">Chats, media, notifications, privacy, links and wallpaper</string>
     <string name="preferences_emoji">Emoji</string>
     <string name="preferences_skin_tone">Default skin tone</string>
     <string name="preferences_skin_tone_summary">For emoji that come in skin tones. Long-press an emoji in the picker to choose a different one for it.</string>

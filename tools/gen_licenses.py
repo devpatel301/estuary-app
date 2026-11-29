@@ -18,7 +18,7 @@ OUT = os.path.join(ROOT, 'app', 'src', 'main', 'assets', 'licenses.json')
 LICENSE_FILE = re.compile(r'^(licen[cs]e|copying|notice|copyright)', re.I)
 
 ANDROID = [
-    ('AndroidX (Activity, Annotation, Browser, CameraX, Compose, Core, Emoji2, Lifecycle, Media3, Navigation 3)', 'Apache-2.0', 'https://developer.android.com/jetpack/androidx'),
+    ('AndroidX (Activity, Annotation, Biometric, Browser, CameraX, Compose, Core, Emoji2, Fragment, Lifecycle, Media3, Navigation 3)', 'Apache-2.0', 'https://developer.android.com/jetpack/androidx'),
     ('Kotlin standard library and kotlinx.coroutines', 'Apache-2.0', 'https://github.com/Kotlin/kotlinx.coroutines'),
     ('Coil', 'Apache-2.0', 'https://github.com/coil-kt/coil'),
     ('ZXing', 'Apache-2.0', 'https://github.com/zxing/zxing'),

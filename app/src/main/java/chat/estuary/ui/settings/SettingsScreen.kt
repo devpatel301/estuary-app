@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
@@ -151,6 +152,8 @@ fun SettingsScreen(
     onOpenProfile: (accountId: String, network: NetworkKind) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
     onOpenPrivacy: (accountId: String, network: NetworkKind) -> Unit = { _, _ -> },
+    /** Matrix: the account's notification settings. */
+    onOpenNotifications: (accountId: String) -> Unit = {},
     onOpenStarred: () -> Unit = {},
     onOpenAbout: () -> Unit = {},
     onOpenPreferences: () -> Unit = {},
@@ -197,6 +200,7 @@ fun SettingsScreen(
                         onSecurity = { onOpenSecurity(account.id) },
                         onProfile = { onOpenProfile(account.id, account.network) },
                         onPrivacy = { onOpenPrivacy(account.id, account.network) },
+                        onNotifications = { onOpenNotifications(account.id) },
                         onSignOut = { confirmSignOut = account.id },
                     )
                 }
@@ -316,6 +320,7 @@ internal fun PhoneContactsRow() {
 }
 
 /** An account in one line (avatar, name, network and status); tap to show details and actions. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AccountRow(
     account: Account,
@@ -328,6 +333,7 @@ private fun AccountRow(
     onSignOut: () -> Unit,
     onProfile: () -> Unit = {},
     onPrivacy: () -> Unit = {},
+    onNotifications: () -> Unit = {},
 ) {
     val chevron by animateFloatAsState(if (expanded) 180f else 0f, label = "chevron")
     val app = LocalContext.current.applicationContext as EstuaryApplication
@@ -396,9 +402,9 @@ private fun AccountRow(
                     }
                 }
                 Detail(stringResource(R.string.settings_connection), connectionLabel(account.connection))
-                Row(
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    itemVerticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(top = 4.dp),
                 ) {
                     if (account.connection !is ConnectionState.SignedOut) {
@@ -418,6 +424,13 @@ private fun AccountRow(
                             Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(stringResource(R.string.settings_security))
+                        }
+                        if (account.connection !is ConnectionState.SignedOut) {
+                            TextButton(onClick = onNotifications) {
+                                Icon(Icons.Default.Notifications, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.matrix_notif_title))
+                            }
                         }
                     }
                     if (account.network == NetworkKind.WHATS_APP && account.connection is ConnectionState.SignedOut) {

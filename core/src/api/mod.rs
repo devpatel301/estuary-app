@@ -8,6 +8,7 @@
 //! - Only the unified types in [`types`] cross the boundary, never backend types.
 
 pub(crate) mod chat_info;
+pub(crate) mod matrix_account;
 mod matrix_login;
 mod media_extra;
 pub(crate) mod references_extra;
@@ -34,6 +35,7 @@ use self::types::{
     MessageSearchPage, NewRoom, PersonResult, QrMatrix, SpaceListListener, WhatsAppLinkListener,
 };
 pub use self::{
+    matrix_account::MatrixQrLogin,
     matrix_login::MatrixLogin,
     security::{IdentityReset, MatrixSecurity, MatrixVerification},
     space::SpaceView,
@@ -459,7 +461,8 @@ impl EstuaryCore {
     }
 
     /// Tells `listener` whenever another session of a Matrix account asks to verify this
-    /// device.
+    /// device, or another person asks to verify the user
+    /// ([`MatrixVerification::other_user_id`] tells which).
     pub fn subscribe_verification_requests(
         &self,
         listener: Arc<dyn types::IncomingVerificationListener>,
@@ -474,10 +477,10 @@ impl EstuaryCore {
                         let matrix = n
                             .as_any()
                             .downcast_ref::<crate::networks::matrix::MatrixNetwork>()?;
-                        let id = n.id().to_string();
+                        let network = n.clone();
                         Some(
                             crate::util::broadcast_stream(matrix.verification_requests())
-                                .map(move |request| (id.clone(), request))
+                                .map(move |request| (network.clone(), request))
                                 .boxed(),
                         )
                     }));
@@ -487,8 +490,17 @@ impl EstuaryCore {
                             if changed.is_err() { return; }
                             break;
                         }
-                        Some((account, request)) = requests.next() => {
-                            listener.on_request(account, MatrixVerification::new(request));
+                        Some((network, request)) = requests.next() => {
+                            let Some(matrix) = network
+                                .as_any()
+                                .downcast_ref::<crate::networks::matrix::MatrixNetwork>()
+                            else {
+                                continue;
+                            };
+                            listener.on_request(
+                                network.id().to_string(),
+                                matrix.follow_verification(request),
+                            );
                         }
                     }
                 }

@@ -17,26 +17,32 @@ import chat.estuary.core.MatrixVerification
 import chat.estuary.core.verificationRequests
 
 /**
- * Asks whether to verify this device when another of the user's Matrix sessions requests it;
- * [onOpen] shows the verification screen for that account.
+ * Asks whether to verify when another of the user's Matrix sessions requests it, or another
+ * person does; [onOpen] shows the verification screen for that account (and person: their user
+ * ID, `null` for the user's own sessions).
  */
 @Composable
-fun IncomingVerificationPrompt(onOpen: (accountId: String) -> Unit) {
+fun IncomingVerificationPrompt(onOpen: (accountId: String, otherUserId: String?) -> Unit) {
     val app = LocalContext.current.applicationContext as EstuaryApplication
     var request by remember { mutableStateOf<Pair<String, MatrixVerification>?>(null) }
     LaunchedEffect(app) {
         app.core.get().verificationRequests().collect { request = it }
     }
     val current = request ?: return
+    val other = remember(current) { current.second.otherUserId() }
     AlertDialog(
         onDismissRequest = {},
         title = { Text(stringResource(R.string.security_request_title)) },
-        text = { Text(stringResource(R.string.security_request_body)) },
+        text = {
+            Text(
+                if (other == null) stringResource(R.string.security_request_body) else stringResource(R.string.matrix_request_user_body, other),
+            )
+        },
         confirmButton = {
             TextButton(onClick = {
                 app.pendingVerification.value = current
                 request = null
-                onOpen(current.first)
+                onOpen(current.first, other)
             }) { Text(stringResource(R.string.security_start)) }
         },
         dismissButton = {

@@ -1027,6 +1027,10 @@ impl WhatsAppNetwork {
                 };
                 // Mentions the user, or answers one of their messages.
                 let is_mention = mentions_me || reply_to.as_ref().is_some_and(|r| r.from_me);
+                // The chat list's @ mark, until the chat is read.
+                if is_mention && !source.is_from_me {
+                    self.store.add_mention(&chat).await?;
+                }
                 let notify = (!source.is_from_me
                     && !matches!(
                         body,
@@ -3074,6 +3078,7 @@ fn bare_summary(account_id: &Arc<str>, jid: &str, name: &str) -> ChatSummary {
         is_marked_unread: false,
         is_favourite: false,
         is_low_priority: false,
+        is_muted: false,
         preview: None,
         invite: None,
     }
@@ -3146,10 +3151,13 @@ pub(crate) fn chat_summary(account_id: &Arc<str>, row: ChatRow) -> ChatSummary {
         is_direct: !row.is_group,
         last_activity_ms: row.last_activity_ms.and_then(|ms| u64::try_from(ms).ok()),
         unread_count: row.unread_count,
-        mention_count: 0,
+        mention_count: row.mentions,
         is_marked_unread: row.marked_unread,
         is_favourite: row.pinned,
         is_low_priority: row.archived,
+        is_muted: row
+            .muted_until_ms
+            .is_some_and(|until| until < 0 || until > chrono::Utc::now().timestamp_millis()),
         preview,
         invite: None,
     }

@@ -38,15 +38,19 @@ import chat.estuary.core.ChatRef
 import chat.estuary.core.CoreException
 import chat.estuary.core.NetworkKind
 import chat.estuary.core.UserInfo
+import chat.estuary.core.UserTrust
 import chat.estuary.core.userMessage
 import chat.estuary.notifications.ChatTarget
 import chat.estuary.ui.chatinfo.roleLabel
 import chat.estuary.ui.common.InitialsAvatar
+import chat.estuary.ui.matrix.TrustBadge
+import chat.estuary.ui.matrix.needsAction
 import kotlinx.coroutines.launch
 
 /**
  * A chat member's profile: picture, name, ID or number, About / status and their role here, with
- * Message (their direct chat), Mention, Copy ID and Block.
+ * Message (their direct chat), Mention, Copy ID and Block. Matrix: also whether they are
+ * verified, and [onVerify] (when given) to verify them.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -57,6 +61,7 @@ fun UserProfileSheet(
     avatarUrl: String?,
     onDismiss: () -> Unit,
     onMention: (() -> Unit)? = null,
+    onVerify: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as EstuaryApplication
@@ -73,6 +78,15 @@ fun UserProfileSheet(
     }
     val shownName = info?.name ?: name ?: userId
     val whatsApp = chat.network == NetworkKind.WHATS_APP
+    var trust by remember { mutableStateOf<UserTrust?>(null) }
+    LaunchedEffect(userId) {
+        if (whatsApp) return@LaunchedEffect
+        trust = try {
+            app.core.get().matrixUserTrust(chat.accountId, userId)
+        } catch (_: CoreException) {
+            null
+        }
+    }
     val toast = { text: String -> Toast.makeText(context, text, Toast.LENGTH_SHORT).show() }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -86,6 +100,7 @@ fun UserProfileSheet(
             address?.let {
                 Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            trust?.takeIf { it != UserTrust.YOURSELF }?.let { TrustBadge(it) }
             info?.role?.let { role -> roleLabel(role, chat.network) }?.let { label ->
                 val level = info?.level?.takeIf { !whatsApp }
                 Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
@@ -124,6 +139,12 @@ fun UserProfileSheet(
                         onMention()
                         onDismiss()
                     }) { Text(stringResource(R.string.profile_mention)) }
+                }
+                if (onVerify != null && trust?.needsAction == true) {
+                    OutlinedButton(onClick = {
+                        onDismiss()
+                        onVerify()
+                    }) { Text(stringResource(R.string.matrix_verify)) }
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {

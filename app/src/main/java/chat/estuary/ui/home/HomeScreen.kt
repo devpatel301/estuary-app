@@ -42,6 +42,7 @@ import chat.estuary.R
 import chat.estuary.core.EstuaryCore
 import chat.estuary.core.ChatRef
 import chat.estuary.core.ChatSummary
+import chat.estuary.prefs.StartTab
 import chat.estuary.ui.common.coreViewModel
 import chat.estuary.ui.inbox.ChatsTab
 import chat.estuary.ui.inbox.InboxViewModel
@@ -70,8 +71,15 @@ fun HomeScreen(
     val context = LocalContext.current
     val inbox = coreViewModel { InboxViewModel(it) }
     val inboxState by inbox.state.collectAsStateWithLifecycle()
-    val core by produceState<EstuaryCore?>(null) { value = (context.applicationContext as EstuaryApplication).core.get() }
-    var tab by rememberSaveable { mutableStateOf(HomeTab.Chats) }
+    val app = context.applicationContext as EstuaryApplication
+    val core by produceState<EstuaryCore?>(null) { value = app.core.get() }
+    // The tab the app opens on (Settings › Preferences › Start-up); back leads to it.
+    val prefs by app.prefs.prefs.collectAsStateWithLifecycle()
+    val home = when (prefs.startTab) {
+        StartTab.Chats -> HomeTab.Chats
+        StartTab.Spaces -> HomeTab.Spaces
+    }
+    var tab by rememberSaveable { mutableStateOf(home) }
     // One account's spaces only (the Chats tab's account is in the inbox view model).
     var spacesAccount by rememberSaveable { mutableStateOf<String?>(null) }
     // The tab just filtered to one account shows a cross that undoes it, until another tab opens.
@@ -113,8 +121,8 @@ fun HomeScreen(
     LaunchedEffect(inbox) {
         inbox.messages.collect { snackbar.showSnackbar(it) }
     }
-    // Back from another tab returns to Chats; from Chats it leaves the app.
-    BackHandler(enabled = tab != HomeTab.Chats) { selectTab(HomeTab.Chats) }
+    // Back from another tab returns to the start tab; from there it leaves the app.
+    BackHandler(enabled = tab != home) { selectTab(home) }
 
     Box(modifier.fillMaxSize()) {
         when (tab) {

@@ -134,6 +134,7 @@ import chat.estuary.notifications.BubbleResult
 import chat.estuary.notifications.ChatTarget
 import chat.estuary.notifications.NotificationLine
 import chat.estuary.ui.common.InitialsAvatar
+import chat.estuary.privacy.LockedChatGate
 import chat.estuary.ui.common.chatTitleStyle
 import chat.estuary.ui.common.coreViewModel
 import chat.estuary.ui.common.formatDateDivider
@@ -178,22 +179,28 @@ fun TimelineScreen(
     onOpenInfo: (() -> Unit)? = null,
     /** Matrix: the room's list of threads. */
     onOpenThreads: (() -> Unit)? = null,
+    /** Matrix: verify a person (from their profile): their user ID and name. */
+    onVerifyUser: ((userId: String, name: String?) -> Unit)? = null,
 ) {
     val prefs by (LocalContext.current.applicationContext as EstuaryApplication).prefs.prefs.collectAsStateWithLifecycle()
-    // Privacy: keyboards don't learn from the composer, search, captions, … of the chat.
-    IncognitoKeyboard(enabled = prefs.incognitoKeyboard) {
-        TimelineContent(
-            chat = chat,
-            name = name,
-            isDirect = isDirect,
-            onBack = onBack,
-            modifier = modifier,
-            inBubble = inBubble,
-            threadRoot = threadRoot,
-            onOpenThread = onOpenThread,
-            onOpenInfo = onOpenInfo,
-            onOpenThreads = onOpenThreads,
-        )
+    // A locked chat asks first (opened from a notification, shortcut, link or bubble).
+    LockedChatGate(chat) {
+        // Privacy: keyboards don't learn from the composer, search, captions, … of the chat.
+        IncognitoKeyboard(enabled = prefs.incognitoKeyboard) {
+            TimelineContent(
+                chat = chat,
+                name = name,
+                isDirect = isDirect,
+                onBack = onBack,
+                modifier = modifier,
+                inBubble = inBubble,
+                threadRoot = threadRoot,
+                onOpenThread = onOpenThread,
+                onOpenInfo = onOpenInfo,
+                onOpenThreads = onOpenThreads,
+                onVerifyUser = onVerifyUser,
+            )
+        }
     }
 }
 
@@ -210,6 +217,7 @@ private fun TimelineContent(
     onOpenThread: ((String) -> Unit)?,
     onOpenInfo: (() -> Unit)?,
     onOpenThreads: (() -> Unit)?,
+    onVerifyUser: ((userId: String, name: String?) -> Unit)?,
 ) {
     val prefsStore = (LocalContext.current.applicationContext as EstuaryApplication).prefs
     val viewModel = coreViewModel(key = "timeline:${chat.accountId}:${chat.id}:${threadRoot.orEmpty()}") {
@@ -657,7 +665,14 @@ private fun TimelineContent(
         )
     }
     profile?.let { (id, personName, avatar) ->
-        UserProfileSheet(chat, id, personName, avatar, onDismiss = { profile = null })
+        UserProfileSheet(
+            chat,
+            id,
+            personName,
+            avatar,
+            onDismiss = { profile = null },
+            onVerify = onVerifyUser?.let { verify -> { verify(id, personName) } },
+        )
     }
 }
 

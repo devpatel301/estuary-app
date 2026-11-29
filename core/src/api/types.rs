@@ -40,6 +40,8 @@ pub struct ChatSummary {
     pub is_favourite: bool,
     /// Matrix: the low-priority tag. WhatsApp: archived.
     pub is_low_priority: bool,
+    /// Muted: no notifications (shown with a mark in the chat list).
+    pub is_muted: bool,
     pub preview: Option<ChatPreview>,
     /// Set while this is an invitation the user hasn't accepted or declined yet.
     pub invite: Option<ChatInvite>,
@@ -151,6 +153,9 @@ pub struct MatrixHomeserver {
     pub supports_password: bool,
     /// OAuth 2.0 via the Matrix Authentication Service (MAS).
     pub supports_oauth: bool,
+    /// Signing in with a QR code from another session
+    /// ([`crate::api::EstuaryCore::matrix_login_with_qr_code`]).
+    pub supports_qr_login: bool,
 }
 
 // --- Timeline ----------------------------------------------------------------------------------

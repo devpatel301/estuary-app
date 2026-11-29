@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import chat.estuary.ui.common.InitialsAvatar
 import androidx.compose.ui.window.Dialog
 import chat.estuary.ui.emoji.EmojiGrid
+import chat.estuary.ui.emoji.EmojiPrefs
 import chat.estuary.EstuaryApplication
 import chat.estuary.R
 import chat.estuary.core.ChatRef
@@ -68,7 +69,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Reactions offered first, like other messengers. */
-private val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "😮", "😢", "🙏")
 
 /** The plain text of a text message, for copying and editing. */
 fun TimelineEvent.plainText(): String? = when (val body = (content as? EventContent.Message)?.body) {
@@ -115,6 +115,10 @@ fun MessageActionsSheet(
     val editable = event.canEdit && sent && (event.content as? EventContent.Message)?.body.let {
         it is MessageBody.Text || it is MessageBody.Emote || it is MessageBody.Notice
     }
+    // The six quick reactions: the user's own or their most used (Settings › Preferences).
+    val emojiContext = LocalContext.current
+    val emojiPrefs = remember { EmojiPrefs(emojiContext) }
+    val quick = remember { emojiPrefs.quickReactions() }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.padding(bottom = 24.dp)) {
             if (sent) {
@@ -124,11 +128,15 @@ fun MessageActionsSheet(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                 ) {
                     val own = event.reactions.filter { it.isOwn }.map { it.key }.toSet()
-                    QUICK_REACTIONS.forEach { emoji ->
+                    quick.forEach { emoji ->
                         Surface(
                             shape = CircleShape,
                             color = if (emoji in own) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                            onClick = { onReact(emoji); onDismiss() },
+                            onClick = {
+                                if (emoji !in own) emojiPrefs.usedReaction(emoji)
+                                onReact(emoji)
+                                onDismiss()
+                            },
                         ) {
                             Text(emoji, fontSize = 26.sp, modifier = Modifier.padding(8.dp))
                         }
@@ -261,6 +269,7 @@ fun MessageActionsSheet(
     if (picking) {
         EmojiPickerDialog(onDismiss = { picking = false }) { emoji ->
             picking = false
+            emojiPrefs.usedReaction(emoji)
             onReact(emoji)
             onDismiss()
         }

@@ -3,7 +3,7 @@
 //! - [`MatrixSecurity`]: one account's verification and recovery state; verify this device by
 //!   entering the recovery key or with another session; set up or change recovery.
 //! - [`MatrixVerification`]: one emoji (SAS) verification with another of the user's sessions,
-//!   started here or there.
+//!   or with another person (see `matrix_account.rs`), started here or there.
 //!
 //! - [`IdentityReset`]: replaces the account's cryptographic identity, when every session and
 //!   the recovery key are lost (or the account never set one up). Needs the password or an
@@ -263,17 +263,28 @@ impl IdentityReset {
     }
 }
 
-/// One emoji verification between this device and another session of the user.
+/// One emoji verification between this device and another session of the user, or another
+/// person.
 #[derive(uniffi::Object)]
 pub struct MatrixVerification {
     request: VerificationRequest,
     sas: Arc<Mutex<Option<SasVerification>>>,
     phase: watch::Receiver<VerificationPhase>,
     _driver: AbortOnDrop<()>,
+    /// Kept while the verification lives (e.g. the chat it happens in stays subscribed).
+    _hold: Option<Box<dyn std::any::Any + Send + Sync>>,
 }
 
 impl MatrixVerification {
     pub(crate) fn new(request: VerificationRequest) -> Arc<Self> {
+        Self::holding(request, None)
+    }
+
+    /// Like [`Self::new`], keeping `hold` until the verification is dropped.
+    pub(crate) fn holding(
+        request: VerificationRequest,
+        hold: Option<Box<dyn std::any::Any + Send + Sync>>,
+    ) -> Arc<Self> {
         let initial = if request.we_started() {
             VerificationPhase::Waiting
         } else {
@@ -287,6 +298,7 @@ impl MatrixVerification {
             sas,
             phase,
             _driver: driver,
+            _hold: hold,
         })
     }
 
@@ -301,6 +313,11 @@ impl MatrixVerification {
 
 #[uniffi::export]
 impl MatrixVerification {
+    /// The other person's user ID, or `None` when verifying one of the user's own sessions.
+    pub fn other_user_id(&self) -> Option<String> {
+        (!self.request.is_self_verification()).then(|| self.request.other_user_id().to_string())
+    }
+
     /// Streams where the verification is.
     pub fn subscribe(&self, listener: Arc<dyn VerificationListener>) -> Arc<TaskHandle> {
         let mut phases = watch_stream(self.phase.clone());

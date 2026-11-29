@@ -137,15 +137,18 @@ class ChatNotifier(private val context: Context) {
         val chatIcon = chatIcon ?: avatarIcon(target.name, target.chat.id)
         val shortcut = target.pushShortcut(context, chatIcon)
 
+        // Settings › Preferences › Hide message text: who wrote, not what. The text is replaced
+        // here, as it is posted, so the setting applies to every update at once.
+        val hideText = (context.applicationContext as EstuaryApplication).prefs.current.hideNotificationText
+        val hidden = context.getString(R.string.prefs_notification_hidden_text)
+        val shown = if (hideText) lines.map { it.copy(text = hidden) } else lines
+
         val me = Person.Builder()
             .setName(context.getString(R.string.notification_you))
             .setKey(SELF_KEY)
             .build()
-        val style = NotificationCompat.MessagingStyle(me)
-            .setConversationTitle(if (target.isDirect) null else target.name)
-            .setGroupConversation(!target.isDirect)
-        for (line in lines) {
-            val sender = line.senderName?.let { name ->
+        val senders = shown.map { line ->
+            line.senderName?.let { name ->
                 if (target.isDirect) {
                     target.person(chatIcon)
                 } else {
@@ -156,7 +159,34 @@ class ChatNotifier(private val context: Context) {
                         .build()
                 }
             }
-            style.addMessage(line.text, line.timestampMs, sender)
+        }
+        // A new style per notification (a style belongs to the builder it is set on).
+        fun style(): NotificationCompat.MessagingStyle {
+            val style = NotificationCompat.MessagingStyle(me)
+                .setConversationTitle(if (target.isDirect) null else target.name)
+                .setGroupConversation(!target.isDirect)
+            shown.forEachIndexed { index, line -> style.addMessage(line.text, line.timestampMs, senders[index]) }
+            return style
+        }
+        val contentIntent = PendingIntent.getActivity(
+            context,
+            target.key.hashCode(),
+            target.openIntent(context),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        // What a lock screen that hides sensitive content shows instead: with the text hidden,
+        // the same (who wrote, "New message"); otherwise the system's own "contents hidden".
+        val publicVersion = if (!hideText) {
+            null
+        } else {
+            NotificationCompat.Builder(context, CHANNEL_MESSAGES)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setStyle(style())
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setContentIntent(contentIntent)
+                .setNumber(unreadCount)
+                .apply { shown.lastOrNull()?.let { setWhen(it.timestampMs) } }
+                .build()
         }
 
         val bubble = NotificationCompat.BubbleMetadata.Builder(
@@ -176,25 +206,19 @@ class ChatNotifier(private val context: Context) {
 
         val notification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
             .setSmallIcon(R.drawable.ic_notification)
-            .setStyle(style)
+            .setStyle(style())
             .setShortcutInfo(shortcut)
             .setLocusId(LocusIdCompat(target.key))
             .setBubbleMetadata(bubble)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setContentIntent(
-                PendingIntent.getActivity(
-                    context,
-                    target.key.hashCode(),
-                    target.openIntent(context),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                ),
-            )
+            .setContentIntent(contentIntent)
+            .setPublicVersion(publicVersion)
             .setAutoCancel(true)
             .setNumber(unreadCount)
             .setOnlyAlertOnce(silent)
             .setSilent(silent)
             .apply { if (!openBubble) actions(target).forEach(::addAction) }
-            .apply { lines.lastOrNull()?.let { setWhen(it.timestampMs) } }
+            .apply { shown.lastOrNull()?.let { setWhen(it.timestampMs) } }
             .build()
         try {
             manager.notify(target.key, NOTIFICATION_ID, notification)

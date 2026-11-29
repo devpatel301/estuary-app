@@ -259,6 +259,7 @@ private fun Preview(appearance: Appearance) {
             isMarkedUnread = false,
             isFavourite = false,
             isLowPriority = false,
+            isMuted = false,
             preview = ChatPreview(
                 senderName = null,
                 isOwn = false,

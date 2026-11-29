@@ -1,8 +1,11 @@
 package chat.estuary
 
+import chat.estuary.privacy.ChatLock
 import android.app.Application
 import chat.estuary.contacts.PhonebookSync
 import chat.estuary.prefs.AppPrefsStore
+import chat.estuary.prefs.CorePrefsSync
+import chat.estuary.privacy.AppLock
 import chat.estuary.core.ChatRef
 import chat.estuary.core.CoreHolder
 import chat.estuary.notifications.ChatNotifier
@@ -40,10 +43,17 @@ class EstuaryApplication : Application() {
     val voicePlayer: VoicePlayer by lazy { VoicePlayer(this) }
 
     /** Message notifications; run by [SyncService] while it is up. */
-    val messageNotifier: MessageNotifier by lazy { MessageNotifier(core, notifier, visibleChats, resources) }
+    val messageNotifier: MessageNotifier by lazy { MessageNotifier(core, notifier, visibleChats, resources, prefs, isLocked = { chatLock.isLocked(it) }) }
 
     /** Chat, media, notification, privacy and link preferences (Settings › Preferences). */
     val prefs: AppPrefsStore by lazy { AppPrefsStore(this) }
+
+    /** The app lock (Settings › Preferences › Privacy); created in [onCreate], on the main thread. */
+    lateinit var appLock: AppLock
+        private set
+
+    /** Chats that open only after unlocking (and leave the chat list and search). */
+    val chatLock: ChatLock by lazy { ChatLock(this) }
 
     /** Names from the phone's contacts for WhatsApp people. */
     val phonebook: PhonebookSync by lazy { PhonebookSync(this) }
@@ -119,7 +129,10 @@ class EstuaryApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         notifier.createChannels()
+        // Watches the process from the start: the app opens locked when the lock is on.
+        appLock = AppLock(this, prefs)
         phonebook.start(appScope)
+        CorePrefsSync(core, prefs).start(appScope)
         // Keep the connections open whenever there is an account (e.g. right after the first
         // sign-in). Starting it only works while the app is in the foreground; boot and the
         // system's restarts of the sticky service cover the rest.

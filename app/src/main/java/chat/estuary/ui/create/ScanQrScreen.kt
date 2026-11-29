@@ -70,6 +70,7 @@ import com.google.zxing.DecodeHintType
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.NotFoundException
 import com.google.zxing.PlanarYUVLuminanceSource
+import com.google.zxing.ResultMetadataType
 import com.google.zxing.common.HybridBinarizer
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -175,7 +176,7 @@ fun ScanQrScreen(onBack: () -> Unit, onOpenChat: (ChatSummary) -> Unit, modifier
             if (granted) {
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth().weight(1f)) {
                     CameraPreview(
-                        onCode = { viewModel.onScanned(it, unsupported, noAccount) },
+                        onCode = { viewModel.onScanned(it.text, unsupported, noAccount) },
                         modifier = Modifier.fillMaxSize(),
                     )
                     // A frame to aim with.
@@ -207,9 +208,12 @@ fun ScanQrScreen(onBack: () -> Unit, onOpenChat: (ChatSummary) -> Unit, modifier
     }
 }
 
+/** A QR code read by [CameraPreview]: its text, and its raw bytes when it holds binary data. */
+internal class ScannedCode(val text: String, val bytes: ByteArray?)
+
 /** The back camera's picture, with every frame checked for a QR code. */
 @Composable
-private fun CameraPreview(onCode: (String) -> Unit, modifier: Modifier = Modifier) {
+internal fun CameraPreview(onCode: (ScannedCode) -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val latest by rememberUpdatedState(onCode)
@@ -244,7 +248,7 @@ private fun CameraPreview(onCode: (String) -> Unit, modifier: Modifier = Modifie
 }
 
 /** Decodes QR codes from camera frames (the luminance plane is all ZXing needs). */
-private class QrAnalyzer(private val onCode: (String) -> Unit) : ImageAnalysis.Analyzer {
+private class QrAnalyzer(private val onCode: (ScannedCode) -> Unit) : ImageAnalysis.Analyzer {
     private val reader = MultiFormatReader().apply {
         setHints(mapOf(DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE)))
     }
@@ -256,7 +260,14 @@ private class QrAnalyzer(private val onCode: (String) -> Unit) : ImageAnalysis.A
             val data = ByteArray(buffer.remaining()).also(buffer::get)
             val source = PlanarYUVLuminanceSource(data, plane.rowStride, it.height, 0, 0, it.width, it.height, false)
             try {
-                onCode(reader.decodeWithState(BinaryBitmap(HybridBinarizer(source))).text)
+                val result = reader.decodeWithState(BinaryBitmap(HybridBinarizer(source)))
+                // Binary codes (e.g. Matrix sign-in codes) as they are: the text is only a guess
+                // at a character set.
+                val segments = (result.resultMetadata?.get(ResultMetadataType.BYTE_SEGMENTS) as? List<*>)
+                    ?.filterIsInstance<ByteArray>()
+                    ?.takeIf { it.isNotEmpty() }
+                val bytes = segments?.fold(ByteArray(0)) { all, segment -> all + segment }
+                onCode(ScannedCode(result.text, bytes))
             } catch (_: NotFoundException) {
                 // No code in this frame.
             } finally {

@@ -1,5 +1,12 @@
 package chat.estuary.ui.inbox
 
+import chat.estuary.prefs.SwipeAction
+import chat.estuary.privacy.ChatLock
+import chat.estuary.privacy.LockChatOption
+import chat.estuary.privacy.LockedChatsRow
+import chat.estuary.privacy.rememberChatLockAuth
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.saveable.rememberSaveable
 import chat.estuary.ui.common.chatNameStyle
 import kotlinx.coroutines.launch
 import androidx.compose.material.icons.filled.Notifications
@@ -156,7 +163,23 @@ fun ChatsTab(
                     body = stringResource(R.string.inbox_empty_hint).takeIf { state.filters.isEmpty() && state.account == null },
                 )
                 else -> {
-                    val (invites, joined) = remember(chats) { chats.partition { it.invite != null } }
+                    val (invites, everyJoined) = remember(chats) { chats.partition { it.invite != null } }
+                    // Locked chats go under their own row, shown once unlocked.
+                    val app = androidx.compose.ui.platform.LocalContext.current.applicationContext as EstuaryApplication
+                    val lockedKeys by app.chatLock.chats.collectAsState()
+                    val chatsUnlocked by app.chatLock.unlocked.collectAsState()
+                    val (lockedChats, joined) = remember(everyJoined, lockedKeys) {
+                        everyJoined.partition { ChatLock.key(it.chat) in lockedKeys }
+                    }
+                    var lockedOpen by rememberSaveable { mutableStateOf(false) }
+                    val showLocked = lockedOpen && chatsUnlocked
+                    val auth = rememberChatLockAuth()
+                    val openTitle = stringResource(R.string.chat_lock_prompt_open)
+                    // Swiping a chat, like mail (Settings › Preferences › Chats).
+                    val appPrefs by app.prefs.prefs.collectAsState()
+                    val swipe = { chat: ChatSummary, action: SwipeAction ->
+                        runSwipeAction(app, chat, action, onSetFavourite, onSetLowPriority)
+                    }
                     val listState = rememberLazyListState()
                     LoadMoreEffect(listState, enabled = state.hasMore, itemCount = chats.size, onLoadMore = onLoadMore)
                     LazyColumn(
@@ -178,13 +201,41 @@ fun ChatsTab(
                             }
                             item(key = "header:chats") { SectionHeader(stringResource(R.string.inbox_title)) }
                         }
+                        if (lockedChats.isNotEmpty()) {
+                            item(key = "locked:row") {
+                                LockedChatsRow(lockedChats.size, open = showLocked) {
+                                    when {
+                                        showLocked -> lockedOpen = false
+                                        chatsUnlocked -> lockedOpen = true
+                                        else -> auth(openTitle) {
+                                            app.chatLock.unlock()
+                                            lockedOpen = true
+                                        }
+                                    }
+                                }
+                            }
+                            if (showLocked) {
+                                items(lockedChats, key = { "locked:${it.chat.accountId}:${it.chat.id}" }) { chat ->
+                                    SwipeActionsRow(appPrefs.swipeLeft, appPrefs.swipeRight, { swipe(chat, it) }) {
+                                        ChatRow(
+                                            chat = chat,
+                                            selected = chat.chat == selectedChat,
+                                            onClick = { onOpenChat(chat) },
+                                            onLongClick = { optionsFor = chat },
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         items(joined, key = { "${it.chat.accountId}:${it.chat.id}" }) { chat ->
-                            ChatRow(
-                                chat = chat,
-                                selected = chat.chat == selectedChat,
-                                onClick = { onOpenChat(chat) },
-                                onLongClick = { optionsFor = chat },
-                            )
+                            SwipeActionsRow(appPrefs.swipeLeft, appPrefs.swipeRight, { swipe(chat, it) }) {
+                                ChatRow(
+                                    chat = chat,
+                                    selected = chat.chat == selectedChat,
+                                    onClick = { onOpenChat(chat) },
+                                    onLongClick = { optionsFor = chat },
+                                )
+                            }
                         }
                     }
                 }
@@ -333,6 +384,7 @@ private fun ChatOptionsSheet(
             )
             MarkUnreadOption(chat, onDismiss)
             MuteOption(chat, whatsApp)
+            LockChatOption(chat.chat, onDismiss)
         }
     }
 }
@@ -468,6 +520,7 @@ private fun ChatsTabPreview() {
         isMarkedUnread = false,
         isFavourite = false,
         isLowPriority = false,
+        isMuted = false,
         preview = ChatPreview(
             senderName = "Alice",
             isOwn = false,

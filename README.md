@@ -9,7 +9,7 @@ device. There are no bridges and no hosted service.
 - **Bridge:** [UniFFI](https://mozilla.github.io/uniffi-rs/) generates the Kotlin bindings from the
   Rust core at build time. The core exposes its own small unified API (no `matrix-sdk-ffi`).
 
-> **Status: 0.1.1 (shared as an APK; upgrades 0.1 in place).** Package `chat.estuary`, arm64 phones,
+> **Status: 0.2.0 (shared as an APK; upgrades 0.1 and 0.1.1 in place).** Package `chat.estuary`, arm64 phones,
 > Android 12+. Several accounts on several networks: Matrix (OAuth or password) and WhatsApp
 > (linked as a device with a pairing code or QR code), in one inbox with spaces and communities,
 > search, rich messaging (media, voice, polls, reactions, replies, threads, mentions, edits,
@@ -28,6 +28,8 @@ core/                   estuary-core: the Rust core (cdylib libestuary_core.so)
     mod.rs              EstuaryCore, CoreConfig, accounts/inbox/spaces streams, search, start chat
     types.rs            unified types (Account, ChatSummary, TimelineItem, …) and listener traits
     matrix_login.rs     MatrixLogin: password and OAuth sign-in
+    matrix_account.rs   Matrix account extras: verifying people, sessions, QR sign-in,
+                        notification settings, keys file, leaving a space with its rooms
     whatsapp_link.rs    WhatsAppLink: linking by pairing code or QR code
     timeline.rs         ChatTimeline: subscribe, paginate, send, mark read
   src/accounts.rs       the account registry: every account of every network, one directory each
@@ -48,15 +50,20 @@ app/src/main/java/chat/estuary/
   core/                 CoreHolder (creates/starts the core), Flow adapters, Keystore key, OAuth config
   notifications/        conversation notifications, direct reply, shortcuts and bubbles
   BubbleActivity.kt     one chat inside an Android bubble
+  EstuaryActivity.kt    base of both activities: theme, app lock, link handling, FLAG_SECURE
+  prefs/                app preferences (Settings › Preferences), handed to the core where needed
+  privacy/              app lock (BiometricPrompt) and its lock screen
   ui/accounts/          welcome / add account (choose a network)
   ui/login/             Matrix: server → OAuth (Custom Tab) and/or password
+  ui/matrix/            Matrix account screens: verify a person, sessions, QR sign-in,
+                        notification settings, keys file, leave a space with its rooms
   ui/whatsapp/          WhatsApp linking: pairing code (default) or QR code
   ui/home/              the list pane: Chats / Spaces / Search tabs and the floating tab bar
   ui/inbox/             the Chats tab: paged inbox, invitations, filters, "New chat"
   ui/spaces/            spaces and the chats in them
   ui/search/            chat and message search
   ui/timeline/          chat bubbles, composer, "open as bubble"
-  ui/settings/          accounts (add, relink, sign out), diagnostics
+  ui/settings/          accounts (add, relink, sign out), preferences, appearance, diagnostics
   ui/navigation/        Navigation 3 back stacks (onboarding, main), adaptive list-detail layout
 ```
 
@@ -228,6 +235,22 @@ Settings › a Matrix account › Verification opens `ui/security/SecurityScreen
   **Set up encryption** for an account that never had a cross-signing identity: new keys, with
   the account password or an approval in the browser (MAS). The old key backup is deleted; set up
   recovery again afterwards.
+- **Sessions** (`ui/matrix/SessionsScreen.kt`, `networks/matrix/sessions.rs`): every device of the
+  account with its name, verification, and when and where (IP) the server last saw it, this one
+  first. Any session can be renamed. Other sessions are signed out with the account password
+  (user-interactive auth) on password accounts; OAuth (MAS) accounts open the server's account
+  page for that session (`account_management_uri`, action `org.matrix.session_end`) in the browser.
+- **Keys file** (`networks/matrix/keys.rs`): export this device's message keys to a file the user
+  picks (passphrase typed twice), or import such a file from any Matrix app. The core reads and
+  writes paths, so the file passes through the app's cache directory and is deleted at once.
+
+Verifying **other people** (`networks/matrix/trust.rs`): their profile sheet and a direct chat's
+info show whether they are verified, not verified or their identity changed (asked from the
+server each time). Verify starts an emoji comparison in the direct chat with them (made if there
+is none), on the same screen code as for the user's own sessions (`ui/matrix/VerifyUserScreen.kt`);
+the chat stays subscribed in sliding sync meanwhile so no step is missed. A changed identity can
+also be accepted without verifying. Requests from other people pop up like those from the user's
+own sessions.
 
 ### Messages
 
@@ -287,6 +310,8 @@ Settings › a Matrix account › Verification opens `ui/security/SecurityScreen
   (who may edit info, send and add people, approvals, disappearing messages). Members' roles are a
   choice (Admin, Moderator, Member or a custom power level), changeable only where allowed.
 - **Spaces and communities:** add and remove rooms (groups), create rooms in them, suggested rooms.
+  Leaving a Matrix space offers to leave the rooms in it (and its sub-spaces) too, preselecting
+  those in no other space of the user's.
 - **Messages:** threads (and a room's list of threads), mentions, forwarding and multi-select,
   drafts, pinned messages, retrying failed sends, edit history and (Matrix) view source, stars,
   delete for me, reply privately (WhatsApp quotes natively; Matrix links the message), link
@@ -316,6 +341,21 @@ Settings › a Matrix account › Verification opens `ui/security/SecurityScreen
   default or not, received media copied to the gallery once (optional), first-page previews of
   PDFs, WhatsApp round video notes and looping GIFs, view-once media (opened once where WhatsApp
   delivers it to linked devices; else "open on your phone").
+- **Chat list:** swipe a chat right or left for an action of your choice, like mail (read/unread,
+  archive, pin, mute; Preferences › Chats); a crossed-out bell and a quiet count on muted chats; an
+  @ badge for unread mentions (WhatsApp counts them too: messages that mention you or answer you).
+- **Locked chats:** lock a chat from its long-press menu: it leaves the list and search for a
+  "Locked chats" row, opens only after fingerprint, face or the screen lock (the app lock's
+  prompt; unlocked until the app goes to the background), and notifies as "Locked chat · New
+  message". Opened from a notification, shortcut, link or bubble, it asks first.
+- **Quick reactions:** the six offered first are yours to pick, or the ones you use most (each use
+  adds to an emoji's score while all scores fade a little; Preferences › Emoji).
+- **Links into the app:** `matrix:` URIs, `https://matrix.to/#/…`, `https://wa.me/…`,
+  `https://api.whatsapp.com/send?…`, `whatsapp://send?…`, WhatsApp group invites, and
+  `estuary://` followed by any of those (`estuary://matrix.to/#/@alice:example.org`,
+  `estuary://wa.me/91…`, `estuary://matrix/u/alice:example.org`) open the person, room, message
+  or chat (with WhatsApp's `text` in the composer). The web links aren't verified app links (we
+  don't own the domains): allow them under the app's "Open by default" settings.
 - **Chat looks:** a wallpaper (colour or picture, dimmed), swipe-to-reply on or off, Matrix room
   events shown or hidden.
 - **People:** tap a name for their profile (About / status, role, Message, Block). Long-press any
@@ -345,7 +385,10 @@ Notifications come from per-message events of the core (`subscribe_incoming`):
   downloaded once more so earlier mutes are known too).
 
 Chats can be muted from their long-press menu: Matrix stores it in the account's notification
-rules (other Matrix apps follow), WhatsApp syncs it to the phone. Tapping a message search result
+rules (other Matrix apps follow), WhatsApp syncs it to the phone. Settings › a Matrix account ›
+Notifications edits the account's push rules (`networks/matrix/notification_settings.rs`): all
+notifications on or off (the master rule), the default for one-to-one and group chats (all
+messages, or mentions and keywords; encrypted and unencrypted alike), @room mentions and keywords. Tapping a message search result
 opens the chat scrolled to that message (loading older messages as needed) and highlights it.
 
 `notifications/MessageNotifier.kt` keeps each chat's latest unread messages in one MessagingStyle
@@ -409,6 +452,12 @@ store through `rustls-platform-verifier`, which calls into the JVM:
   `core/OAuthClient.kt`. MAS requires the redirect scheme to be the reverse-DNS of `client_uri`;
   `https://estuary.example.com` is a **placeholder to replace with a domain we control before
   release**.
+- **QR code** (`networks/matrix/qr_login.rs`, MSC4108 and MSC4388 codes, matrix-sdk feature
+  `unstable-msc4388`): another signed-in session (Element X: Link new device) shows a QR code,
+  Estuary scans it (raw bytes from ZXing's byte segments), shows the two-digit check code to type
+  there, and the other session approves the sign-in and hands over the account's keys, so this
+  device starts out verified. The code names the homeserver; it must offer OAuth with the device
+  authorization grant (checked after scanning, with a clear message if not).
 - **Sessions** are saved (encrypted) after sign-in and every token refresh, restored at startup
   without network access, and deleted on sign-out or when the server revokes them.
 
@@ -496,7 +545,7 @@ already resolves, so nothing is compiled twice):
 
 | Crate | Version | License |
 |---|---|---|
-| matrix-sdk, matrix-sdk-ui | 0.20.0 | Apache-2.0 |
+| matrix-sdk, matrix-sdk-ui, matrix-sdk-base (identity states) | 0.20.0 | Apache-2.0 |
 | whatsapp-rust, whatsapp-rust-sqlite-storage (+ wacore, waproto, tokio transport) | 0.7.0 | MIT |
 | diesel, diesel_migrations (via the WhatsApp store) | 2.4.0 | MIT OR Apache-2.0 |
 | buffa (WhatsApp protobuf runtime, transitive) | 0.9.2 | Apache-2.0 |
@@ -530,8 +579,10 @@ Android (exact versions in `gradle/libs.versions.toml`):
 | org.rustls:rustls-platform-verifier | 0.2.0 | MIT OR Apache-2.0 |
 | Navigation 3 | 1.2.2 | Apache-2.0 |
 | Material 3 adaptive (navigation3) | 1.3.0 | Apache-2.0 |
-| AndroidX Lifecycle (incl. viewmodel-navigation3) | 2.11.1 | Apache-2.0 |
+| AndroidX Lifecycle (incl. process, viewmodel-navigation3) | 2.11.1 | Apache-2.0 |
 | AndroidX Browser (Custom Tabs) | 1.10.0 | Apache-2.0 |
+| AndroidX Biometric (app lock; 1.1.0 is the latest stable, 1.4.0 is a release candidate) | 1.1.0 | Apache-2.0 |
+| AndroidX Fragment (BiometricPrompt needs a FragmentActivity) | 1.9.1 | Apache-2.0 |
 | Compose BOM | 2026.02.01 | Apache-2.0 |
 | kotlinx-coroutines | 1.11.0 | Apache-2.0 |
 | material-color-utilities (MaterialKolor port, themes from a seed color) | 4.0.5 | MIT (upstream Apache-2.0) |
@@ -571,18 +622,43 @@ bumping it.
   aren't supported by whatsapp-rust 0.7.
 - **Notifications** need the service: if Android stops it (battery optimisation on, or a
   "force stop"), nothing arrives until the app is opened again.
-- **Not yet in 0.1.1:** a Preferences screen for the new chat, media, notification, privacy and link
-  options (they use their defaults: Enter adds a line, swipe-to-reply on, room events shown, large
-  emoji on, photos auto-download, videos and files on Wi-Fi, link previews sent), app lock and
-  screenshot blocking (`parked/privacy/AppLock.kt` waits for androidx.biometric), Matrix: verifying
-  other people, a sessions list, QR sign-in, global notification settings, key export/import and
-  leaving a space with its rooms; WhatsApp: one-to-one disappearing timers and the default timer
-  have core support but no screen yet.
+- **App lock:** on Android 12 the last screen can still show in recent apps (hiding it there needs
+  Android 13, or "Block screenshots").
+- **Matrix notification defaults** are "all messages" or "mentions and keywords": push rules have
+  no "off" per kind of chat (mention and keyword rules apply everywhere). Muting a chat, or turning
+  the whole account's notifications off, covers that.
+- **After 0.1.1:** Preferences for every option, app lock, screenshot blocking, and WhatsApp
+  disappearing timers for one-to-one chats — in the chat's info — and the default timer for new
+  chats, under Privacy.
 - **Skipped for weight or by the libraries:** WhatsApp favourite stickers (whatsapp-rust drops
   them), Lottie stickers, animated GIF/WebP on Matrix (first frame only), a sticker store, WhatsApp
   live locations (phone only).
 - **Search:** Matrix messages are searchable once they reached the device (see [Message search](#message-search)). Languages
   written without spaces (Chinese, Japanese, Thai) only match at the start of a run of text.
+
+## Roadmap
+
+Not built yet, roughly in the planned order:
+
+1. **Production:** an in-app "update available" check against the forge's releases (download and
+   install the signed APK), opt-in crash reports, a "what's new" screen.
+2. **Push notifications** (UnifiedPush or FCM) instead of the always-on service.
+3. **WhatsApp Status and Channels:** viewing and posting stories; browsing, following and reading
+   channels.
+4. **Calls:** voice and video (whatsapp-rust can't place WhatsApp calls; Matrix needs Element Call).
+5. **Chat export and storage management:** export a chat to a file, restore on a new phone, see and
+   clear media per chat.
+
+Later:
+
+- **WhatsApp:** live location, group events, broadcast lists, chat lists, sticker packs, usernames,
+  your own QR code, linked-devices list, business tools (quick replies, labels, catalogs),
+  transcription and translation, proxy.
+- **Matrix:** rich-text composer, slash commands (`/me`, `/shrug`, `/invite`), account management
+  (password, email and phone, deactivate), animated GIF/WebP, widgets.
+- **App-wide:** an option to show a chat with its space in the chat list (like WhatsApp groups
+  with their community), smoother emoji search in the composer, scheduled messages, app translations, per-chat notification sounds, home-screen
+  widgets, Android Auto, Wear OS, accessibility and tablet passes.
 
 ## Troubleshooting
 

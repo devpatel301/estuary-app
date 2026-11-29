@@ -37,7 +37,8 @@ use crate::{
 
 // One schema for a fresh 0.1 install. From here on migrations are append-only: add a new entry
 // at the end, never edit or insert before an existing one (stores past it would skip it).
-const MIGRATIONS: &[&str] = &[r"
+const MIGRATIONS: &[&str] = &[
+    r"
     CREATE TABLE chats (
         account_id TEXT NOT NULL,
         chat_id TEXT NOT NULL,
@@ -97,7 +98,12 @@ const MIGRATIONS: &[&str] = &[r"
         event_id TEXT NOT NULL,
         PRIMARY KEY (account_id, chat_id, event_id)
     ) WITHOUT ROWID;
-"];
+",
+    r"
+    -- 0.2.0: muted chats get a mark in the list.
+    ALTER TABLE chats ADD COLUMN is_muted INTEGER NOT NULL DEFAULT 0;
+",
+];
 
 /// Lets bursts of writes (initial sync, history import) settle before subscriptions query again.
 const REFRESH_DELAY: Duration = Duration::from_millis(100);
@@ -108,7 +114,7 @@ const MAX_SEARCH_PAGE: u32 = 200;
 const CHAT_COLUMNS: &str = "c.account_id, c.chat_id, c.network, c.name, c.avatar_url, \
                             c.is_direct, c.last_activity_ms, c.unread_count, c.mention_count, \
                             c.marked_unread, c.preview, c.invite, c.is_favourite, \
-                            c.is_low_priority";
+                            c.is_low_priority, c.is_muted";
 
 pub(crate) struct Inbox {
     db: Database,
@@ -511,9 +517,9 @@ async fn mirror(inbox: Arc<Inbox>, mut accounts: watch::Receiver<Vec<Arc<dyn Net
 const UPSERT_CHAT: &str = "INSERT OR REPLACE INTO chats (account_id, chat_id, network, name,
                                name_key, avatar_url, is_direct, last_activity_ms, unread_count,
                                mention_count, marked_unread, preview, invite, is_favourite,
-                               is_low_priority)
+                               is_low_priority, is_muted)
                            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                                   ?15)";
+                                   ?15, ?16)";
 
 fn upsert_chat(
     stmt: &mut rusqlite::CachedStatement<'_>,
@@ -536,6 +542,7 @@ fn upsert_chat(
         chat.invite.as_ref().map(to_json).transpose()?,
         chat.is_favourite,
         chat.is_low_priority,
+        chat.is_muted,
     ])
     .map(drop)
 }
@@ -708,6 +715,7 @@ fn chat_row(row: &Row<'_>) -> rusqlite::Result<ChatSummary> {
         invite: from_json(row.get(11)?),
         is_favourite: row.get(12)?,
         is_low_priority: row.get(13)?,
+        is_muted: row.get(14)?,
     })
 }
 
@@ -911,6 +919,7 @@ mod tests {
             is_marked_unread: false,
             is_favourite: false,
             is_low_priority: false,
+            is_muted: false,
             preview: Some(ChatPreview {
                 sender_name: Some("Zoë".to_owned()),
                 is_own: false,

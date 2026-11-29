@@ -55,6 +55,7 @@ impl MatrixLogin {
             url: details.url.clone(),
             supports_password: details.supports_password,
             supports_oauth: details.supports_oauth,
+            supports_qr_login: details.supports_qr_login,
         }
     }
 

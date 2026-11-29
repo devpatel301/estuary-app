@@ -3,10 +3,6 @@ package chat.estuary.ui.security
 import chat.estuary.core.IdentityResetAuth
 import chat.estuary.core.IdentityReset
 import android.content.ClipData
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -57,13 +53,14 @@ import chat.estuary.core.MatrixVerification
 import chat.estuary.core.NetworkKind
 import chat.estuary.core.RecoveryStatus
 import chat.estuary.core.SecurityState
-import chat.estuary.core.VerificationEmoji
 import chat.estuary.core.VerificationPhase
 import chat.estuary.core.phaseFlow
 import chat.estuary.core.stateFlow
 import chat.estuary.core.userMessage
 import chat.estuary.ui.common.AuthScaffold
 import chat.estuary.ui.common.coreViewModel
+import chat.estuary.ui.matrix.KeyFileSection
+import chat.estuary.ui.matrix.SasVerificationPanel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -221,10 +218,16 @@ class SecurityViewModel(
 
 /**
  * Verification and recovery of one Matrix account's device: verify it with the recovery key or
- * another session (emoji comparison), set up recovery, or change the recovery key.
+ * another session (emoji comparison), set up recovery, or change the recovery key. Also the way
+ * to the account's sessions ([onOpenSessions]) and to exporting or importing message keys.
  */
 @Composable
-fun SecurityScreen(accountId: String, onBack: () -> Unit, modifier: Modifier = Modifier) {
+fun SecurityScreen(
+    accountId: String,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    onOpenSessions: () -> Unit = {},
+) {
     val app = LocalContext.current.applicationContext as EstuaryApplication
     val viewModel = coreViewModel(key = "security:$accountId") { SecurityViewModel(it, accountId, app) }
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -257,6 +260,10 @@ fun SecurityScreen(accountId: String, onBack: () -> Unit, modifier: Modifier = M
                     ResetIdentityButton(state.busy, noIdentity = security.verification == DeviceVerification.UNKNOWN, viewModel)
                 }
                 RecoverySection(security, verified, state.busy, viewModel)
+                OutlinedButton(onClick = onOpenSessions, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.matrix_sessions_title))
+                }
+                KeyFileSection(accountId)
             }
         }
         state.error?.let {
@@ -333,7 +340,7 @@ private fun ResetAuth(auth: IdentityResetAuth, busy: Boolean, viewModel: Securit
 }
 
 @Composable
-private fun StatusLine(ok: Boolean, text: String) {
+internal fun StatusLine(ok: Boolean, text: String) {
     Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
         androidx.compose.foundation.layout.Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -443,65 +450,14 @@ private fun NewRecoveryKey(key: String, onSaved: () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Verification(phase: VerificationPhase, viewModel: SecurityViewModel) {
-    when (phase) {
-        VerificationPhase.Waiting -> {
-            CircularProgressIndicator()
-            Text(
-                stringResource(R.string.security_waiting),
-                style = MaterialTheme.typography.bodyLarge,
-                textAlign = TextAlign.Center,
-            )
-            TextButton(onClick = viewModel::closeVerification) { Text(stringResource(R.string.action_cancel)) }
-        }
-        VerificationPhase.Incoming -> {
-            Text(stringResource(R.string.security_incoming), style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
-            Button(onClick = viewModel::accept, modifier = Modifier.fillMaxWidth().height(52.dp)) {
-                Text(stringResource(R.string.security_start))
-            }
-            TextButton(onClick = viewModel::closeVerification) { Text(stringResource(R.string.invite_decline)) }
-        }
-        is VerificationPhase.CompareEmojis -> {
-            Text(stringResource(R.string.security_compare), style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                phase.emojis.forEach { EmojiCell(it) }
-            }
-            Button(onClick = viewModel::confirm, modifier = Modifier.fillMaxWidth().height(52.dp)) {
-                Text(stringResource(R.string.security_match))
-            }
-            OutlinedButton(onClick = viewModel::mismatch, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.security_no_match))
-            }
-        }
-        VerificationPhase.Confirmed -> {
-            CircularProgressIndicator()
-            Text(stringResource(R.string.security_confirmed), style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
-        }
-        VerificationPhase.Done -> {
-            StatusLine(ok = true, text = stringResource(R.string.security_done))
-            Button(onClick = viewModel::closeVerification, modifier = Modifier.fillMaxWidth().height(52.dp)) {
-                Text(stringResource(R.string.security_continue))
-            }
-        }
-        is VerificationPhase.Cancelled -> {
-            StatusLine(ok = false, text = stringResource(R.string.security_cancelled, phase.reason))
-            OutlinedButton(onClick = viewModel::closeVerification, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.security_continue))
-            }
-        }
-    }
-}
-
-@Composable
-private fun EmojiCell(emoji: VerificationEmoji) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(72.dp)) {
-        Text(emoji.symbol, fontSize = 40.sp)
-        Text(emoji.description, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center, maxLines = 1)
-    }
+    SasVerificationPanel(
+        phase = phase,
+        otherName = null,
+        onAccept = viewModel::accept,
+        onConfirm = viewModel::confirm,
+        onMismatch = viewModel::mismatch,
+        onClose = viewModel::closeVerification,
+    )
 }

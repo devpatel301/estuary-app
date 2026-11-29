@@ -1,5 +1,9 @@
 package chat.estuary.ui.inbox
 
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import chat.estuary.ui.common.chatNameStyle
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -280,22 +284,44 @@ private fun PreviewThumbnail(preview: ChatPreview, accountId: String) {
 private fun UnreadIndicator(chat: ChatSummary) {
     val count = chat.unreadCount.toInt()
     val colors = MaterialTheme.colorScheme
-    val text = when {
-        chat.mentionCount > 0u -> "@"
-        count > 0 -> if (count > 999) "999+" else count.toString()
-        chat.isMarkedUnread -> null
-        else -> return
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        // Muted: a crossed-out bell, and a quiet count.
+        if (chat.isMuted) {
+            Icon(
+                painterResource(R.drawable.ic_notifications_off),
+                contentDescription = stringResource(R.string.chat_muted),
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.padding(start = 6.dp).size(16.dp),
+            )
+        }
+        // Mentioned (or replied to) in an unread message.
+        if (chat.mentionCount > 0u) {
+            CountBadge("@", colors.primary, colors.onPrimary, stringResource(R.string.chat_mentioned))
+        }
+        val text = when {
+            count > 0 -> if (count > 999) "999+" else count.toString()
+            chat.isMarkedUnread -> null
+            else -> return@Row
+        }
+        val background = if (chat.isMuted) colors.outline else colors.primary
+        CountBadge(text, background, if (chat.isMuted) colors.surface else colors.onPrimary, null)
     }
+}
+
+/** A round badge with [text] (a dot when `null`). */
+@Composable
+private fun CountBadge(text: String?, background: Color, content: Color, description: String?) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .padding(start = 8.dp)
+            .padding(start = 6.dp)
             .then(if (text == null) Modifier.size(10.dp) else Modifier.height(20.dp).widthIn(min = 20.dp))
-            .background(colors.primary, CircleShape)
-            .padding(horizontal = if (text == null) 0.dp else 6.dp),
+            .background(background, CircleShape)
+            .padding(horizontal = if (text == null) 0.dp else 6.dp)
+            .then(if (description != null) Modifier.semantics { contentDescription = description } else Modifier),
     ) {
         if (text != null) {
-            Text(text, style = MaterialTheme.typography.labelSmall, color = colors.onPrimary, maxLines = 1)
+            Text(text, style = MaterialTheme.typography.labelSmall, color = content, maxLines = 1)
         }
     }
 }

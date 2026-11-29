@@ -81,6 +81,8 @@ import chat.estuary.core.NetworkKind
 import chat.estuary.core.NotificationLevel
 import chat.estuary.ui.common.InitialsAvatar
 import chat.estuary.ui.common.coreViewModel
+import chat.estuary.ui.matrix.LeaveSpaceDialog
+import chat.estuary.ui.matrix.PeerVerificationRow
 import kotlinx.coroutines.launch
 
 /** What the chat info screen can open. */
@@ -98,6 +100,8 @@ interface ChatInfoNavigation {
     fun starred(chat: ChatRef) {}
     /** Matrix: the room's threads. */
     fun threads(chat: ChatRef) {}
+    /** Matrix: verify [userId], the other person of a direct chat. */
+    fun verifyUser(accountId: String, userId: String, name: String) {}
     fun back()
     /** After leaving: back to the chat list. */
     fun left()
@@ -125,6 +129,7 @@ fun ChatInfoScreen(chat: ChatRef, nav: ChatInfoNavigation, modifier: Modifier = 
     var editing by remember { mutableStateOf(false) }
     var choosing by remember { mutableStateOf<Choice?>(null) }
     var confirm by remember { mutableStateOf<Confirm?>(null) }
+    var leavingSpace by remember { mutableStateOf(false) }
     val pickAvatar = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) viewModel.changeAvatar(context, uri)
     }
@@ -206,6 +211,14 @@ fun ChatInfoScreen(chat: ChatRef, nav: ChatInfoNavigation, modifier: Modifier = 
                             stringResource(R.string.ci_notifications),
                             notificationLabel(details.notifications),
                         ) { choosing = Choice.Notifications }
+                    }
+                }
+            }
+            val peer = details.peerId
+            if (details.isDirect && !whatsApp && peer != null) {
+                item {
+                    Card(null) {
+                        PeerVerificationRow(chat.accountId, peer) { nav.verifyUser(chat.accountId, peer, details.name) }
                     }
                 }
             }
@@ -295,6 +308,20 @@ fun ChatInfoScreen(chat: ChatRef, nav: ChatInfoNavigation, modifier: Modifier = 
                     }
                 }
             }
+            // A WhatsApp one-to-one chat's own disappearing-messages timer (groups have it above).
+            if (whatsApp && details.isDirect) {
+                item {
+                    Card(null) {
+                        InfoRow(
+                            painterIcon = R.drawable.ic_history,
+                            title = stringResource(R.string.ci_disappearing),
+                            subtitle = disappearingLabel(details.disappearingSeconds ?: 0u),
+                            enabled = !state.busy,
+                            onClick = { choosing = Choice.Disappearing },
+                        )
+                    }
+                }
+            }
             item {
                 Card(null) {
                     val peer = details.peerId
@@ -313,7 +340,10 @@ fun ChatInfoScreen(chat: ChatRef, nav: ChatInfoNavigation, modifier: Modifier = 
                             whatsApp -> R.string.space_leave_community
                             else -> R.string.space_leave
                         }
-                        InfoRow(Icons.Default.Star, stringResource(leave), danger = true) { confirm = Confirm.Leave }
+                        InfoRow(Icons.Default.Star, stringResource(leave), danger = true) {
+                            // A Matrix space can be left with the rooms in it.
+                            if (details.isSpace && !whatsApp) leavingSpace = true else confirm = Confirm.Leave
+                        }
                     }
                 }
             }
@@ -321,6 +351,12 @@ fun ChatInfoScreen(chat: ChatRef, nav: ChatInfoNavigation, modifier: Modifier = 
     }
 
     // Dialogs.
+    if (leavingSpace && details != null) {
+        LeaveSpaceDialog(chat, details.name, onDismiss = { leavingSpace = false }) {
+            leavingSpace = false
+            nav.left()
+        }
+    }
     if (editing && details != null) {
         EditDialog(details, onDismiss = { editing = false }) { name, topic ->
             editing = false

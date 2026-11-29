@@ -24,6 +24,23 @@ enum class AutoDownload {
 /** The tab the app opens on. */
 enum class StartTab { Chats, Spaces }
 
+/** What swiping a chat in the list does (like swiping mail in an email app). */
+enum class SwipeAction {
+    None,
+
+    /** Marks it read, or unread. */
+    ReadUnread,
+
+    /** Low priority (Matrix) / archive (WhatsApp), or back. */
+    Archive,
+
+    /** Favourite (Matrix) / pin (WhatsApp), or back. */
+    Pin,
+
+    /** Mutes it, or unmutes. */
+    Mute,
+}
+
 /**
  * The app's preferences that aren't about looks ([chat.estuary.ui.theme.Appearance]) or one
  * account. Per device. Read them through [AppPrefsStore.prefs]; change them with
@@ -75,6 +92,10 @@ data class AppPrefs(
 
     // --- Start-up and looks ---
     val startTab: StartTab = StartTab.Chats,
+    /** Swiping a chat to the right (towards the end). */
+    val swipeRight: SwipeAction = SwipeAction.ReadUnread,
+    /** Swiping a chat to the left (towards the start). */
+    val swipeLeft: SwipeAction = SwipeAction.Archive,
     /**
      * The chat background: `null` for none, `#RRGGBB` for a solid color, else the absolute path of
      * a picture in the app's storage (`filesDir/wallpaper/…`). Read it with [wallpaperColor] and
@@ -139,6 +160,10 @@ class AppPrefsStore(context: Context) {
             sendLinkPreviews = bool("send_link_previews", defaults.sendLinkPreviews),
             startTab = stored.getString("start_tab", null)
                 ?.let { name -> StartTab.entries.firstOrNull { it.name == name } } ?: defaults.startTab,
+            swipeRight = stored.getString("swipe_right", null)
+                ?.let { name -> SwipeAction.entries.firstOrNull { it.name == name } } ?: defaults.swipeRight,
+            swipeLeft = stored.getString("swipe_left", null)
+                ?.let { name -> SwipeAction.entries.firstOrNull { it.name == name } } ?: defaults.swipeLeft,
             wallpaper = stored.getString("wallpaper", null),
             wallpaperDim = stored.getFloat("wallpaper_dim", defaults.wallpaperDim),
         )
@@ -164,6 +189,8 @@ class AppPrefsStore(context: Context) {
         putBoolean("links_in_app", p.linksInApp)
         putBoolean("send_link_previews", p.sendLinkPreviews)
         putString("start_tab", p.startTab.name)
+        putString("swipe_right", p.swipeRight.name)
+        putString("swipe_left", p.swipeLeft.name)
         if (p.wallpaper == null) remove("wallpaper") else putString("wallpaper", p.wallpaper)
         putFloat("wallpaper_dim", p.wallpaperDim)
     }

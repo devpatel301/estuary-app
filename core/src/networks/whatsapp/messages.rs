@@ -192,6 +192,10 @@ const MIGRATIONS: &[&str] = &[
     -- Forwarded messages: WhatsApp's forwarding score (how often it was forwarded), 0 if not.
     ALTER TABLE messages ADD COLUMN forwarded INTEGER NOT NULL DEFAULT 0;
 ",
+    r"
+    -- 0.2.0: unread messages that mention the user (or answer them), for the chat list's @ mark.
+    ALTER TABLE chats ADD COLUMN unread_mentions INTEGER NOT NULL DEFAULT 0;
+",
 ];
 
 /// The link preview a text message came with.
@@ -499,6 +503,10 @@ pub(crate) struct ChatRow {
     pub(crate) pinned: bool,
     pub(crate) archived: bool,
     pub(crate) marked_unread: bool,
+    /// Unread messages that mention the user.
+    pub(crate) mentions: u32,
+    /// Muted until then (-1: for good), if muted at all.
+    pub(crate) muted_until_ms: Option<i64>,
     pub(crate) latest: Option<MessageRow>,
 }
 
@@ -2111,6 +2119,21 @@ pub(crate) const META_DEFAULT_TIMER: &str = "default_timer";
 impl MessageStore {
     /// The disappearing-messages timer of `chat` (seconds, 0: off) and when it was set (Unix
     /// ms); `None` if nothing is known about it.
+    /// Counts an unread message in [chat] that mentions the user (cleared when the chat is read).
+    pub(crate) async fn add_mention(&self, chat: &str) -> Result<(), CoreError> {
+        let jid = chat.to_owned();
+        self.db
+            .call(move |conn| {
+                conn.execute(
+                    "UPDATE chats SET unread_mentions = unread_mentions + 1 WHERE jid = ?1",
+                    [jid],
+                )
+            })
+            .await?;
+        self.changed(chat);
+        Ok(())
+    }
+
     pub(crate) async fn chat_timer(&self, chat: &str) -> Result<Option<(u32, i64)>, CoreError> {
         let key = timer_key(chat);
         self.db
@@ -2318,7 +2341,8 @@ const CHAT_QUERY: &str =
                                  (SELECT i.wire FROM identities i
                                   WHERE i.id = c.jid AND i.wire LIKE '%@s.whatsapp.net' LIMIT 1),
                                  c.is_group, c.last_activity_ms, c.unread_count, c.pinned,
-                                 c.archived, c.marked_unread
+                                 c.archived, c.marked_unread, c.unread_mentions,
+                                 (SELECT u.until_ms FROM mutes u WHERE u.chat = c.jid)
                           FROM chats c LEFT JOIN contacts k ON k.jid = c.jid";
 
 const MESSAGE_QUERY: &str = "SELECT m.rowid, m.id, m.sender,
@@ -2615,8 +2639,8 @@ fn clear_unread(conn: &Connection, chat: &str) -> rusqlite::Result<bool> {
         [chat],
     )?;
     let changed = conn.execute(
-        "UPDATE chats SET unread_count = 0, marked_unread = 0
-         WHERE jid = ?1 AND (unread_count > 0 OR marked_unread)",
+        "UPDATE chats SET unread_count = 0, marked_unread = 0, unread_mentions = 0
+         WHERE jid = ?1 AND (unread_count > 0 OR marked_unread OR unread_mentions > 0)",
         [chat],
     )?;
     Ok(changed > 0)
@@ -2633,6 +2657,8 @@ fn chat_row(row: &Row<'_>) -> rusqlite::Result<ChatRow> {
         pinned: row.get(6)?,
         archived: row.get(7)?,
         marked_unread: row.get(8)?,
+        mentions: row.get(9)?,
+        muted_until_ms: row.get(10)?,
         latest: None,
     })
 }

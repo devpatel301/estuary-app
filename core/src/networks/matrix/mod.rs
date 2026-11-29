@@ -13,18 +13,24 @@ mod address;
 mod convert;
 mod extras;
 mod index;
+pub(crate) mod keys;
+mod leave_space;
 pub(crate) mod login;
 mod message_info;
+mod notification_settings;
 mod notify;
 mod outgoing;
 mod pins;
+pub(crate) mod qr_login;
 mod reads;
 pub(crate) mod references;
 mod session;
+pub(crate) mod sessions;
 mod settings;
 mod space;
 mod subscriptions;
 mod timeline;
+mod trust;
 
 use std::{path::Path, pin::pin, sync::Arc, time::Duration};
 
@@ -200,7 +206,7 @@ pub(crate) struct MatrixNetwork {
     spaces: watch::Receiver<Option<Vec<NetworkSpace>>>,
     space_service: Arc<SpaceService>,
     index: MessageIndex,
-    /// Verification requests from the user's other sessions.
+    /// Verification requests from the user's other sessions and from other people.
     verification_requests: broadcast::Sender<VerificationRequest>,
     /// New messages to notify.
     incoming: broadcast::Sender<crate::api::types::IncomingMessage>,
@@ -209,6 +215,8 @@ pub(crate) struct MatrixNetwork {
     account: watch::Receiver<Account>,
     /// Rooms with an open timeline, subscribed in sliding sync (for their pinned messages).
     subscriptions: Arc<subscriptions::RoomSubscriptions>,
+    /// The account's push rules for the notification settings screen, made on first use.
+    push_settings: tokio::sync::OnceCell<matrix_sdk::notification_settings::NotificationSettings>,
     _tasks: Vec<AbortOnDrop<()>>,
 }
 
@@ -227,8 +235,10 @@ impl MatrixNetwork {
         let index = MessageIndex::open(handle.dir().join(index::SEARCH_DB)).await?;
         let space_service = Arc::new(SpaceService::new(client.clone()).await);
 
-        // Another session of the user asks to verify this one (e.g. "verify this session").
+        // Another session of the user asks to verify this one (e.g. "verify this session"), or
+        // another person asks to verify the user (see `trust`).
         let (verification_requests, _) = broadcast::channel(8);
+        trust::forward_incoming(&client, verification_requests.clone());
         let requests = verification_requests.clone();
         client.add_event_handler(
             move |event: ToDeviceKeyVerificationRequestEvent, client: Client| {
@@ -284,6 +294,7 @@ impl MatrixNetwork {
 
         Ok(Arc::new(Self {
             subscriptions,
+            push_settings: tokio::sync::OnceCell::new(),
             handle,
             client,
             sync_service,
@@ -929,7 +940,8 @@ impl MatrixNetwork {
         &self.client
     }
 
-    /// Verification requests from the user's other sessions, from now on.
+    /// Verification requests from the user's other sessions and from other people, from now
+    /// on.
     pub(crate) fn verification_requests(&self) -> broadcast::Receiver<VerificationRequest> {
         self.verification_requests.subscribe()
     }
@@ -1082,6 +1094,10 @@ async fn chat_summary(room: &Room, account_id: &Arc<str>) -> ChatSummary {
         is_marked_unread: room.is_marked_unread(),
         is_favourite: room.is_favourite(),
         is_low_priority: room.is_low_priority(),
+        is_muted: matches!(
+            room.cached_user_defined_notification_mode(),
+            Some(matrix_sdk::notification_settings::RoomNotificationMode::Mute)
+        ),
         preview,
         invite: invite_details(room).await,
     }

@@ -2,25 +2,19 @@ package chat.estuary
 
 import android.content.Intent
 import android.os.Bundle
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import chat.estuary.core.OAuthClient
+import chat.estuary.links.DeepLinks
 import chat.estuary.notifications.ChatTarget
 import chat.estuary.share.sharePayloadFrom
 import chat.estuary.ui.EstuaryApp
-import chat.estuary.ui.theme.EstuaryTheme
 
-class MainActivity : ComponentActivity() {
+class MainActivity : EstuaryActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         if (savedInstanceState == null) handleIntent(intent)
-        setContent {
-            EstuaryTheme {
-                EstuaryApp()
-            }
-        }
+        setAppContent { EstuaryApp() }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -29,7 +23,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
-        val app = application as EstuaryApplication
         // A notification or conversation shortcut asks for a chat.
         ChatTarget.from(intent)?.let {
             app.requestOpenChat(it)
@@ -44,6 +37,9 @@ class MainActivity : ComponentActivity() {
         val uri = intent?.data ?: return
         if (uri.scheme == OAuthClient.REDIRECT_SCHEME) {
             app.core.deliverOAuthRedirect(uri)
+            return
         }
+        // Matrix, WhatsApp and estuary:// links from other apps and the browser.
+        DeepLinks.handle(app, uri)
     }
 }

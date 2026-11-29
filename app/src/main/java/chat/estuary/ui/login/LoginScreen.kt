@@ -42,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -56,7 +57,8 @@ import chat.estuary.ui.common.coreViewModel
 
 /**
  * Matrix sign-in. [onBack] leaves the screen from its first step (null: nowhere to go back to);
- * [onSignedIn] runs once the account has been added.
+ * [onSignedIn] runs once the account has been added; [onQrLogin] (when given) offers signing in
+ * with a QR code from another session instead.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -64,6 +66,7 @@ fun LoginScreen(
     modifier: Modifier = Modifier,
     onBack: (() -> Unit)? = null,
     onSignedIn: () -> Unit = {},
+    onQrLogin: (() -> Unit)? = null,
 ) {
     val viewModel = coreViewModel { LoginViewModel(it) }
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -100,7 +103,7 @@ fun LoginScreen(
     ) {
         AnimatedContent(targetState = state.step, label = "login-step") { step ->
             when (step) {
-                LoginStep.Server -> ServerStep(state, viewModel)
+                LoginStep.Server -> ServerStep(state, viewModel, onQrLogin)
                 LoginStep.SignIn -> SignInStep(state, viewModel)
             }
         }
@@ -111,7 +114,7 @@ fun LoginScreen(
 }
 
 @Composable
-private fun ServerStep(state: LoginUiState, viewModel: LoginViewModel) {
+private fun ServerStep(state: LoginUiState, viewModel: LoginViewModel, onQrLogin: (() -> Unit)?) {
     val busy = state.busy == LoginBusy.CheckingServer
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         OutlinedTextField(
@@ -131,6 +134,24 @@ private fun ServerStep(state: LoginUiState, viewModel: LoginViewModel) {
             enabled = state.server.isNotBlank(),
             onClick = viewModel::checkServer,
         )
+        if (onQrLogin != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                HorizontalDivider(Modifier.weight(1f))
+                Text(
+                    stringResource(R.string.login_or),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                )
+                HorizontalDivider(Modifier.weight(1f))
+            }
+            // The code names the server, so nothing needs typing first.
+            OutlinedButton(onClick = onQrLogin, enabled = !busy, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                Icon(painterResource(R.drawable.ic_qr_scan), contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.size(8.dp))
+                Text(stringResource(R.string.matrix_qr_sign_in))
+            }
+        }
     }
 }
 

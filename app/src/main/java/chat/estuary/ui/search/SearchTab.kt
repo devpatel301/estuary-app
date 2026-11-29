@@ -1,5 +1,8 @@
 package chat.estuary.ui.search
 
+import chat.estuary.privacy.ChatLock
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.platform.LocalContext
 import chat.estuary.ui.common.chatNameStyle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -216,6 +219,10 @@ fun SearchTab(
                 .padding(horizontal = 16.dp, vertical = 12.dp)
                 .focusRequester(focus),
         )
+        val app = LocalContext.current.applicationContext as EstuaryApplication
+        val lockedKeys by app.chatLock.chats.collectAsState()
+        val chatsUnlocked by app.chatLock.unlocked.collectAsState()
+        val showChat = { chat: ChatRef -> chatsUnlocked || ChatLock.key(chat) !in lockedKeys }
         when {
             query.isBlank() -> EmptyState(
                 title = stringResource(R.string.search_hint_title),
@@ -229,8 +236,9 @@ fun SearchTab(
                     body = stringResource(R.string.search_messages_scope),
                 )
             else -> SearchResults(
-                chats = chats,
-                messages = messages,
+                // Locked chats stay out of search until they're unlocked.
+                chats = chats.filter { showChat(it.chat) },
+                messages = messages.copy(hits = messages.hits.filter { showChat(it.chat.chat) }),
                 selectedChat = selectedChat,
                 onOpenChat = onOpenChat,
                 onLoadMore = viewModel::loadMoreMessages,
