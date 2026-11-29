@@ -1,5 +1,10 @@
 package chat.estuary.ui.timeline
 
+import android.content.Context
+import androidx.compose.runtime.mutableIntStateOf
+import chat.estuary.core.ImagePack
+import chat.estuary.core.PackImage
+import chat.estuary.notifications.notificationText
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.material.icons.filled.Edit
@@ -75,7 +80,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.KeyboardActionHandler
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -127,6 +134,7 @@ import chat.estuary.notifications.BubbleResult
 import chat.estuary.notifications.ChatTarget
 import chat.estuary.notifications.NotificationLine
 import chat.estuary.ui.common.InitialsAvatar
+import chat.estuary.ui.common.chatTitleStyle
 import chat.estuary.ui.common.coreViewModel
 import chat.estuary.ui.common.formatDateDivider
 import chat.estuary.ui.common.formatTime
@@ -134,6 +142,7 @@ import chat.estuary.ui.common.identityColor
 import chat.estuary.ui.common.messageBodyText
 import chat.estuary.ui.common.stateChangeText
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import chat.estuary.core.EditVersion
 import chat.estuary.core.Member
@@ -151,12 +160,11 @@ import chat.estuary.ui.media.sendDrafts
 import chat.estuary.ui.media.sendKeyboardContent
 import chat.estuary.ui.media.sendVoice
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
 /**
  * One chat. [onBack] is null where there is nowhere to go back to (inside a bubble).
  * [inBubble]: shown in an Android conversation bubble rather than the app.
  */
+@Composable
 fun TimelineScreen(
     chat: ChatRef,
     name: String,
@@ -171,13 +179,47 @@ fun TimelineScreen(
     /** Matrix: the room's list of threads. */
     onOpenThreads: (() -> Unit)? = null,
 ) {
+    val prefs by (LocalContext.current.applicationContext as EstuaryApplication).prefs.prefs.collectAsStateWithLifecycle()
+    // Privacy: keyboards don't learn from the composer, search, captions, … of the chat.
+    IncognitoKeyboard(enabled = prefs.incognitoKeyboard) {
+        TimelineContent(
+            chat = chat,
+            name = name,
+            isDirect = isDirect,
+            onBack = onBack,
+            modifier = modifier,
+            inBubble = inBubble,
+            threadRoot = threadRoot,
+            onOpenThread = onOpenThread,
+            onOpenInfo = onOpenInfo,
+            onOpenThreads = onOpenThreads,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TimelineContent(
+    chat: ChatRef,
+    name: String,
+    isDirect: Boolean,
+    onBack: (() -> Unit)?,
+    modifier: Modifier,
+    inBubble: Boolean,
+    threadRoot: String?,
+    onOpenThread: ((String) -> Unit)?,
+    onOpenInfo: (() -> Unit)?,
+    onOpenThreads: (() -> Unit)?,
+) {
+    val prefsStore = (LocalContext.current.applicationContext as EstuaryApplication).prefs
     val viewModel = coreViewModel(key = "timeline:${chat.accountId}:${chat.id}:${threadRoot.orEmpty()}") {
-        TimelineViewModel(it, chat, isDirect, threadRoot)
+        TimelineViewModel(it, chat, isDirect, threadRoot, showRoomEvents = prefsStore.prefs.map { p -> p.showRoomEvents })
     }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
     val app = context.applicationContext as EstuaryApplication
+    val prefs by prefsStore.prefs.collectAsStateWithLifecycle()
 
     var forwarding by remember { mutableStateOf<List<TimelineEvent>?>(null) }
     var showPins by remember { mutableStateOf(false) }
@@ -235,7 +277,8 @@ fun TimelineScreen(
         viewModel.search(searchText)
     }
     var profile by remember { mutableStateOf<Triple<String, String?, String?>?>(null) }
-    var stickers by remember { mutableStateOf(false) }
+    // The formatting bar under the composer (toggled from the attach sheet).
+    var formatting by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(chat, threadRoot) {
         if (threadRoot == null) app.takePrivateReply(chat)?.let(viewModel::setPrivateReply)
     }
@@ -248,11 +291,11 @@ fun TimelineScreen(
             MatrixLinkHandler { link ->
                 when (link) {
                     is MatrixLink.User -> profile = Triple(link.userId, null, null)
-                    is MatrixLink.Room -> openMatrixRoom(app, chat.accountId, link.target, null)
+                    is MatrixLink.Room -> openMatrixRoom(app, chat.accountId, link.address(), null)
                     is MatrixLink.Event -> if (link.room == chat.id) {
                         app.pendingFocus.value = chat to link.eventId
                     } else {
-                        openMatrixRoom(app, chat.accountId, link.room, link.eventId)
+                        openMatrixRoom(app, chat.accountId, link.address(), link.eventId)
                     }
                 }
                 true
@@ -319,11 +362,8 @@ fun TimelineScreen(
                 }
                 if (granted) sharingLocation = true else locationPermission.launch(permissions)
             },
-            onStickers = if (chat.network == NetworkKind.MATRIX) {
-                { stickers = true }
-            } else {
-                null
-            },
+            formattingShown = formatting,
+            onFormatting = { formatting = !formatting },
             onContact = {
                 pickContact.launch(
                     android.content.Intent(
@@ -456,7 +496,7 @@ fun TimelineScreen(
                                 )
                             }
                         } else {
-                            Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(name, style = chatTitleStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 },
@@ -472,14 +512,16 @@ fun TimelineScreen(
                     if (!inBubble) {
                         IconButton(onClick = {
                             val lines = listOfNotNull(state.latest?.toNotificationLine(context.resources))
-                            when (app.notifier.openBubble(target, lines)) {
-                                BubbleResult.Shown -> onBack?.invoke()
-                                BubbleResult.NeedsConversationApproval ->
-                                    scope.launch { snackbar.showSnackbar(bubbleHint) }
-                                BubbleResult.Blocked -> context.startActivity(
-                                    Intent(Settings.ACTION_APP_NOTIFICATION_BUBBLE_SETTINGS)
-                                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
-                                )
+                            scope.launch {
+                                val icon = app.notifier.icons.icon(chat.accountId, viewModel.summary.value?.avatarUrl)
+                                when (app.notifier.openBubble(target, lines, icon)) {
+                                    BubbleResult.Shown -> onBack?.invoke()
+                                    BubbleResult.NeedsConversationApproval -> snackbar.showSnackbar(bubbleHint)
+                                    BubbleResult.Blocked -> context.startActivity(
+                                        Intent(Settings.ACTION_APP_NOTIFICATION_BUBBLE_SETTINGS)
+                                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
+                                    )
+                                }
                             }
                         }) {
                             Icon(
@@ -526,6 +568,21 @@ fun TimelineScreen(
                     viewModel.cancelReply()
                 },
                 onAttach = { attaching = true },
+                formatting = formatting,
+                stickers = if (chat.network == NetworkKind.MATRIX) {
+                    { viewModel.imagePacks() }
+                } else {
+                    null
+                },
+                onSticker = { viewModel.sendSticker(it) },
+                recentStickers = if (chat.network == NetworkKind.WHATS_APP) {
+                    { sticker ->
+                        sendRecentSticker(app, chat, sticker, state.replyTo?.eventId)
+                        viewModel.cancelReply()
+                    }
+                } else {
+                    null
+                },
                 onVoice = { recording ->
                     sendVoice(app, chat, recording, state.replyTo?.eventId)
                     viewModel.cancelReply()
@@ -534,6 +591,8 @@ fun TimelineScreen(
         },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
+        // Behind the messages (the bars above and below are opaque).
+        ChatWallpaper(prefs.wallpaper, prefs.wallpaperDim)
         val rows = state.rows
         if (rows == null) {
             Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
@@ -559,6 +618,11 @@ fun TimelineScreen(
                 onForward = { forwarding = it },
                 chatName = name,
                 isDirect = isDirect,
+                looks = BubbleLooks(
+                    swipeToReply = prefs.swipeToReply,
+                    largeEmoji = prefs.largeEmoji,
+                    onWallpaper = !prefs.wallpaper.isNullOrBlank(),
+                ),
             )
         }
         if (searchOpen && (state.searchHits != null || state.searching)) {
@@ -578,9 +642,9 @@ fun TimelineScreen(
     forwarding?.let { events ->
         ForwardDialog(
             onDismiss = { forwarding = null },
-            onForward = { targets ->
+            onForward = { targets, markForwarded ->
                 forwarding = null
-                forwardMessages(app, chat, events, targets)
+                forwardMessages(app, chat, events, targets, markForwarded)
             },
         )
     }
@@ -594,17 +658,6 @@ fun TimelineScreen(
     }
     profile?.let { (id, personName, avatar) ->
         UserProfileSheet(chat, id, personName, avatar, onDismiss = { profile = null })
-    }
-    if (stickers) {
-        StickerSheet(
-            chat.accountId,
-            load = { viewModel.imagePacks() },
-            onDismiss = { stickers = false },
-            onSend = {
-                stickers = false
-                viewModel.sendSticker(it)
-            },
-        )
     }
 }
 
@@ -625,6 +678,7 @@ private fun TimelineList(
     onForward: (List<TimelineEvent>) -> Unit,
     chatName: String = "",
     isDirect: Boolean = true,
+    looks: BubbleLooks = BubbleLooks(),
 ) {
     val listState = rememberLazyListState()
     val listScope = rememberCoroutineScope()
@@ -654,6 +708,7 @@ private fun TimelineList(
         if (newest != null && (own || listState.firstVisibleItemIndex <= 1)) listState.animateScrollToItem(0)
     }
     var actionsFor by remember { mutableStateOf<TimelineEvent?>(null) }
+    var infoFor by remember { mutableStateOf<TimelineEvent?>(null) }
     var viewer by remember { mutableStateOf<ViewerItem?>(null) }
     viewer?.let { MediaViewer(it, onDismiss = { viewer = null }) }
     val sheetApp = LocalContext.current.applicationContext as EstuaryApplication
@@ -690,6 +745,21 @@ private fun TimelineList(
             } else {
                 null
             },
+            // Own messages (who got and read them); on Matrix also others' in groups (who read them).
+            onInfo = if (event.isOwn || (chat.network == NetworkKind.MATRIX && !isDirect)) {
+                { infoFor = event }
+            } else {
+                null
+            },
+        )
+    }
+    infoFor?.let { event ->
+        MessageInfoSheet(
+            event = event,
+            accountId = chat.accountId,
+            load = { viewModel.messageInfo(event) },
+            onDismiss = { infoFor = null },
+            readsOnlyNote = chat.network == NetworkKind.MATRIX,
         )
     }
 
@@ -780,12 +850,13 @@ private fun TimelineList(
                         } else {
                             null
                         },
+                        looks = looks,
                     )
                 }
-                is TimelineRow.Notice -> CenteredNote(stateChangeText(row.change))
+                is TimelineRow.Notice -> CenteredNote(stateChangeText(row.change), chip = looks.onWallpaper)
                 is TimelineRow.DateDivider -> DateChip(formatDateDivider(row.timestampMs))
                 is TimelineRow.ReadMarker -> ReadMarker()
-                is TimelineRow.Start -> CenteredNote(stringResource(R.string.timeline_start))
+                is TimelineRow.Start -> CenteredNote(stringResource(R.string.timeline_start), chip = looks.onWallpaper)
             }
         }
         if (state.paginating) {
@@ -826,6 +897,7 @@ private fun MessageBubble(
     selecting: Boolean,
     onToggleSelect: (TimelineEvent) -> Unit,
     onOpenThread: ((TimelineEvent) -> Unit)?,
+    looks: BubbleLooks = BubbleLooks(),
 ) {
     val event = row.event
     val own = event.isOwn
@@ -835,7 +907,16 @@ private fun MessageBubble(
     val haptics = LocalHapticFeedback.current
     val replyDistance = with(LocalDensity.current) { REPLY_SWIPE.toPx() }
     val swipe = remember { Animatable(0f) }
-    val canReply = event.canReply && event.eventId != null
+    val canReply = event.canReply && event.eventId != null && looks.swipeToReply
+    // A text of only 1 to 3 emoji shows them large, without a bubble.
+    val emoji = (event.content as? EventContent.Message)?.body as? MessageBody.Text
+    val bigEmoji = if (looks.largeEmoji && emoji != null && event.inReplyTo == null && !event.isForwarded &&
+        emoji.html?.contains('<') != true
+    ) {
+        remember(emoji.text) { largeEmojiCount(emoji.text) }
+    } else {
+        0
+    }
 
     val big = appearance.bubbleRadius.dp
     val small = minOf(4.dp, big)
@@ -883,6 +964,7 @@ private fun MessageBubble(
                 size = 30.dp,
                 avatarUrl = event.senderAvatar,
                 accountId = accountId,
+                onClick = bubbleExtras?.onSender?.let { open -> { open(event) } },
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(bottom = 2.dp)
@@ -954,8 +1036,8 @@ private fun MessageBubble(
             }
             Surface(
                 shape = shape,
-                color = container,
-                contentColor = onContainer,
+                color = if (bigEmoji > 0) Color.Transparent else container,
+                contentColor = if (bigEmoji > 0) colors.onSurface else onContainer,
                 modifier = Modifier
                     .widthIn(max = 520.dp)
                     .then(replyGesture)
@@ -971,15 +1053,21 @@ private fun MessageBubble(
                     ),
             ) {
                 Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 6.dp)) {
+                    if (event.isForwarded) ForwardedLabel()
                     event.inReplyTo?.let { reply -> ReplyQuote(reply, onClick = { onQuoteClick(reply.eventId) }) }
-                    BubbleBody(
-                        event.content,
-                        event.senderName ?: event.senderId,
-                        accountId,
-                        onOpenMedia,
-                        onVote = { onVote(event, it) },
-                        onEndPoll = { onEndPoll(event) },
-                    )
+                    if (bigEmoji > 0 && emoji != null) {
+                        LargeEmojiText(emoji.text, bigEmoji)
+                    } else {
+                        BubbleBody(
+                            event.content,
+                            event.senderName ?: event.senderId,
+                            accountId,
+                            onOpenMedia,
+                            onVote = { onVote(event, it) },
+                            onEndPoll = { onEndPoll(event) },
+                            received = !event.isOwn,
+                        )
+                    }
                     val bubbleExtras = LocalBubbleExtras.current
                     if (bubbleExtras != null) LinkPreviewCard(event, bubbleExtras.chat)
                     if (bubbleExtras != null && event.eventId in bubbleExtras.starred) {
@@ -996,24 +1084,26 @@ private fun MessageBubble(
                         event.sendState,
                         own,
                         showTime = appearance.messageTimes == MessageTimes.InBubbles,
+                        // No bubble around large emoji: the time gets a small one of its own.
+                        pill = bigEmoji > 0,
                     )
                 }
             }
             if (event.reactions.isNotEmpty()) {
-                ReactionChips(event.reactions) { key -> onToggleReaction(event, key) }
+                ReactionChips(event.reactions, accountId) { key -> onToggleReaction(event, key) }
             }
             val thread = event.thread
             if (thread != null && thread.replies > 0u && onOpenThread != null) {
                 ThreadChip(thread) { onOpenThread(event) }
             }
-            if (event.readBy.isNotEmpty()) SeenBy(event.readBy)
+            if (event.readBy.isNotEmpty()) SeenBy(event.readBy, accountId)
         }
     }
 }
 
 /** "Seen by Vedant, Chinmay, Sriram and 3 others"; tapping lists everyone with when they read it. */
 @Composable
-private fun SeenBy(readers: List<ReadReceipt>) {
+private fun SeenBy(readers: List<ReadReceipt>, accountId: String) {
     var open by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val names = readers.map { (it.name ?: it.userId).trim().substringBefore(' ') }
@@ -1058,7 +1148,7 @@ private fun SeenBy(readers: List<ReadReceipt>) {
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.widthIn(min = 260.dp).padding(horizontal = 20.dp, vertical = 10.dp),
                 ) {
-                    InitialsAvatar(name, reader.userId, size = 44.dp)
+                    InitialsAvatar(name, reader.userId, size = 44.dp, avatarUrl = reader.avatarUrl, accountId = accountId)
                     Spacer(Modifier.width(16.dp))
                     Column {
                         Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1121,6 +1211,8 @@ private fun BubbleBody(
     onOpenMedia: (ViewerItem) -> Unit,
     onVote: (List<String>) -> Unit,
     onEndPoll: () -> Unit,
+    /** Someone else's message (its photos and videos may be saved to the gallery). */
+    received: Boolean = false,
 ) {
     val body = (content as? EventContent.Message)?.body ?: return
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1143,7 +1235,7 @@ private fun BubbleBody(
             fontStyle = FontStyle.Italic,
             color = muted,
         )
-        is MessageBody.Media -> MediaContent(body, accountId, onOpenMedia)
+        is MessageBody.Media -> MediaContent(body, accountId, onOpenMedia, received)
         is MessageBody.Location -> LocationContent(body)
         is MessageBody.Contact -> ContactContent(body, accountId)
         is MessageBody.Poll -> PollContent(body, onVote, onEndPoll)
@@ -1157,6 +1249,8 @@ private fun ColumnScope.BubbleFooter(
     sendState: SendState,
     own: Boolean,
     showTime: Boolean,
+    /** On a small background of its own (for messages without a bubble). */
+    pill: Boolean = false,
 ) {
     val muted = LocalContentColor.current.copy(alpha = 0.7f)
     // No tick for sent messages: "Seen by …" under the bubble says more.
@@ -1165,7 +1259,18 @@ private fun ColumnScope.BubbleFooter(
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = Modifier.align(Alignment.End).padding(top = 2.dp),
+        modifier = Modifier
+            .align(Alignment.End)
+            .padding(top = 2.dp)
+            .then(
+                if (pill) {
+                    Modifier
+                        .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.85f), CircleShape)
+                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                } else {
+                    Modifier
+                },
+            ),
     ) {
         if (edited) {
             Text(stringResource(R.string.timeline_edited), style = MaterialTheme.typography.labelSmall, color = muted)
@@ -1188,16 +1293,42 @@ private fun ColumnScope.BubbleFooter(
     }
 }
 
+/** A line about the chat (a room event, the start); [chip]: on a background, to read on a wallpaper. */
 @Composable
-private fun CenteredNote(text: String) {
-    Text(
-        text,
-        style = MaterialTheme.typography.labelMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        textAlign = TextAlign.Center,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp),
-    )
+private fun CenteredNote(text: String, chip: Boolean = false) {
+    if (!chip) {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp),
+        )
+        return
+    }
+    Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
+        Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.9f)) {
+            Text(
+                text,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+            )
+        }
+    }
 }
+
+/** What the chat's preferences change about its messages. */
+@androidx.compose.runtime.Immutable
+private data class BubbleLooks(
+    /** Swiping a message to the left replies to it. */
+    val swipeToReply: Boolean = true,
+    /** A message of only 1 to 3 emoji shows them large. */
+    val largeEmoji: Boolean = true,
+    /** A wallpaper is behind the messages. */
+    val onWallpaper: Boolean = false,
+)
 
 @Composable
 private fun DateChip(text: String) {
@@ -1255,14 +1386,28 @@ private fun Composer(
     onKeyboardImage: (android.net.Uri) -> Unit = {},
     /** Formatting is written WhatsApp's way (else Markdown). */
     whatsApp: Boolean = false,
+    /** Show the formatting bar under the field. */
+    formatting: Boolean = false,
+    /** The network's sticker packs, if it has them (for the emoji panel). */
+    stickers: (suspend () -> List<ImagePack>)? = null,
+    onSticker: (PackImage) -> Unit = {},
+    /** WhatsApp: sends one of the recent stickers (the emoji panel's Stickers tab). */
+    recentStickers: SendRecentSticker? = null,
 ) {
     val context = LocalContext.current
+    // Settings › Chats › Enter sends.
+    val enterSends = (context.applicationContext as EstuaryApplication).prefs.prefs
+        .collectAsStateWithLifecycle().value.enterSends
     // The chat's draft, kept as it's typed.
     val input = rememberSaveable(draftKey, saver = androidx.compose.foundation.text.input.TextFieldState.Saver) {
         androidx.compose.foundation.text.input.TextFieldState(Drafts.get(context, draftKey))
     }
     val text = input.text.toString()
-    var formatting by rememberSaveable { mutableStateOf(false) }
+    // The emoji panel, in the keyboard's place.
+    var emojiOpen by rememberSaveable { mutableStateOf(false) }
+    // Opened while the keyboard was up: ignore the keyboard until it has gone.
+    var keyboardLeaving by remember { mutableStateOf(false) }
+    val formatLabels = rememberFormatLabels()
     val currentEditing by androidx.compose.runtime.rememberUpdatedState(editing)
     val currentOnTextChange by androidx.compose.runtime.rememberUpdatedState(onTextChange)
     val currentOnKeyboardImage by androidx.compose.runtime.rememberUpdatedState(onKeyboardImage)
@@ -1309,6 +1454,8 @@ private fun Composer(
             suggestions = searchMembers(mentionQuery)
         }
     }
+    // Matrix: "#" suggests the account's rooms and spaces, ":" custom emoji (ComposerReferences.kt).
+    val references = rememberReferenceSuggestions(text, accountId, enabled = !whatsApp, packs = stickers)
     val recorder = remember { VoiceRecorder(context) }
     var recording by remember { mutableStateOf(false) }
     var cancelling by remember { mutableStateOf(false) }
@@ -1334,9 +1481,51 @@ private fun Composer(
         setText(editing?.plainText() ?: Drafts.get(context, draftKey))
     }
     val colors = MaterialTheme.colorScheme
-    val insets = if (inBubble) WindowInsets.ime else WindowInsets.navigationBars.union(WindowInsets.ime)
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    val density = LocalDensity.current
+    val imeBottom = WindowInsets.ime.getBottom(density)
+    val navigationBottom = if (inBubble) 0 else WindowInsets.navigationBars.getBottom(density)
+    // The keyboard's height once it has settled, so the panel takes exactly its place.
+    var keyboardHeight by remember { mutableIntStateOf(EmojiPanelPrefs.keyboardHeight(context)) }
+    // Searching emoji: the keyboard is up for the panel's search box, and the panel stays (small).
+    var emojiSearching by remember { mutableStateOf(false) }
+    var lastImeBottom by remember { mutableIntStateOf(0) }
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    LaunchedEffect(emojiSearching) {
+        // Left the search box for the message field: the keyboard is for typing now.
+        if (!emojiSearching && emojiOpen && imeBottom > 0) emojiOpen = false
+    }
+    LaunchedEffect(imeBottom) {
+        val wasUp = lastImeBottom > 0
+        lastImeBottom = imeBottom
+        if (emojiSearching) {
+            // The keyboard went away (back, or its hide key): the search ends, the panel stays.
+            if (wasUp && imeBottom == 0) focusManager.clearFocus()
+            return@LaunchedEffect
+        }
+        if (keyboardLeaving) {
+            if (imeBottom == 0) keyboardLeaving = false
+            return@LaunchedEffect
+        }
+        if (imeBottom == 0) return@LaunchedEffect
+        kotlinx.coroutines.delay(150)
+        keyboardHeight = imeBottom
+        EmojiPanelPrefs.setKeyboardHeight(context, imeBottom)
+        // The keyboard came back (its button, or a tap in the field): the panel gives way.
+        emojiOpen = false
+    }
+    val panelHeight = with(density) {
+        if (keyboardHeight > 0) (keyboardHeight - navigationBottom).toDp().coerceAtLeast(240.dp) else 300.dp
+    }
+    androidx.activity.compose.BackHandler(enabled = emojiOpen) { emojiOpen = false }
+    val panelInKeyboardsPlace = emojiOpen && !emojiSearching
+    val insets = when {
+        panelInKeyboardsPlace && inBubble -> WindowInsets(0)
+        panelInKeyboardsPlace -> WindowInsets.navigationBars
+        inBubble -> WindowInsets.ime
+        else -> WindowInsets.navigationBars.union(WindowInsets.ime)
+    }
     LaunchedEffect(replyTo, editing) {
         if (replyTo != null || editing != null) {
             focus.requestFocus()
@@ -1378,14 +1567,15 @@ private fun Composer(
                 suggestions = emptyList()
             }
         }
+        ReferenceSuggestionList(references, text, accountId) { newText, reference ->
+            setText(newText)
+            mentions += reference
+        }
         AnimatedVisibility(visible = replyTo != null) {
             replyTo?.let { ReplyBar(it, onCancelReply) }
         }
         AnimatedVisibility(visible = editing != null) {
             editing?.let { EditBar(onCancelEdit) }
-        }
-        AnimatedVisibility(visible = formatting && !recording) {
-            FormattingBar(input, whatsApp)
         }
         Row(verticalAlignment = Alignment.Bottom) {
             if (editing == null) {
@@ -1394,11 +1584,23 @@ private fun Composer(
                 }
             }
             if (!recording) {
-                IconButton(onClick = { formatting = !formatting }, modifier = Modifier.size(44.dp)) {
-                    Text(
-                        "Aa",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = if (formatting) colors.primary else colors.onSurfaceVariant,
+                IconButton(
+                    onClick = {
+                        if (emojiOpen) {
+                            focus.requestFocus()
+                            keyboard?.show()
+                        } else {
+                            keyboardLeaving = imeBottom > 0
+                            emojiOpen = true
+                            keyboard?.hide()
+                        }
+                    },
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(
+                        painterResource(if (emojiOpen) R.drawable.ic_keyboard else R.drawable.ic_sticker),
+                        stringResource(if (emojiOpen) R.string.composer_keyboard else R.string.composer_emoji),
+                        tint = colors.onSurfaceVariant,
                     )
                 }
             }
@@ -1409,11 +1611,19 @@ private fun Composer(
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
                 cursorBrush = SolidColor(colors.primary),
                 lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                // Enter sends: the keyboard shows a Send key instead of a new line.
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Sentences,
+                    imeAction = if (enterSends) ImeAction.Send else ImeAction.Default,
+                ),
+                onKeyboardAction = if (enterSends) KeyboardActionHandler { send() } else null,
                 modifier = Modifier
                     .weight(1f)
                     .focusRequester(focus)
-                    .contentReceiver(receiver),
+                    .sendOnEnter(enterSends, input, send)
+                    .contentReceiver(receiver)
+                    // Bold, italic, … over selected text.
+                    .formattingMenu(input, whatsApp, formatLabels),
                 decorator = { field ->
                     Box(
                         contentAlignment = Alignment.CenterStart,
@@ -1480,6 +1690,45 @@ private fun Composer(
                 }
             }
         }
+        // Under the field: the selection menu appears above it.
+        AnimatedVisibility(visible = formatting && !recording) {
+            FormattingBar(input, whatsApp)
+        }
+        if (emojiOpen && !recording) {
+            ComposerEmojiPanel(
+                accountId = accountId,
+                // While searching: the box and a few rows of results above the keyboard.
+                height = if (emojiSearching) 196.dp else panelHeight,
+                searching = emojiSearching,
+                onSearching = { emojiSearching = it },
+                onEmoji = { input.insertAtCursor(it) },
+                onBackspace = { input.deleteBeforeCursor() },
+                stickers = stickers,
+                onSticker = {
+                    emojiOpen = false
+                    onSticker(it)
+                },
+                // Stays open after sending one, as on WhatsApp.
+                recentStickers = recentStickers,
+                // Matrix: custom emoji go in the text as ":shortcode:" and are sent as pictures.
+                onCustomEmoji = { image ->
+                    val code = shortcodeText(image)
+                    input.insertAtCursor(code)
+                    mentions += Mention(image.url, code)
+                },
+            )
+        }
+    }
+}
+
+/** The keyboard's last height, so the emoji panel matches it before the keyboard was seen. */
+private object EmojiPanelPrefs {
+    private fun prefs(context: Context) = context.getSharedPreferences("emoji", Context.MODE_PRIVATE)
+
+    fun keyboardHeight(context: Context): Int = prefs(context).getInt("keyboard_height", 0)
+
+    fun setKeyboardHeight(context: Context, height: Int) {
+        if (keyboardHeight(context) != height) prefs(context).edit().putInt("keyboard_height", height).apply()
     }
 }
 
@@ -1518,7 +1767,8 @@ private fun AttachSheet(
     onPoll: () -> Unit,
     onLocation: () -> Unit,
     onContact: () -> Unit,
-    onStickers: (() -> Unit)? = null,
+    formattingShown: Boolean,
+    onFormatting: () -> Unit,
 ) {
     androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.padding(bottom = 24.dp)) {
@@ -1529,8 +1779,12 @@ private fun AttachSheet(
                 Triple(R.drawable.ic_poll, R.string.attach_poll, onPoll),
                 Triple(R.drawable.ic_location, R.string.attach_location, onLocation),
                 Triple(R.drawable.ic_contact, R.string.attach_contact, onContact),
-            ).plus(listOfNotNull(onStickers?.let { Triple(R.drawable.ic_sticker, R.string.attach_stickers, it) }))
-                .forEach { (icon, label, action) ->
+                Triple(
+                    R.drawable.ic_text_format,
+                    if (formattingShown) R.string.attach_formatting_hide else R.string.attach_formatting_show,
+                    onFormatting,
+                ),
+            ).forEach { (icon, label, action) ->
                 androidx.compose.material3.ListItem(
                     headlineContent = { Text(stringResource(label)) },
                     leadingContent = { Icon(painterResource(icon), null) },
@@ -1619,7 +1873,7 @@ private fun ReplyBar(replyTo: TimelineEvent, onCancel: () -> Unit) {
 /** The event as a notification line (shown if a bubble collapses into its notification). */
 private fun TimelineEvent.toNotificationLine(resources: Resources): NotificationLine {
     val text = when (val content = content) {
-        is EventContent.Message -> resources.messageBodyText(content.body)
+        is EventContent.Message -> resources.notificationText(content.body)
         is EventContent.State -> resources.stateChangeText(content.change)
     }
     return NotificationLine(

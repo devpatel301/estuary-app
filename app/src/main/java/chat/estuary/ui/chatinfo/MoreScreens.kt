@@ -76,6 +76,7 @@ import chat.estuary.core.ThreadSummary
 import chat.estuary.core.userMessage
 import chat.estuary.ui.common.formatChatTimestamp
 import chat.estuary.ui.common.messageBodyText
+import chat.estuary.ui.media.PdfListPreview
 import chat.estuary.ui.media.formatSize
 import chat.estuary.ui.media.rememberMedia
 import chat.estuary.ui.timeline.PreviewPrefs
@@ -157,7 +158,7 @@ fun GalleryScreen(chat: ChatRef, onBack: () -> Unit, onJump: (String) -> Unit) {
                 items(items, key = { it.eventId }) { item ->
                     when (kind) {
                         GalleryKind.MEDIA -> MediaCell(item, chat.accountId) { onJump(item.eventId) }
-                        else -> GalleryRow(item, kind) { onJump(item.eventId) }
+                        else -> GalleryRow(item, kind, chat.accountId) { onJump(item.eventId) }
                     }
                 }
                 item(span = { GridItemSpan(maxLineSpan) }) {
@@ -203,9 +204,10 @@ private fun MediaCell(item: GalleryItem, accountId: String, onClick: () -> Unit)
 }
 
 @Composable
-private fun GalleryRow(item: GalleryItem, kind: GalleryKind, onClick: () -> Unit) {
+private fun GalleryRow(item: GalleryItem, kind: GalleryKind, accountId: String, onClick: () -> Unit) {
     val media = (item.body as? MessageBody.Media)?.media
     Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp)) {
+        if (kind == GalleryKind.FILES) PdfListPreview(accountId, media)
         val title = if (kind == GalleryKind.FILES) media?.filename ?: messageBodyText(item.body) else messageBodyText(item.body)
         Text(title, style = MaterialTheme.typography.bodyLarge, maxLines = 3, overflow = TextOverflow.Ellipsis)
         val details = listOfNotNull(

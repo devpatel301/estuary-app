@@ -22,7 +22,7 @@ use super::{
 };
 use crate::{
     api::types::{
-        EventContent, MessageBody, ReactionGroup, ReadReceipt, ReplyPreview, SendState,
+        EventContent, MessageBody, ReactionGroup, Reactor, ReadReceipt, ReplyPreview, SendState,
         TimelineDiff, TimelineEvent, TimelineItem, TimelineItemContent,
     },
     error::CoreError,
@@ -287,6 +287,25 @@ impl NetworkTimeline for WhatsAppTimeline {
             .await
     }
 
+    async fn send_forwarded_text(
+        &self,
+        text: String,
+        _html: Option<String>,
+        forwarded: bool,
+    ) -> Result<(), CoreError> {
+        // WhatsApp's own markup is in the text already; there is no HTML to send.
+        self.network()?
+            .send_text_as(&self.chat, text, None, &[], forwarded)
+            .await
+    }
+
+    async fn message_info(
+        &self,
+        event_id: &str,
+    ) -> Result<crate::api::chat_info::MessageInfo, CoreError> {
+        super::message_info::message_info(&self.store, &self.chat, event_id).await
+    }
+
     async fn retry_send(&self, local_id: &str) -> Result<(), CoreError> {
         self.network()?.retry_send(&self.chat, local_id).await
     }
@@ -465,16 +484,28 @@ fn build_items(
             .clone()
             .unwrap_or_else(|| person_label(reaction.phone.as_deref(), &reaction.sender));
         let is_own = own == Some(reaction.sender.as_str());
+        let reactor = Reactor {
+            user_id: reaction.sender.clone(),
+            name: name.clone(),
+            avatar_url: Some(
+                reaction
+                    .phone
+                    .clone()
+                    .unwrap_or_else(|| reaction.sender.clone()),
+            ),
+        };
         match groups.iter_mut().find(|g| g.key == reaction.emoji) {
             Some(group) => {
                 group.count += 1;
                 group.senders.push(name);
+                group.reactors.push(reactor);
                 group.is_own |= is_own;
             }
             None => groups.push(ReactionGroup {
                 key: reaction.emoji.clone(),
                 count: 1,
                 senders: vec![name],
+                reactors: vec![reactor],
                 is_own,
             }),
         }
@@ -509,6 +540,12 @@ fn build_items(
                     .name
                     .clone()
                     .or_else(|| Some(person_label(receipt.phone.as_deref(), &receipt.reader))),
+                avatar_url: Some(
+                    receipt
+                        .phone
+                        .clone()
+                        .unwrap_or_else(|| receipt.reader.clone()),
+                ),
                 timestamp_ms: u64::try_from(receipt.timestamp_ms).ok(),
             });
     }
@@ -673,6 +710,7 @@ fn event(
         row.sender_name.clone()
     };
     TimelineEvent {
+        is_forwarded: row.forwarded > 0,
         event_id: Some(row.id.clone()),
         sender_id: row.sender.clone(),
         sender_name,
@@ -766,6 +804,7 @@ mod tests {
             error: None,
             reply_to: None,
             reply_sender_name: None,
+            forwarded: 0,
         }
     }
 

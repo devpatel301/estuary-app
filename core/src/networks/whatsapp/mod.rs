@@ -16,13 +16,19 @@
 
 mod community;
 mod convert;
+mod disappearing;
 mod extras;
 mod history;
 mod http;
 mod markup;
+mod media_extra;
+mod mentions;
+mod message_info;
 pub(crate) mod messages;
+mod rich;
 mod settings;
 mod timeline;
+mod view_once;
 
 use std::{
     any::Any,
@@ -42,10 +48,7 @@ use tracing::{info, warn};
 use whatsapp_rust::{
     Jid,
     pair_code::PairCodeOptions,
-    prelude::{
-        Bot, BotHandle, Client, Event, EventHandler, MessageBuilderExt, MessageInfo, SendOptions,
-        wa,
-    },
+    prelude::{Bot, BotHandle, Client, Event, EventHandler, MessageBuilderExt, MessageInfo, wa},
     types::{
         events::{DecryptFailMode, Receipt},
         presence::ReceiptType,
@@ -93,6 +96,8 @@ const META_PUSH_NAME: &str = "push_name";
 const META_LINKED_AT: &str = "linked_at";
 /// Set once the mutes made before Estuary stored them were downloaded.
 const META_MUTES_SYNCED: &str = "mutes_synced";
+/// Set once contact names stored by 0.1 were repaired (see `repair_names_once`).
+const META_NAMES_REPAIRED: &str = "names_repaired";
 
 const UNLINKED: &str = "WhatsApp unlinked this device. Relink it to keep receiving messages.";
 
@@ -296,6 +301,7 @@ impl WhatsAppNetwork {
                 spaces_tx,
             )),
             runtime::spawn_guarded(import_history(network.me.clone(), history_rx)),
+            runtime::spawn_guarded(disappearing::sweep_expired(network.store.clone())),
         ]);
         Ok(network)
     }
@@ -412,6 +418,42 @@ impl WhatsAppNetwork {
         }
     }
 
+    /// A profile picture: `preview` is WhatsApp's small version.
+    async fn profile_picture(
+        &self,
+        avatar: &str,
+        preview: bool,
+    ) -> Result<Option<Vec<u8>>, CoreError> {
+        static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
+        let _permit = LIMIT
+            .acquire()
+            .await
+            .map_err(|_| CoreError::network("shutting down"))?;
+        let jid: Jid = avatar
+            .parse()
+            .map_err(|e| CoreError::invalid_argument(format!("bad avatar: {e}")))?;
+        let picture = self
+            .client()?
+            .contacts()
+            .get_profile_picture(&jid, preview)
+            .await
+            .map_err(|e| CoreError::network(format!("cannot get the profile picture: {e}")))?;
+        let Some(picture) = picture else {
+            return Ok(None);
+        };
+        let response = http_client()
+            .get(&picture.url)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|e| CoreError::network(format!("cannot download the profile picture: {e}")))?;
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|e| CoreError::network(format!("cannot download the profile picture: {e}")))?;
+        Ok(Some(bytes.to_vec()))
+    }
+
     /// Our own identity id (covering our phone number and LID).
     async fn own_id(&self) -> Result<String, CoreError> {
         if let Some(id) = locked(&self.own_id).clone() {
@@ -512,6 +554,11 @@ impl WhatsAppNetwork {
                                 chrono::Utc::now().timestamp_millis().to_string(),
                             )
                             .await;
+                        // A new account has no names from 0.1 to repair.
+                        let _ = self
+                            .store
+                            .set_meta(META_NAMES_REPAIRED, "1".to_owned())
+                            .await;
                         link.listener
                             .on_event(WhatsAppLinkEvent::Linked { account });
                     }
@@ -611,6 +658,9 @@ impl WhatsAppNetwork {
                     this.sync_groups().await;
                     this.learn_phone_numbers().await;
                     this.sync_mutes_once().await;
+                    this.repair_names_once().await;
+                    this.repair_media_flags_once().await;
+                    this.refresh_default_timer().await;
                 });
             }
             Event::Disconnected(_) => self.set_connection(ConnectionState::Connecting),
@@ -680,7 +730,12 @@ impl WhatsAppNetwork {
                         _ => None,
                     };
                     let quote = quote(&message.message);
-                    if let Err(e) = self.ingest(&message.info, content, media, quote).await {
+                    let forwarded = message_info::forwarding_score(&message.message);
+                    let mentions_me = self.mentions_me(&message.message);
+                    if let Err(e) = self
+                        .ingest(&message.info, content, media, quote, forwarded, mentions_me)
+                        .await
+                    {
                         warn!("cannot store a WhatsApp message: {e}");
                     }
                 }
@@ -690,14 +745,22 @@ impl WhatsAppNetwork {
                 // this placeholder. "Hide" marks messages WhatsApp itself doesn't show.
                 if !matches!(failed.decrypt_fail_mode, DecryptFailMode::Hide) {
                     let body = if failed.is_unavailable {
-                        StoredBody::Unsupported {
-                            kind: "unavailable".to_owned(),
+                        // View-once media never reaches linked devices: it opens on the phone.
+                        if matches!(
+                            failed.unavailable_type,
+                            whatsapp_rust::types::events::UnavailableType::ViewOnce
+                        ) {
+                            view_once::withheld(failed.info.source.is_from_me)
+                        } else {
+                            StoredBody::Unsupported {
+                                kind: "unavailable".to_owned(),
+                            }
                         }
                     } else {
                         StoredBody::Pending
                     };
                     if let Err(e) = self
-                        .ingest(&failed.info, Incoming::New(body), None, None)
+                        .ingest(&failed.info, Incoming::New(body), None, None, 0, false)
                         .await
                     {
                         warn!("cannot store a WhatsApp placeholder: {e}");
@@ -710,11 +773,19 @@ impl WhatsAppNetwork {
                 }
             }
             Event::ContactUpdate(update) => {
+                // The other form of the person: the action names both, one of them usually the
+                // same form as `update.jid`.
                 let alt = [&update.action.pn_jid, &update.action.lid_jid]
                     .into_iter()
                     .flatten()
-                    .find_map(|jid| jid.parse::<Jid>().ok());
-                let full_name = update.action.full_name.clone().filter(|n| !n.is_empty());
+                    .filter_map(|jid| jid.parse::<Jid>().ok())
+                    .find(|jid| jid.is_pn() != update.jid.is_pn());
+                let full_name = [&update.action.full_name, &update.action.first_name]
+                    .into_iter()
+                    .flatten()
+                    .map(|name| name.trim())
+                    .find(|name| !name.is_empty())
+                    .map(ToOwned::to_owned);
                 let result = match self.identity(&update.jid, alt.as_ref()).await {
                     Ok(id) => self.store.set_contact(&id, full_name, None).await,
                     Err(e) => Err(e),
@@ -739,6 +810,11 @@ impl WhatsAppNetwork {
                 | GroupNotificationAction::Create { .. } => {
                     let this = self.clone();
                     runtime::handle().spawn(async move { this.sync_groups().await });
+                }
+                GroupNotificationAction::Ephemeral { expiration, .. } => {
+                    let group = update.group_jid.to_non_ad().to_string();
+                    self.note_timer(&group, *expiration, update.timestamp.timestamp_millis())
+                        .await;
                 }
                 _ => {}
             },
@@ -832,6 +908,40 @@ impl WhatsAppNetwork {
         }
     }
 
+    /// Estuary 0.1 stored the name history sync gives a direct chat as the address-book name,
+    /// and that is often a (partly hidden) phone number, which then hid the real name. Once:
+    /// forget address-book names that are only a number, and download the address book again so
+    /// the real names return (they arrive as contact updates).
+    async fn repair_names_once(&self) {
+        if matches!(self.store.meta(META_NAMES_REPAIRED).await, Ok(Some(_))) {
+            return;
+        }
+        let Some(client) = self.client_opt() else {
+            return;
+        };
+        match self.store.forget_number_names().await {
+            Ok(forgotten) => info!(forgotten, "repaired WhatsApp contact names"),
+            Err(e) => {
+                warn!("cannot repair WhatsApp contact names: {e}");
+                return;
+            }
+        }
+        client
+            .process_sync_task(whatsapp_rust::sync_task::MajorSyncTask::AppStateSync {
+                name:
+                    whatsapp_rust::wacore::appstate::patch_decode::WAPatchName::CriticalUnblockLow,
+                full_sync: true,
+            })
+            .await;
+        if let Err(e) = self
+            .store
+            .set_meta(META_NAMES_REPAIRED, "1".to_owned())
+            .await
+        {
+            warn!("cannot store WhatsApp state: {e}");
+        }
+    }
+
     /// Pin or archive changes from the phone (app state sync).
     async fn apply_chat_flags(&self, jid: &Jid, pinned: Option<bool>, archived: Option<bool>) {
         let chat = if jid.is_group() {
@@ -867,13 +977,15 @@ impl WhatsAppNetwork {
         }
     }
 
-    /// Stores (or applies) one message.
+    /// Stores (or applies) one message. `forwarded`: its forwarding score (0: not forwarded).
     async fn ingest(
         self: &Arc<Self>,
         info: &MessageInfo,
         content: Incoming,
         media: Option<Vec<u8>>,
         quote: Option<Quote>,
+        forwarded: u32,
+        mentions_me: bool,
     ) -> Result<(), CoreError> {
         let source = &info.source;
         if !is_supported_chat(&source.chat) {
@@ -894,6 +1006,7 @@ impl WhatsAppNetwork {
 
         match content {
             Incoming::New(body) => {
+                let body = view_once::mark_own(body, source.is_from_me);
                 let sender = if source.is_from_me {
                     self.own_id().await?
                 } else if is_group {
@@ -912,6 +1025,8 @@ impl WhatsAppNetwork {
                     Some(quote) => Some(self.stored_reply(quote).await),
                     None => None,
                 };
+                // Mentions the user, or answers one of their messages.
+                let is_mention = mentions_me || reply_to.as_ref().is_some_and(|r| r.from_me);
                 let notify = (!source.is_from_me
                     && !matches!(
                         body,
@@ -938,6 +1053,7 @@ impl WhatsAppNetwork {
                             wire_sender: source.sender.to_non_ad().to_string(),
                             is_group,
                             reply_to,
+                            forwarded,
                         },
                         !source.is_from_me,
                     )
@@ -945,9 +1061,25 @@ impl WhatsAppNetwork {
                 if is_group {
                     self.name_group_later(&chat);
                 }
+                if let Some(seconds) = info.ephemeral_expiration {
+                    self.note_expiration(
+                        &chat,
+                        &info.id,
+                        info.timestamp.timestamp_millis(),
+                        seconds,
+                    )
+                    .await;
+                }
                 if let Some((sender, sender_name, body)) = notify {
-                    self.notify(&chat, is_group, info, sender, sender_name, &body)
-                        .await;
+                    self.notify(
+                        &chat,
+                        is_group,
+                        info,
+                        (sender, sender_name),
+                        &body,
+                        is_mention,
+                    )
+                    .await;
                 }
             }
             // Message ids are random per message, so (chat, id) finds the edited message.
@@ -1012,6 +1144,14 @@ impl WhatsAppNetwork {
                     )
                     .await?;
             }
+            Incoming::Timer { seconds, at_ms } => {
+                let at_ms = if at_ms > 0 {
+                    at_ms
+                } else {
+                    info.timestamp.timestamp_millis()
+                };
+                self.note_timer(&chat, seconds, at_ms).await;
+            }
             Incoming::Ignore => {}
         }
         Ok(())
@@ -1044,14 +1184,15 @@ impl WhatsAppNetwork {
     }
 
     /// Reports a new incoming message for a notification, unless the chat is muted.
+    /// `is_mention`: it mentions the user or replies to them.
     async fn notify(
         &self,
         chat: &str,
         is_group: bool,
         info: &MessageInfo,
-        sender: String,
-        sender_name: Option<String>,
+        (sender, sender_name): (String, Option<String>),
         body: &StoredBody,
+        is_mention: bool,
     ) {
         let timestamp_ms = info.timestamp.timestamp_millis();
         let now_ms = chrono::Utc::now().timestamp_millis();
@@ -1080,11 +1221,27 @@ impl WhatsAppNetwork {
             chats
                 .iter()
                 .find(|c| c.chat.id == chat)
-                .map(|c| c.name.clone())
+                .map(|c| (c.name.clone(), c.avatar_url.clone()))
         });
-        let chat_name = known
+        // The name the app shows (address book first), else the push name the message came with.
+        let sender_name = self
+            .store
+            .contact_name(&sender)
+            .await
+            .ok()
+            .flatten()
+            .or(sender_name);
+        let sender_avatar = match self.store.phone_of(&sender).await {
+            Ok(Some(digits)) => format!("{digits}@s.whatsapp.net"),
+            _ => sender.clone(),
+        };
+        let (known_name, known_avatar) = known.unzip();
+        let chat_name = known_name
             .or_else(|| (!is_group).then(|| sender_name.clone()).flatten())
             .unwrap_or_else(|| person_label(None, chat));
+        let chat_avatar = known_avatar
+            .flatten()
+            .or_else(|| (!is_group).then(|| sender_avatar.clone()));
         let _ = self.incoming.send(crate::api::types::IncomingMessage {
             chat: ChatRef {
                 account_id: self.handle.id().to_string(),
@@ -1092,13 +1249,15 @@ impl WhatsAppNetwork {
                 id: chat.to_owned(),
             },
             chat_name,
+            chat_avatar,
             is_direct: !is_group,
             event_id: info.id.clone(),
             sender_id: sender.clone(),
             sender_name: sender_name.or_else(|| Some(person_label(None, &sender))),
+            sender_avatar: Some(sender_avatar),
             body: convert::message_body(body, Some((chat, &info.id))),
             timestamp_ms: u64::try_from(timestamp_ms).unwrap_or_default(),
-            is_mention: false,
+            is_mention,
         });
     }
 
@@ -1112,6 +1271,24 @@ impl WhatsAppNetwork {
         };
         match receipt.r#type {
             ReceiptType::Delivered => {
+                // Who it reached, for "Message info" (like readers below).
+                let recipient = if wire_chat.is_group() {
+                    self.identity(
+                        &receipt.source.sender.to_non_ad(),
+                        receipt.source.sender_alt.as_ref(),
+                    )
+                    .await?
+                } else {
+                    chat.clone()
+                };
+                self.store
+                    .add_deliveries(
+                        &chat,
+                        receipt.message_ids.clone(),
+                        recipient,
+                        receipt.timestamp.timestamp_millis(),
+                    )
+                    .await?;
                 self.store
                     .apply_receipt(&chat, receipt.message_ids.clone(), Status::Delivered)
                     .await
@@ -1179,6 +1356,13 @@ impl WhatsAppNetwork {
                     Ok(0) => {}
                     Ok(n) => info!(people = n, "linked WhatsApp group members' numbers"),
                     Err(e) => warn!("cannot link WhatsApp identities: {e}"),
+                }
+                // Each group's disappearing-messages timer, as it is now.
+                let now = chrono::Utc::now().timestamp_millis();
+                for group in groups.values() {
+                    let seconds = group.ephemeral.as_ref().and_then(|e| e.expiration);
+                    let jid = group.id.to_non_ad().to_string();
+                    self.note_timer(&jid, seconds.unwrap_or(0), now).await;
                 }
                 let groups: Vec<GroupInfo> = groups
                     .into_values()
@@ -1284,6 +1468,19 @@ impl WhatsAppNetwork {
         reply_to: Option<&str>,
         mentions: &[crate::api::types::Mention],
     ) -> Result<(), CoreError> {
+        self.send_text_as(chat, text, reply_to, mentions, false)
+            .await
+    }
+
+    /// [`Self::send_text`], marked as forwarded if `forwarded`.
+    pub(crate) async fn send_text_as(
+        &self,
+        chat: &str,
+        text: String,
+        reply_to: Option<&str>,
+        mentions: &[crate::api::types::Mention],
+        forwarded: bool,
+    ) -> Result<(), CoreError> {
         // Mentions go out as "@<number>" in the text plus the mentioned JIDs.
         let mut text = text;
         let mut mentioned = Vec::new();
@@ -1353,6 +1550,7 @@ impl WhatsAppNetwork {
                     wire_sender: own,
                     is_group: to.is_group(),
                     reply_to: stored_reply,
+                    forwarded: u32::from(forwarded),
                 },
                 false,
             )
@@ -1360,7 +1558,8 @@ impl WhatsAppNetwork {
         // WhatsApp expects the sender to attach the preview of a link (the bubble shows at once;
         // the preview takes a moment).
         let mut message = message;
-        if let Some(link) = crate::og::first_link(&text)
+        if crate::og::sending_previews()
+            && let Some(link) = crate::og::first_link(&text)
             && let Some(page) = crate::og::fetch(http_client(), link).await
         {
             let mut extended = message
@@ -1386,12 +1585,11 @@ impl WhatsAppNetwork {
                 warn!("cannot keep the link preview: {e}");
             }
         }
+        if forwarded {
+            message_info::mark_forwarded(&mut message);
+        }
         let sent = client
-            .send_message_with_options(
-                to,
-                message,
-                SendOptions::default().with_message_id(id.clone()),
-            )
+            .send_message_with_options(to, message, self.send_options(chat, &id).await)
             .await;
         match sent {
             Ok(_) => self.store.set_status(chat, &id, Status::Sent, None).await,
@@ -1550,6 +1748,7 @@ impl WhatsAppNetwork {
                     wire_sender: own,
                     is_group: to.is_group(),
                     reply_to: None,
+                    forwarded: 0,
                 },
                 false,
             )
@@ -1684,16 +1883,13 @@ impl WhatsAppNetwork {
                     wire_sender: own,
                     is_group: to.is_group(),
                     reply_to,
+                    forwarded: 0,
                 },
                 false,
             )
             .await?;
         let sent = client
-            .send_message_with_options(
-                to,
-                message,
-                SendOptions::default().with_message_id(id.clone()),
-            )
+            .send_message_with_options(to, message, self.send_options(chat, &id).await)
             .await;
         match sent {
             Ok(_) => self.store.set_status(chat, &id, Status::Sent, None).await,
@@ -1712,6 +1908,16 @@ impl WhatsAppNetwork {
         &self,
         chat: &str,
         upload: crate::api::types::MediaUpload,
+    ) -> Result<(), CoreError> {
+        self.send_media_with(chat, upload, false).await
+    }
+
+    /// [`Self::send_media`]; `gif`: a video that plays like a GIF (looping, muted).
+    pub(crate) async fn send_media_with(
+        &self,
+        chat: &str,
+        upload: crate::api::types::MediaUpload,
+        gif: bool,
     ) -> Result<(), CoreError> {
         use whatsapp_rust::{buffa::Message as _, download::MediaType, prelude::MessageField};
 
@@ -1760,6 +1966,8 @@ impl WhatsAppNetwork {
                 Vec::new()
             },
             thumbnail: false,
+            round: false,
+            gif: gif && kind == StoredMedia::Video,
         };
         let (context, stored_reply) = match upload.reply_to.as_deref() {
             Some(target) => {
@@ -1796,17 +2004,21 @@ impl WhatsAppNetwork {
                     sender_name: None,
                     from_me: true,
                     timestamp_ms: chrono::Utc::now().timestamp_millis(),
-                    body: StoredBody::Media {
-                        kind,
-                        caption: caption.clone(),
-                        info: Some(info.clone()),
-                    },
+                    body: view_once::sent(
+                        upload.view_once,
+                        StoredBody::Media {
+                            kind,
+                            caption: caption.clone(),
+                            info: Some(info.clone()),
+                        },
+                    ),
                     media: None,
                     status: Status::Sending,
                     wire_chat: chat.to_owned(),
                     wire_sender: own,
                     is_group: to.is_group(),
                     reply_to: stored_reply,
+                    forwarded: u32::from(upload.forwarded),
                 },
                 false,
             )
@@ -1833,7 +2045,7 @@ impl WhatsAppNetwork {
         let file_length = Some(uploaded.file_length);
         let media_key_timestamp = Some(uploaded.media_key_timestamp);
         let mimetype = Some(upload.mimetype.clone());
-        let message = match kind {
+        let mut message = match kind {
             StoredMedia::Image => wa::Message {
                 image_message: MessageField::some(wa::message::ImageMessage {
                     url,
@@ -1869,6 +2081,7 @@ impl WhatsAppNetwork {
                     seconds,
                     jpeg_thumbnail: thumbnail,
                     streaming_sidecar: uploaded.streaming_sidecar.clone(),
+                    gif_playback: gif.then_some(true),
                     context_info: context,
                     ..Default::default()
                 }),
@@ -1930,6 +2143,12 @@ impl WhatsAppNetwork {
                 ..Default::default()
             },
         };
+        if upload.forwarded {
+            message_info::mark_forwarded(&mut message);
+        }
+        if upload.view_once {
+            view_once::make_view_once(&mut message);
+        }
         // Now downloadable like any received file (and shows its thumbnail).
         info.thumbnail = convert::media_info(&message).is_some_and(|i| i.thumbnail);
         self.store
@@ -1937,11 +2156,7 @@ impl WhatsAppNetwork {
             .await?;
         self.store.set_media_info(chat, &id, info).await?;
         let sent = client
-            .send_message_with_options(
-                to,
-                message,
-                SendOptions::default().with_message_id(id.clone()),
-            )
+            .send_message_with_options(to, message, self.send_options(chat, &id).await)
             .await;
         match sent {
             Ok(_) => self.store.set_status(chat, &id, Status::Sent, None).await,
@@ -2069,11 +2284,7 @@ impl WhatsAppNetwork {
             .set_status(chat, id, Status::Sending, None)
             .await?;
         match client
-            .send_message_with_options(
-                to,
-                message,
-                SendOptions::default().with_message_id(id.to_owned()),
-            )
+            .send_message_with_options(to, message, self.send_options(chat, id).await)
             .await
         {
             Ok(_) => self.store.set_status(chat, id, Status::Sent, None).await,
@@ -2407,35 +2618,11 @@ impl Network for WhatsAppNetwork {
     }
 
     async fn load_avatar(&self, avatar: &str) -> Result<Option<Vec<u8>>, CoreError> {
-        // Profile pictures are fetched one by one; don't flood WhatsApp with requests.
-        static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
-        let _permit = LIMIT
-            .acquire()
-            .await
-            .map_err(|_| CoreError::network("shutting down"))?;
-        let jid: Jid = avatar
-            .parse()
-            .map_err(|e| CoreError::invalid_argument(format!("bad avatar: {e}")))?;
-        let picture = self
-            .client()?
-            .contacts()
-            .get_profile_picture(&jid, true)
-            .await
-            .map_err(|e| CoreError::network(format!("cannot get the profile picture: {e}")))?;
-        let Some(picture) = picture else {
-            return Ok(None);
-        };
-        let response = http_client()
-            .get(&picture.url)
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(|e| CoreError::network(format!("cannot download the profile picture: {e}")))?;
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|e| CoreError::network(format!("cannot download the profile picture: {e}")))?;
-        Ok(Some(bytes.to_vec()))
+        self.profile_picture(avatar, true).await
+    }
+
+    async fn load_full_avatar(&self, avatar: &str) -> Result<Option<Vec<u8>>, CoreError> {
+        self.profile_picture(avatar, false).await
     }
 
     async fn chat_details(
@@ -2708,6 +2895,27 @@ impl Network for WhatsAppNetwork {
         Ok(view)
     }
 
+    async fn set_phonebook(
+        &self,
+        entries: &[crate::api::types::PhonebookEntry],
+    ) -> Result<(), CoreError> {
+        let entries = entries
+            .iter()
+            .filter_map(|entry| {
+                let digits = entry.number.strip_prefix('+')?;
+                let name = entry.name.trim();
+                (!name.is_empty()
+                    && (7..=15).contains(&digits.len())
+                    && digits.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| (format!("{digits}@s.whatsapp.net"), name.to_owned()))
+            })
+            .collect();
+        if self.store.set_phonebook(entries).await? {
+            info!("updated names from the phone's contacts");
+        }
+        Ok(())
+    }
+
     async fn search_people(&self, query: &str) -> Result<Vec<PersonResult>, CoreError> {
         let contacts = self.store.search_contacts(query, 20).await?;
         Ok(contacts
@@ -2726,7 +2934,7 @@ impl Network for WhatsAppNetwork {
                     network: NetworkKind::WhatsApp,
                     address: phone_label(&phone),
                     display_name: contact.name,
-                    avatar_url: None,
+                    avatar_url: Some(phone.to_string()),
                 })
             })
             .collect())

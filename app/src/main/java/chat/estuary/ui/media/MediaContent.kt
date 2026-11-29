@@ -66,19 +66,27 @@ sealed interface ViewerItem {
     data class Video(override val accountId: String, override val media: MediaInfo) : ViewerItem
 }
 
-/** Images up to this size download by themselves; bigger ones on a tap. */
-private const val AUTO_DOWNLOAD_BYTES = 8L * 1024 * 1024
-
-/** A media message inside its bubble: the picture, video, voice note or file, then its caption. */
+/**
+ * A media message inside its bubble: the picture, video, voice note or file, then its caption.
+ * Files download by themselves as Settings allow; [received] ones (not the user's own) are also
+ * saved to the gallery if the user wants that.
+ */
 @Composable
-fun MediaContent(body: MessageBody.Media, accountId: String, onOpen: (ViewerItem) -> Unit) {
+fun MediaContent(body: MessageBody.Media, accountId: String, onOpen: (ViewerItem) -> Unit, received: Boolean = false) {
     val media = body.media
+    // WhatsApp view once: opened only once, in its own viewer (ViewOnce.kt).
+    if (media != null && media.viewOnce) {
+        ViewOnceMedia(body, media, accountId)
+        return
+    }
     Column {
         when {
             media == null -> Text(LocalResources.current.mediaLabel(body.kind), style = MaterialTheme.typography.bodyLarge)
-            body.kind == MediaKind.IMAGE -> Picture(media, accountId, sticker = false) { onOpen(ViewerItem.Image(accountId, media)) }
-            body.kind == MediaKind.STICKER -> Picture(media, accountId, sticker = true) { onOpen(ViewerItem.Image(accountId, media)) }
-            body.kind == MediaKind.VIDEO -> VideoThumbnail(media, accountId) { onOpen(ViewerItem.Video(accountId, media)) }
+            body.kind == MediaKind.IMAGE -> Picture(media, accountId, sticker = false, received = received) { onOpen(ViewerItem.Image(accountId, media)) }
+            body.kind == MediaKind.STICKER -> Picture(media, accountId, sticker = true, received = false) { onOpen(ViewerItem.Image(accountId, media)) }
+            body.kind == MediaKind.VIDEO && media.isRound -> RoundVideo(media, accountId)
+            body.kind == MediaKind.VIDEO && media.isGif -> GifVideo(media, accountId, received, media.aspect()) { onOpen(ViewerItem.Video(accountId, media)) }
+            body.kind == MediaKind.VIDEO -> VideoThumbnail(media, accountId, received) { onOpen(ViewerItem.Video(accountId, media)) }
             body.kind == MediaKind.AUDIO -> AudioPlayer(media, accountId)
             else -> FileRow(media, accountId, body.kind)
         }
@@ -96,10 +104,12 @@ private fun MediaInfo.aspect(): Float {
 }
 
 @Composable
-private fun Picture(media: MediaInfo, accountId: String, sticker: Boolean, onClick: () -> Unit) {
-    val small = (media.size?.toLong() ?: 0L) < AUTO_DOWNLOAD_BYTES
+private fun Picture(media: MediaInfo, accountId: String, sticker: Boolean, received: Boolean, onClick: () -> Unit) {
+    // Stickers are small: they always download.
+    val allowed = rememberAutoDownload(MediaCategory.Photo, media)
     val thumbnail = rememberMedia(accountId, media.thumbnail)
-    val full = rememberMedia(accountId, media.source, auto = small || sticker)
+    val full = rememberMedia(accountId, media.source, auto = allowed || sticker)
+    SaveToGalleryWhenDownloaded(full, accountId, media, received && !sticker, "image/jpeg")
     val file = full?.file ?: thumbnail?.file
     Box(
         contentAlignment = Alignment.Center,
@@ -124,7 +134,7 @@ private fun Picture(media: MediaInfo, accountId: String, sticker: Boolean, onCli
 
 /** Spinner while downloading, a download button for big files, retry after a failure. */
 @Composable
-private fun LoadBadge(handle: MediaHandle?, media: MediaInfo) {
+internal fun LoadBadge(handle: MediaHandle?, media: MediaInfo) {
     when (handle?.state) {
         MediaLoad.Loading -> CircularProgressIndicator(Modifier.size(36.dp), color = Color.White, strokeWidth = 3.dp)
         is MediaLoad.Failed -> FilledTonalIconButton(onClick = { handle.start() }) {
@@ -140,9 +150,13 @@ private fun LoadBadge(handle: MediaHandle?, media: MediaInfo) {
     }
 }
 
+/** A video's preview with a play button; it downloads ahead (as Settings allow) to play at once. */
 @Composable
-private fun VideoThumbnail(media: MediaInfo, accountId: String, onClick: () -> Unit) {
+private fun VideoThumbnail(media: MediaInfo, accountId: String, received: Boolean, onClick: () -> Unit) {
     val thumbnail = rememberMedia(accountId, media.thumbnail)
+    val auto = rememberAutoDownload(MediaCategory.Video, media)
+    val video = rememberMedia(accountId, media.source, auto = auto)
+    SaveToGalleryWhenDownloaded(video, accountId, media, received, "video/mp4")
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
@@ -157,6 +171,23 @@ private fun VideoThumbnail(media: MediaInfo, accountId: String, onClick: () -> U
         }
         Surface(shape = CircleShape, color = Color.Black.copy(alpha = 0.55f)) {
             Icon(Icons.Default.PlayArrow, stringResource(R.string.media_play), tint = Color.White, modifier = Modifier.padding(10.dp).size(32.dp))
+        }
+        if (video?.state == MediaLoad.Loading) {
+            CircularProgressIndicator(Modifier.size(56.dp), color = Color.White, strokeWidth = 3.dp)
+        }
+        if (video?.file == null) {
+            formatSize(media.size)?.let { size ->
+                Text(
+                    size,
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                        .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
         }
         media.durationMs?.let { ms ->
             Text(
@@ -179,7 +210,9 @@ private fun AudioPlayer(media: MediaInfo, accountId: String) {
     val app = LocalContext.current.applicationContext as EstuaryApplication
     val player = app.voicePlayer
     val playback by player.state.collectAsStateWithLifecycle()
-    val handle = rememberMedia(accountId, media.source, auto = false)
+    // Voice notes are small: they always download. Other audio is a file.
+    val allowed = rememberAutoDownload(MediaCategory.File, media)
+    val handle = rememberMedia(accountId, media.source, auto = media.isVoice || allowed)
     val current = playback.id == media.source
     var playWhenReady by remember { mutableStateOf(false) }
     val title = media.filename ?: stringResource(if (media.isVoice) R.string.media_voice else R.string.media_audio)
@@ -261,11 +294,15 @@ private fun resample(samples: List<Float>, count: Int): List<Float> = List(count
     samples.subList(from, to).maxOrNull() ?: 0f
 }
 
-/** A document: icon, name and size; tapping downloads it and opens it in another app. */
+/**
+ * A document: icon, name and size (with a PDF's first page above them once downloaded); tapping
+ * downloads it and opens it in another app.
+ */
 @Composable
 private fun FileRow(media: MediaInfo, accountId: String, kind: MediaKind) {
     val context = LocalContext.current
-    val handle = rememberMedia(accountId, media.source, auto = false)
+    val allowed = rememberAutoDownload(MediaCategory.File, media)
+    val handle = rememberMedia(accountId, media.source, auto = allowed)
     var openWhenReady by remember { mutableStateOf(false) }
     LaunchedEffect(handle?.file, openWhenReady) {
         val file = handle?.file
@@ -275,9 +312,8 @@ private fun FileRow(media: MediaInfo, accountId: String, kind: MediaKind) {
         }
     }
     val content = LocalContentColor.current
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
+    Column(
+        Modifier
             .widthIn(min = 200.dp, max = 300.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(content.copy(alpha = 0.08f))
@@ -287,32 +323,37 @@ private fun FileRow(media: MediaInfo, accountId: String, kind: MediaKind) {
                     openWhenReady = true
                     handle?.start()
                 }
-            }
-            .padding(10.dp),
+            },
     ) {
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(40.dp)) {
-            if (handle?.state == MediaLoad.Loading) {
-                CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
-            } else {
-                Icon(painterResource(R.drawable.ic_file), contentDescription = null, modifier = Modifier.size(32.dp))
+        if (media.isPdf()) PdfPagePreview(handle?.file, Modifier.fillMaxWidth().height(140.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(10.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(40.dp)) {
+                if (handle?.state == MediaLoad.Loading) {
+                    CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(painterResource(R.drawable.ic_file), contentDescription = null, modifier = Modifier.size(32.dp))
+                }
             }
-        }
-        Column(Modifier.padding(start = 10.dp)) {
-            Text(
-                media.filename ?: LocalResources.current.mediaLabel(kind),
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            val details = listOfNotNull(
-                formatSize(media.size),
-                media.mimetype?.substringAfter('/')?.uppercase()?.take(8),
-            ).joinToString(" · ")
-            if (details.isNotEmpty()) {
-                Text(details, style = MaterialTheme.typography.labelSmall, color = content.copy(alpha = 0.7f))
-            }
-            (handle?.state as? MediaLoad.Failed)?.let {
-                Text(it.message, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, maxLines = 2)
+            Column(Modifier.padding(start = 10.dp)) {
+                Text(
+                    media.filename ?: LocalResources.current.mediaLabel(kind),
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val details = listOfNotNull(
+                    formatSize(media.size),
+                    media.mimetype?.substringAfter('/')?.uppercase()?.take(8),
+                ).joinToString(" · ")
+                if (details.isNotEmpty()) {
+                    Text(details, style = MaterialTheme.typography.labelSmall, color = content.copy(alpha = 0.7f))
+                }
+                (handle?.state as? MediaLoad.Failed)?.let {
+                    Text(it.message, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, maxLines = 2)
+                }
             }
         }
     }

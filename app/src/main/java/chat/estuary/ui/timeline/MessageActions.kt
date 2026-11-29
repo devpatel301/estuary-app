@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -49,14 +50,22 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.text.style.TextOverflow
+import chat.estuary.ui.common.InitialsAvatar
 import androidx.compose.ui.window.Dialog
-import androidx.emoji2.emojipicker.EmojiPickerView
+import chat.estuary.ui.emoji.EmojiGrid
+import chat.estuary.EstuaryApplication
 import chat.estuary.R
+import chat.estuary.core.ChatRef
+import chat.estuary.core.CoreException
 import chat.estuary.core.EventContent
 import chat.estuary.core.MessageBody
+import chat.estuary.core.NetworkKind
 import chat.estuary.core.ReactionGroup
 import chat.estuary.core.TimelineEvent
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Reactions offered first, like other messengers. */
 private val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "😮", "😢", "🙏")
@@ -93,12 +102,16 @@ fun MessageActionsSheet(
     onStar: (() -> Unit)? = null,
     onDeleteForMe: (() -> Unit)? = null,
     onReplyPrivately: (() -> Unit)? = null,
+    /** "Message info": when it was sent, who received and read it. */
+    onInfo: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     var picking by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val sent = event.eventId != null
     val text = event.plainText()
+    // Matrix messages have links (matrix.to permalinks) to share.
+    val linkChat = LocalBubbleExtras.current?.chat?.takeIf { it.network == NetworkKind.MATRIX }
     val editable = event.canEdit && sent && (event.content as? EventContent.Message)?.body.let {
         it is MessageBody.Text || it is MessageBody.Emote || it is MessageBody.Notice
     }
@@ -144,6 +157,12 @@ fun MessageActionsSheet(
                     context.getSystemService(ClipboardManager::class.java)
                         ?.setPrimaryClip(ClipData.newPlainText(context.getString(R.string.message_copy), text))
                     Toast.makeText(context, R.string.message_copied, Toast.LENGTH_SHORT).show()
+                    onDismiss()
+                }
+            }
+            if (linkChat != null && sent) {
+                Option(stringResource(R.string.message_copy_link), { Icon(painterResource(R.drawable.ic_link), null) }) {
+                    copyMessageLink(context, linkChat, event)
                     onDismiss()
                 }
             }
@@ -213,6 +232,12 @@ fun MessageActionsSheet(
                     onDismiss()
                 }
             }
+            if (onInfo != null && sent) {
+                Option(stringResource(R.string.message_info), { Icon(Icons.Default.Info, null) }) {
+                    onInfo()
+                    onDismiss()
+                }
+            }
             if (onHistory != null && event.isEdited && sent) {
                 Option(stringResource(R.string.message_history), { Icon(painterResource(R.drawable.ic_history), null) }) {
                     onHistory()
@@ -272,20 +297,33 @@ private fun Option(label: String, icon: @Composable () -> Unit, onClick: () -> U
 @OptIn(ExperimentalFoundationApi::class)
 private fun Modifier.combinedClickableCompat(onClick: () -> Unit) = combinedClickable(onClick = onClick)
 
-/** The full emoji picker (androidx emoji2), in a dialog. */
+/**
+ * Copies a matrix.to link to the message, with servers that can find its room (from the core, as
+ * Element does; if that fails, the sender's server).
+ */
+private fun copyMessageLink(context: Context, chat: ChatRef, event: TimelineEvent) {
+    val eventId = event.eventId ?: return
+    val app = context.applicationContext as EstuaryApplication
+    app.appScope.launch {
+        val link = try {
+            app.core.get().matrixMessageLink(chat, eventId)
+        } catch (_: CoreException) {
+            messagePermalink(chat.id, eventId, serverOf(event.senderId))
+        }
+        withContext(Dispatchers.Main) {
+            app.getSystemService(ClipboardManager::class.java)
+                ?.setPrimaryClip(ClipData.newPlainText(app.getString(R.string.message_copy_link), link))
+            Toast.makeText(app, R.string.message_link_copied, Toast.LENGTH_SHORT).show()
+        }
+    }
+}
+
+/** Every emoji, to react with, in a dialog. */
 @Composable
 fun EmojiPickerDialog(onDismiss: () -> Unit, onPicked: (String) -> Unit) {
     Dialog(onDismissRequest = onDismiss) {
         Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-            AndroidView(
-                factory = { context: Context ->
-                    EmojiPickerView(context).apply {
-                        emojiGridColumns = 8
-                        setOnEmojiPickedListener { onPicked(it.emoji) }
-                    }
-                },
-                modifier = Modifier.fillMaxWidth().height(420.dp).padding(8.dp),
-            )
+            EmojiGrid(onPick = onPicked, modifier = Modifier.fillMaxWidth().height(440.dp).padding(8.dp))
         }
     }
 }
@@ -293,7 +331,7 @@ fun EmojiPickerDialog(onDismiss: () -> Unit, onPicked: (String) -> Unit) {
 /** Reactions under a message; tap one to add or take back yours, long-press to see who reacted. */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
-fun ReactionChips(reactions: List<ReactionGroup>, onToggle: (String) -> Unit) {
+fun ReactionChips(reactions: List<ReactionGroup>, accountId: String, onToggle: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -327,8 +365,15 @@ fun ReactionChips(reactions: List<ReactionGroup>, onToggle: (String) -> Unit) {
                     }
                 }
                 DropdownMenu(expanded = showWho, onDismissRequest = { showWho = false }) {
-                    reaction.senders.forEach { name ->
-                        DropdownMenuItem(text = { Text("${reaction.key}  $name") }, onClick = { showWho = false })
+                    reaction.reactors.forEach { reactor ->
+                        DropdownMenuItem(
+                            leadingIcon = {
+                                InitialsAvatar(reactor.name, reactor.userId, size = 36.dp, avatarUrl = reactor.avatarUrl, accountId = accountId)
+                            },
+                            text = { Text(reactor.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            trailingIcon = { Text(reaction.key, fontSize = 18.sp) },
+                            onClick = { showWho = false },
+                        )
                     }
                 }
             }

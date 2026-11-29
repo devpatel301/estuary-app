@@ -103,7 +103,7 @@ pub(crate) struct LoginAttempt {
 }
 
 impl LoginAttempt {
-    async fn new(
+    pub(super) async fn new(
         ctx: &MatrixContext,
         registry: &Arc<AccountRegistry>,
         details: &HomeserverDetails,
@@ -123,6 +123,12 @@ impl LoginAttempt {
 
     pub(crate) fn into_parts(self) -> (Client, NewAccount) {
         (self.client, self.account)
+    }
+
+    // For sign-in by QR code, which is still being built.
+    #[allow(dead_code)]
+    pub(super) fn client(&self) -> &Client {
+        &self.client
     }
 }
 
@@ -175,33 +181,7 @@ pub(crate) async fn start_oauth(
     registry: &Arc<AccountRegistry>,
     details: &HomeserverDetails,
 ) -> Result<(PendingOAuth, String), CoreError> {
-    let config = &ctx.oauth;
-    let parse = |field: &str, value: &str| {
-        Url::parse(value)
-            .map_err(|e| CoreError::invalid_argument(format!("OAuth {field} {value:?}: {e}")))
-    };
-    let localized = |url: Url| Localized::new(url, []);
-
-    let redirect_uri = parse("redirect_uri", &config.redirect_uri)?;
-    let mut metadata = ClientMetadata::new(
-        ApplicationType::Native,
-        vec![OAuthGrantType::AuthorizationCode {
-            redirect_uris: vec![redirect_uri.clone()],
-        }],
-        localized(parse("client_uri", &config.client_uri)?),
-    );
-    metadata.client_name = Some(Localized::new(config.client_name.clone(), []));
-    if let Some(uri) = &config.policy_uri {
-        metadata.policy_uri = Some(localized(parse("policy_uri", uri)?));
-    }
-    if let Some(uri) = &config.tos_uri {
-        metadata.tos_uri = Some(localized(parse("tos_uri", uri)?));
-    }
-    if let Some(uri) = &config.logo_uri {
-        metadata.logo_uri = Some(localized(parse("logo_uri", uri)?));
-    }
-    let metadata = Raw::new(&metadata)
-        .map_err(|e| CoreError::invalid_argument(format!("OAuth client metadata: {e}")))?;
+    let (redirect_uri, metadata) = client_metadata(ctx, false)?;
 
     let attempt = LoginAttempt::new(ctx, registry, details).await?;
     let authorization = attempt
@@ -225,6 +205,46 @@ pub(crate) async fn start_oauth(
         },
         url,
     ))
+}
+
+/// How Estuary registers itself with an authorization server, and its redirect URI.
+/// `device_code`: also for signing in with a QR code (the device authorization grant).
+pub(super) fn client_metadata(
+    ctx: &MatrixContext,
+    device_code: bool,
+) -> Result<(Url, Raw<ClientMetadata>), CoreError> {
+    let config = &ctx.oauth;
+    let parse = |field: &str, value: &str| {
+        Url::parse(value)
+            .map_err(|e| CoreError::invalid_argument(format!("OAuth {field} {value:?}: {e}")))
+    };
+    let localized = |url: Url| Localized::new(url, []);
+
+    let redirect_uri = parse("redirect_uri", &config.redirect_uri)?;
+    let mut grant_types = vec![OAuthGrantType::AuthorizationCode {
+        redirect_uris: vec![redirect_uri.clone()],
+    }];
+    if device_code {
+        grant_types.push(OAuthGrantType::DeviceCode);
+    }
+    let mut metadata = ClientMetadata::new(
+        ApplicationType::Native,
+        grant_types,
+        localized(parse("client_uri", &config.client_uri)?),
+    );
+    metadata.client_name = Some(Localized::new(config.client_name.clone(), []));
+    if let Some(uri) = &config.policy_uri {
+        metadata.policy_uri = Some(localized(parse("policy_uri", uri)?));
+    }
+    if let Some(uri) = &config.tos_uri {
+        metadata.tos_uri = Some(localized(parse("tos_uri", uri)?));
+    }
+    if let Some(uri) = &config.logo_uri {
+        metadata.logo_uri = Some(localized(parse("logo_uri", uri)?));
+    }
+    let metadata = Raw::new(&metadata)
+        .map_err(|e| CoreError::invalid_argument(format!("OAuth client metadata: {e}")))?;
+    Ok((redirect_uri, metadata))
 }
 
 /// Completes the sign-in with the redirect URL the browser delivered to the app.

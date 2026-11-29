@@ -3,7 +3,23 @@
 //! Only fetched for the user's own outgoing links, never for received ones (that would tell the
 //! sender's server when the user read the message).
 
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
+
+/// Whether previews are attached to links the user sends (an app setting, on by default).
+static SEND_PREVIEWS: AtomicBool = AtomicBool::new(true);
+
+/// Whether previews are attached to links the user sends.
+pub(crate) fn sending_previews() -> bool {
+    SEND_PREVIEWS.load(Ordering::Relaxed)
+}
+
+/// Turns previews of links the user sends on or off (they're then sent without one).
+pub(crate) fn set_sending_previews(enabled: bool) {
+    SEND_PREVIEWS.store(enabled, Ordering::Relaxed);
+}
 
 /// A web page's preview.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

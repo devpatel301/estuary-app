@@ -84,6 +84,11 @@ pub(crate) trait Network: Send + Sync {
         Ok(None)
     }
 
+    /// The avatar `avatar` at full size, for viewing it on its own.
+    async fn load_full_avatar(&self, avatar: &str) -> Result<Option<Vec<u8>>, CoreError> {
+        self.load_avatar(avatar).await
+    }
+
     /// The chat's details, settings and what the user may change.
     async fn chat_details(&self, _chat_id: &str) -> Result<ChatDetails, CoreError> {
         Err(CoreError::unsupported("not available for this network"))
@@ -157,6 +162,14 @@ pub(crate) trait Network: Send + Sync {
     /// Marks a chat as unread (or not), on the server / phone so other apps follow.
     async fn set_marked_unread(&self, _chat_id: &str, _unread: bool) -> Result<(), CoreError> {
         Err(CoreError::unsupported("not available for this network"))
+    }
+
+    /// Names from the phone's contacts (see `Core::set_phonebook`).
+    async fn set_phonebook(
+        &self,
+        _entries: &[crate::api::types::PhonebookEntry],
+    ) -> Result<(), CoreError> {
+        Ok(())
     }
 
     /// Read receipts and typing notifications on this account.
@@ -396,6 +409,12 @@ pub(crate) trait NetworkTimeline: Send + Sync {
     /// The chat's pinned messages, oldest pin first.
     async fn pinned(&self) -> Result<Vec<PinnedMessage>, CoreError>;
 
+    /// The pinned messages (as [`Self::pinned`]) now and on every change, pins made elsewhere
+    /// included; `None` if the network doesn't report pin changes.
+    fn pinned_updates(&self) -> Option<BoxStream<'static, Vec<PinnedMessage>>> {
+        None
+    }
+
     /// The message as the network sent it (JSON), for "view source".
     async fn event_source(&self, _event_id: &str) -> Result<String, CoreError> {
         Err(CoreError::unsupported("not available for this network"))
@@ -429,6 +448,25 @@ pub(crate) trait NetworkTimeline: Send + Sync {
 
     /// Sends a file (picture, video, voice note, document).
     async fn send_media(&self, upload: MediaUpload) -> Result<(), CoreError>;
+
+    /// Sends a copy of a text message from another chat: `text`, with its formatting as `html`
+    /// if it has any. `forwarded`: mark it as forwarded, where the network can.
+    async fn send_forwarded_text(
+        &self,
+        text: String,
+        _html: Option<String>,
+        _forwarded: bool,
+    ) -> Result<(), CoreError> {
+        self.send_text(text, Vec::new()).await
+    }
+
+    /// When message `event_id` was sent and edited, and who received and read it.
+    async fn message_info(
+        &self,
+        _event_id: &str,
+    ) -> Result<crate::api::chat_info::MessageInfo, CoreError> {
+        Err(CoreError::unsupported("message info isn't available here"))
+    }
 
     /// Shares a place (`description`: its name or address).
     async fn send_location(

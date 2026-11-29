@@ -10,8 +10,7 @@ use matrix_sdk::Room;
 use async_trait::async_trait;
 use futures_util::{StreamExt, future, stream, stream::BoxStream};
 use matrix_sdk::ruma::{
-    EventId, OwnedEventId, OwnedUserId,
-    events::room::message::{RoomMessageEventContent, RoomMessageEventContentWithoutRelation},
+    EventId, OwnedEventId, OwnedUserId, events::room::message::RoomMessageEventContent,
 };
 use matrix_sdk_ui::{
     eyeball_im::VectorDiff,
@@ -20,30 +19,6 @@ use matrix_sdk_ui::{
 
 use super::convert::{self, Names};
 use crate::{api::types::TimelineDiff, error::CoreError, networks::NetworkTimeline, runtime};
-
-/// The Markdown for `body` with mentions as matrix.to links, and the mentioned users.
-fn with_mentions(
-    body: &str,
-    mentions: &[crate::api::types::Mention],
-) -> (String, Option<matrix_sdk::ruma::events::Mentions>) {
-    let mut markdown = body.to_owned();
-    let mut users = Vec::new();
-    for mention in mentions {
-        let Ok(user) = matrix_sdk::ruma::OwnedUserId::try_from(mention.user_id.as_str()) else {
-            continue;
-        };
-        let name = mention.text.trim_start_matches('@').replace(['[', ']'], "");
-        markdown = markdown.replacen(
-            &mention.text,
-            &format!("[{name}](https://matrix.to/#/{user})"),
-            1,
-        );
-        users.push(user);
-    }
-    let mentions =
-        (!users.is_empty()).then(|| matrix_sdk::ruma::events::Mentions::with_user_ids(users));
-    (markdown, mentions)
-}
 
 impl MatrixTimeline {
     /// The send handle of a message not sent yet.
@@ -80,9 +55,14 @@ pub(super) struct MatrixTimeline {
     /// Names of people with read receipts, looked up once.
     names: Arc<tokio::sync::Mutex<Names>>,
     reads: Arc<super::reads::Reads>,
+    /// The user's latest pin change here, shown until the sync brings it back.
+    pins: super::pins::Local,
+    /// Keeps the room subscribed (for its pins) while the timeline is open.
+    _subscription: Option<super::subscriptions::RoomSubscription>,
 }
 
-/// Looks up the display names of people whose read receipts are on `items`.
+/// Looks up the display names and avatars of people whose read receipts or reactions are on
+/// `items`.
 async fn learn_names<'a>(
     room: &Room,
     names: &tokio::sync::Mutex<Names>,
@@ -101,13 +81,18 @@ async fn learn_names<'a>(
             if names.contains_key(user) {
                 continue;
             }
-            let name = match room.get_member_no_sync(user).await {
-                Ok(Some(member)) => member.display_name().map(ToOwned::to_owned),
-                _ => None,
-            };
+            let member = room.get_member_no_sync(user).await.ok().flatten();
             names.insert(
                 user.clone(),
-                name.unwrap_or_else(|| user.localpart().to_owned()),
+                convert::Known {
+                    name: member
+                        .as_ref()
+                        .and_then(|m| m.display_name().map(ToOwned::to_owned))
+                        .unwrap_or_else(|| user.localpart().to_owned()),
+                    avatar: member
+                        .as_ref()
+                        .and_then(|m| m.avatar_url().map(ToString::to_string)),
+                },
             );
         }
     }
@@ -125,7 +110,15 @@ impl MatrixTimeline {
             reads,
             fetched: Arc::default(),
             names: Arc::default(),
+            pins: super::pins::local(),
+            _subscription: None,
         }
+    }
+
+    /// Keeps `subscription` (of this timeline's room) while the timeline is open.
+    pub(super) fn holding(mut self, subscription: super::subscriptions::RoomSubscription) -> Self {
+        self._subscription = Some(subscription);
+        self
     }
 }
 
@@ -236,9 +229,10 @@ impl NetworkTimeline for MatrixTimeline {
         mentions: Vec<crate::api::types::Mention>,
     ) -> Result<(), CoreError> {
         // Queued with a local echo; delivery failures show up as the item's send state.
-        let (markdown, users) = with_mentions(&body, &mentions);
-        let mut content = RoomMessageEventContent::text_markdown(markdown);
-        content.mentions = users;
+        let content: RoomMessageEventContent =
+            super::outgoing::content(self.timeline.room(), &body, &mentions)
+                .await
+                .into();
         self.timeline
             .send(content.into())
             .await
@@ -254,14 +248,28 @@ impl NetworkTimeline for MatrixTimeline {
     ) -> Result<(), CoreError> {
         let target = EventId::parse(in_reply_to)
             .map_err(|e| CoreError::invalid_argument(format!("bad event id: {e}")))?;
-        let (markdown, users) = with_mentions(&body, &mentions);
-        let mut content = RoomMessageEventContentWithoutRelation::text_markdown(markdown);
-        content.mentions = users;
+        let content = super::outgoing::content(self.timeline.room(), &body, &mentions).await;
         self.timeline
             .send_reply(content, target)
             .await
             .map(|_handle| ())
             .map_err(|e| CoreError::network(format!("cannot send reply: {e}")))
+    }
+
+    async fn send_forwarded_text(
+        &self,
+        text: String,
+        html: Option<String>,
+        forwarded: bool,
+    ) -> Result<(), CoreError> {
+        super::message_info::send_forwarded_text(&self.timeline, text, html, forwarded).await
+    }
+
+    async fn message_info(
+        &self,
+        event_id: &str,
+    ) -> Result<crate::api::chat_info::MessageInfo, CoreError> {
+        super::message_info::message_info(&self.timeline, self.own.as_deref(), event_id).await
     }
 
     async fn mark_as_read(&self) -> Result<(), CoreError> {
@@ -316,39 +324,19 @@ impl NetworkTimeline for MatrixTimeline {
     async fn pin(&self, event_id: &str, pinned: bool) -> Result<(), CoreError> {
         let id = EventId::parse(event_id)
             .map_err(|e| CoreError::invalid_argument(format!("bad event id: {e}")))?;
-        let room = self.timeline.room();
-        let result = if pinned {
-            room.pin_event(&id).await
-        } else {
-            room.unpin_event(&id).await
-        };
-        result
-            .map(drop)
-            .map_err(|e| CoreError::network(format!("cannot change the pins: {e}")))
+        super::pins::set(self.timeline.room(), &self.pins, id, pinned).await
     }
 
     async fn pinned(&self) -> Result<Vec<crate::api::types::PinnedMessage>, CoreError> {
-        let room = self.timeline.room();
-        let ids = room.pinned_event_ids().unwrap_or_default();
-        let mut pinned = Vec::with_capacity(ids.len());
-        for id in ids {
-            let event = room.load_or_fetch_event(&id, None).await.ok();
-            let parsed = event.as_ref().and_then(super::notify::message_of);
-            let sender_name = match &parsed {
-                Some(m) => match room.get_member_no_sync(&m.sender).await {
-                    Ok(Some(member)) => member.display_name().map(ToOwned::to_owned),
-                    _ => Some(m.sender.localpart().to_owned()),
-                },
-                None => None,
-            };
-            pinned.push(crate::api::types::PinnedMessage {
-                event_id: id.to_string(),
-                sender_name,
-                timestamp_ms: parsed.as_ref().map(|m| m.timestamp_ms),
-                body: parsed.map(|m| m.body),
-            });
-        }
-        Ok(pinned)
+        super::pins::list(self.timeline.room(), &self.timeline, &self.pins).await
+    }
+
+    fn pinned_updates(&self) -> Option<BoxStream<'static, Vec<crate::api::types::PinnedMessage>>> {
+        Some(super::pins::updates(
+            self.timeline.room().clone(),
+            self.timeline.clone(),
+            &self.pins,
+        ))
     }
 
     async fn event_source(&self, event_id: &str) -> Result<String, CoreError> {
@@ -610,6 +598,7 @@ impl NetworkTimeline for MatrixTimeline {
                 .filter(|c| !c.trim().is_empty())
                 .map(TextMessageEventContent::markdown),
             in_reply_to,
+            extra_content: upload.forwarded.then(super::message_info::forwarded_marker),
             ..Default::default()
         };
         let mime = upload
@@ -708,9 +697,12 @@ impl NetworkTimeline for MatrixTimeline {
         mentions: Vec<crate::api::types::Mention>,
     ) -> Result<(), CoreError> {
         let item = self.item(event_id).await?;
-        let (markdown, users) = with_mentions(&body, &mentions);
-        let mut content = RoomMessageEventContentWithoutRelation::text_markdown(markdown);
-        content.mentions = users;
+        // The edit keeps the mentions, room links and custom emoji still in the text.
+        let mut mentions = mentions;
+        if let Some(message) = item.content().as_message() {
+            super::outgoing::keep_references(message.msgtype(), &body, &mut mentions);
+        }
+        let content = super::outgoing::content(self.timeline.room(), &body, &mentions).await;
         self.timeline
             .edit(
                 &item.identifier(),

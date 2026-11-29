@@ -24,6 +24,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -41,10 +42,13 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
+import chat.estuary.EstuaryApplication
 import chat.estuary.R
+import chat.estuary.core.CoreException
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -63,7 +67,7 @@ fun MediaViewer(item: ViewerItem, onDismiss: () -> Unit) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             val file = handle?.file
             when {
-                file != null && item is ViewerItem.Video -> VideoPlayer(file)
+                file != null && item is ViewerItem.Video -> VideoPlayer(file, loop = media.isGif)
                 file != null -> ZoomableImage(file)
                 else -> {
                     preview?.file?.let {
@@ -113,6 +117,54 @@ fun MediaViewer(item: ViewerItem, onDismiss: () -> Unit) {
     }
 }
 
+/**
+ * A profile picture full screen on black, zoomable: the small one at once, then the full-size
+ * one when it has loaded.
+ */
+@Composable
+fun AvatarViewer(accountId: String, avatarUrl: String, name: String, small: File?, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val app = context.applicationContext as EstuaryApplication
+    var loading by remember { mutableStateOf(true) }
+    val full by produceState<File?>(null, accountId, avatarUrl) {
+        value = try {
+            app.core.get().loadFullAvatar(accountId, avatarUrl)?.let(::File)
+        } catch (_: CoreException) {
+            null
+        }
+        loading = false
+    }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            val file = full ?: small
+            if (file != null) ZoomableImage(file)
+            if (loading) {
+                CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.4f))
+                    .windowInsetsPadding(WindowInsets.safeDrawing),
+            ) {
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Default.Close, stringResource(R.string.action_close), tint = Color.White)
+                }
+                Text(name, color = Color.White, maxLines = 1, modifier = Modifier.weight(1f))
+                if (file != null) {
+                    IconButton(onClick = { context.shareFile(file, "image/jpeg") }) {
+                        Icon(Icons.Default.Share, stringResource(R.string.media_share), tint = Color.White)
+                    }
+                }
+            }
+        }
+    }
+}
+
 /** Pinch to zoom, drag to pan, double-tap to zoom in or back out. */
 @Composable
 private fun ZoomableImage(file: File) {
@@ -151,13 +203,15 @@ private fun ZoomableImage(file: File) {
 
 /** Plays a downloaded video with the standard controls. */
 @Composable
-private fun VideoPlayer(file: File) {
+private fun VideoPlayer(file: File, loop: Boolean = false) {
     val context = LocalContext.current
     val player = remember { ExoPlayer.Builder(context).build() }
     DisposableEffect(file) {
         player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
         player.prepare()
         player.playWhenReady = true
+        // GIFs play over and over, as GIFs do.
+        if (loop) player.repeatMode = Player.REPEAT_MODE_ONE
         onDispose { player.release() }
     }
     AndroidView(

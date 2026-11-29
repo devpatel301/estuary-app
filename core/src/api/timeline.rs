@@ -5,7 +5,8 @@ use futures_util::StreamExt;
 use super::{
     TaskHandle,
     types::{
-        EditVersion, MediaUpload, Member, Mention, PinnedMessage, TimelineListener, TypingListener,
+        EditVersion, MediaUpload, Member, Mention, PinnedListener, PinnedMessage, TimelineListener,
+        TypingListener,
     },
 };
 use crate::{error::CoreError, networks::NetworkTimeline, runtime};
@@ -16,7 +17,8 @@ const PAGINATION_EVENTS: u16 = 30;
 /// An open chat timeline. Close it (Kotlin `close()`) when the chat screen goes away.
 #[derive(uniffi::Object)]
 pub struct ChatTimeline {
-    inner: Arc<dyn NetworkTimeline>,
+    /// Also used by the API's other modules (e.g. `chat_info`).
+    pub(super) inner: Arc<dyn NetworkTimeline>,
 }
 
 impl ChatTimeline {
@@ -90,6 +92,27 @@ impl ChatTimeline {
     pub async fn pinned(&self) -> Result<Vec<PinnedMessage>, CoreError> {
         let inner = self.inner.clone();
         runtime::run(async move { inner.pinned().await }).await
+    }
+
+    /// Streams the pinned messages, oldest pin first: the current ones, then the whole list
+    /// again whenever it changes. Matrix follows changes live (pins made in other apps or by
+    /// other people, edits and deletions of pinned messages, and `pin` here). Other networks send
+    /// the list once: read it again with `pinned` after `pin`.
+    pub fn subscribe_pinned(&self, listener: Arc<dyn PinnedListener>) -> Arc<TaskHandle> {
+        let inner = self.inner.clone();
+        TaskHandle::new(runtime::handle().spawn(async move {
+            match inner.pinned_updates() {
+                Some(mut updates) => {
+                    while let Some(pinned) = updates.next().await {
+                        listener.on_pinned(pinned);
+                    }
+                }
+                None => match inner.pinned().await {
+                    Ok(pinned) => listener.on_pinned(pinned),
+                    Err(e) => tracing::debug!("cannot load the pinned messages: {e}"),
+                },
+            }
+        }))
     }
 
     /// The message's source (JSON), for "view source".

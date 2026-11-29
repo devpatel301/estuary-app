@@ -26,7 +26,8 @@ use crate::{
 
 // One schema for a fresh 0.1 install. From here on migrations are append-only: add a new entry
 // at the end, never edit or insert before an existing one (stores past it would skip it).
-const MIGRATIONS: &[&str] = &[r"
+const MIGRATIONS: &[&str] = &[
+    r"
     CREATE TABLE identities (
         -- A JID form (phone number or LID, no device).
         wire TEXT PRIMARY KEY NOT NULL,
@@ -167,7 +168,31 @@ const MIGRATIONS: &[&str] = &[r"
         timestamp_ms INTEGER NOT NULL,
         PRIMARY KEY (chat, target, sender)
     ) WITHOUT ROWID;
-"];
+",
+    r"
+    -- 0.1.1: names from the phone's own contacts (only with the contacts permission).
+    CREATE TABLE phonebook (
+        -- A phone-number JID (digits@s.whatsapp.net).
+        wire TEXT PRIMARY KEY NOT NULL,
+        name TEXT NOT NULL
+    ) WITHOUT ROWID;
+    -- The person's name in `phonebook`, kept in step with it and `identities`.
+    ALTER TABLE contacts ADD COLUMN phonebook_name TEXT;
+",
+    r"
+    -- 0.1.1: who our messages reached, and when (`receipts` keeps who read them).
+    CREATE TABLE deliveries (
+        chat TEXT NOT NULL,
+        id TEXT NOT NULL,
+        -- Identity id of the person it reached.
+        recipient TEXT NOT NULL,
+        timestamp_ms INTEGER NOT NULL,
+        PRIMARY KEY (chat, id, recipient)
+    ) WITHOUT ROWID;
+    -- Forwarded messages: WhatsApp's forwarding score (how often it was forwarded), 0 if not.
+    ALTER TABLE messages ADD COLUMN forwarded INTEGER NOT NULL DEFAULT 0;
+",
+];
 
 /// The link preview a text message came with.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -230,6 +255,22 @@ pub(crate) enum StoredBody {
     Contacts {
         contacts: Vec<StoredContact>,
     },
+    /// A view-once photo, video or voice message (see `view_once`). WhatsApp usually keeps its
+    /// file from linked devices: then `kind` is unknown and it opens on the phone only.
+    ViewOnce {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<StoredMedia>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caption: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        info: Option<StoredMediaInfo>,
+        /// Opened here: it can't be opened again.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        opened: bool,
+        /// Sent by the user (who can't open it either).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        own: bool,
+    },
     /// Couldn't be decrypted yet; WhatsApp retries, and the real message replaces this.
     Pending,
     /// Deleted for everyone.
@@ -262,6 +303,12 @@ pub(crate) struct StoredMediaInfo {
     /// The message carries a small preview image.
     #[serde(default)]
     pub(crate) thumbnail: bool,
+    /// A round video note (WhatsApp's `ptvMessage`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) round: bool,
+    /// A video that plays like a GIF (`gifPlayback`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) gif: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -330,6 +377,22 @@ pub(crate) struct ReceiptRow {
     pub(crate) timestamp_ms: i64,
 }
 
+/// One message's times and receipts, from [`MessageStore::message_receipts`].
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MessageReceipts {
+    pub(crate) timestamp_ms: i64,
+    pub(crate) from_me: bool,
+    /// Identity id of the sender.
+    pub(crate) sender: String,
+    /// When it was last edited, if it was.
+    pub(crate) edited_ms: Option<i64>,
+    pub(crate) status: Status,
+    /// Who read it (`reader`), newest first.
+    pub(crate) read: Vec<ReceiptRow>,
+    /// Who it reached (`reader`), newest first.
+    pub(crate) delivered: Vec<ReceiptRow>,
+}
+
 /// A contact matching [`MessageStore::search_contacts`].
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ContactRow {
@@ -388,6 +451,8 @@ pub(crate) struct NewMessage {
     pub(crate) wire_sender: String,
     pub(crate) is_group: bool,
     pub(crate) reply_to: Option<StoredReply>,
+    /// WhatsApp's forwarding score: how often the message was forwarded, 0 if it wasn't.
+    pub(crate) forwarded: u32,
 }
 
 /// What [`MessageStore::insert`] did.
@@ -417,6 +482,8 @@ pub(crate) struct MessageRow {
     pub(crate) reply_to: Option<StoredReply>,
     /// Address-book or push name of the quoted message's sender.
     pub(crate) reply_sender_name: Option<String>,
+    /// Forwarding score, 0 if it wasn't forwarded (see [`NewMessage::forwarded`]).
+    pub(crate) forwarded: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -455,7 +522,10 @@ pub(crate) struct FoundMessage {
 pub(crate) struct ImportedChat {
     /// Group JID, or the person's JID forms (phone number first).
     pub(crate) forms: Vec<String>,
+    /// Group subject, or (direct chats) the person's address-book name.
     pub(crate) name: Option<String>,
+    /// Direct chats: another name WhatsApp has for the person, used when nothing better is known.
+    pub(crate) push_name: Option<String>,
     pub(crate) is_group: bool,
     pub(crate) last_activity_ms: Option<i64>,
     pub(crate) unread_count: u32,
@@ -464,6 +534,10 @@ pub(crate) struct ImportedChat {
     /// `chat` is ignored; `sender` holds the sender's wire JID, resolved on import (ours for
     /// our own messages, already an identity id).
     pub(crate) messages: Vec<NewMessage>,
+    /// The chat's disappearing-messages timer (seconds, 0: off) and when it was set (Unix ms).
+    pub(crate) timer: Option<(u32, i64)>,
+    /// Messages that disappear: `(id, when, Unix ms)`.
+    pub(crate) expiries: Vec<(String, i64)>,
 }
 
 /// A read receipt to send: `(wire chat, wire sender, message id)`.
@@ -490,6 +564,11 @@ impl MessageStore {
 
     fn changed(&self, chat: &str) {
         let _ = self.changes.send(Arc::from(chat));
+    }
+
+    /// The database itself, for queries kept next to their feature (`media_extra`).
+    pub(crate) fn database(&self) -> &Database {
+        &self.db
     }
 
     /// The stable id for a person known by `forms` (JIDs without device, phone number first).
@@ -584,10 +663,10 @@ impl MessageStore {
                             chat.archived
                         ],
                     )?;
-                    if !chat.is_group
-                        && let Some(name) = chat.name.clone()
-                    {
-                        set_contact_tx(&tx, &jid, Some(name), None)?;
+                    if !chat.is_group {
+                        // Contact updates (the address book) and messages are fresher: only fill
+                        // in what's missing.
+                        fill_contact_tx(&tx, &jid, chat.name.clone(), chat.push_name.clone())?;
                     }
                     for mut message in chat.messages {
                         message.chat = jid.clone();
@@ -601,6 +680,12 @@ impl MessageStore {
                         if insert_tx(&tx, &message, false)? == Inserted::New {
                             touch_chat(&tx, &jid, chat.is_group, message.timestamp_ms)?;
                         }
+                    }
+                    if let Some((seconds, set_at_ms)) = chat.timer {
+                        set_timer_tx(&tx, &jid, seconds, set_at_ms)?;
+                    }
+                    for (id, at_ms) in &chat.expiries {
+                        set_expiry_tx(&tx, &jid, id, *at_ms)?;
                     }
                     changed.push(jid);
                 }
@@ -697,8 +782,13 @@ impl MessageStore {
                         params![chat_owned, id],
                     )?;
                 }
+                // A disappearing message keeps its expiry (see `set_expiry`).
                 let changed = tx.execute(
-                    "UPDATE messages SET body = ?3, edited = ?4, media = NULL
+                    "UPDATE messages SET body = CASE
+                             WHEN json_extract(body, '$.expires_ms') IS NULL THEN ?3
+                             ELSE json_set(?3, '$.expires_ms', json_extract(body, '$.expires_ms'))
+                         END,
+                         edited = ?4, media = NULL
                      WHERE chat = ?1 AND id = ?2",
                     params![chat_owned, id, json, edited],
                 )?;
@@ -907,7 +997,7 @@ impl MessageStore {
             .call(move |conn| {
                 let mut stmt = conn.prepare_cached(&format!(
                     "SELECT m.chat, m.id, m.sender,
-                            COALESCE(k.full_name, m.sender_name, k.push_name),
+                            COALESCE(k.phonebook_name, k.full_name, m.sender_name, k.push_name),
                             (SELECT i.wire FROM identities i
                              WHERE i.id = m.sender AND i.wire LIKE '%@s.whatsapp.net' LIMIT 1),
                             m.from_me, m.timestamp_ms, {}
@@ -1042,7 +1132,10 @@ impl MessageStore {
             .db
             .call(move |conn| {
                 conn.query_row(
-                    "SELECT wire FROM identities WHERE id = ?1 AND wire LIKE '%@s.whatsapp.net' LIMIT 1",
+                    &format!(
+                        "SELECT wire FROM identities
+                         WHERE id = {ID_OF_1} AND wire LIKE '%@s.whatsapp.net' LIMIT 1"
+                    ),
                     [id],
                     |row| row.get(0),
                 )
@@ -1050,6 +1143,57 @@ impl MessageStore {
             })
             .await?;
         Ok(wire.map(|w| digits(&w)).filter(|d| !d.is_empty()))
+    }
+
+    /// Every JID form known for a person (`id`: an identity id or any JID form of them),
+    /// including `id` itself.
+    pub(crate) async fn forms_of(&self, id: &str) -> Result<Vec<String>, CoreError> {
+        let id = id.to_owned();
+        self.db
+            .call(move |conn| {
+                let mut statement = conn.prepare_cached(&format!(
+                    "SELECT wire FROM identities WHERE id = {ID_OF_1} UNION SELECT ?1"
+                ))?;
+                let forms = statement
+                    .query_map([id], |row| row.get(0))?
+                    .collect::<rusqlite::Result<Vec<String>>>()?;
+                Ok(forms)
+            })
+            .await
+    }
+
+    /// Forgets address-book names that are only a number (see `looks_like_number`): 0.1 took
+    /// them from history sync, where they are often a partly hidden phone number. Returns how
+    /// many were forgotten.
+    pub(crate) async fn forget_number_names(&self) -> Result<usize, CoreError> {
+        let forgotten = self
+            .db
+            .call(|conn| {
+                let tx = conn.transaction()?;
+                let numbers: Vec<String> = {
+                    let mut statement = tx.prepare(
+                        "SELECT jid, full_name FROM contacts WHERE full_name IS NOT NULL",
+                    )?;
+                    statement
+                        .query_map([], |row| {
+                            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                        })?
+                        .filter_map(Result::ok)
+                        .filter(|(_, name)| looks_like_number(name))
+                        .map(|(jid, _)| jid)
+                        .collect()
+                };
+                for jid in &numbers {
+                    tx.execute("UPDATE contacts SET full_name = NULL WHERE jid = ?1", [jid])?;
+                }
+                tx.commit()?;
+                Ok(numbers)
+            })
+            .await?;
+        for jid in &forgotten {
+            self.changed(jid);
+        }
+        Ok(forgotten.len())
     }
 
     /// Marks a chat as unread (or not).
@@ -1245,7 +1389,7 @@ impl MessageStore {
         self.db
             .call(move |conn| {
                 let mut stmt = conn.prepare_cached(
-                    "SELECT r.id, r.reader, COALESCE(k.full_name, k.push_name),
+                    "SELECT r.id, r.reader, COALESCE(k.phonebook_name, k.full_name, k.push_name),
                             (SELECT i.wire FROM identities i
                              WHERE i.id = r.reader AND i.wire LIKE '%@s.whatsapp.net' LIMIT 1),
                             r.timestamp_ms
@@ -1262,6 +1406,100 @@ impl MessageStore {
                     })
                 })?
                 .collect()
+            })
+            .await
+    }
+
+    /// Records that messages `ids` of `chat` reached `recipient` (the first time counts).
+    pub(crate) async fn add_deliveries(
+        &self,
+        chat: &str,
+        ids: Vec<String>,
+        recipient: String,
+        timestamp_ms: i64,
+    ) -> Result<(), CoreError> {
+        let chat = chat.to_owned();
+        self.db
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                {
+                    let mut insert = tx.prepare_cached(
+                        "INSERT OR IGNORE INTO deliveries (chat, id, recipient, timestamp_ms)
+                         VALUES (?1, ?2, ?3, ?4)",
+                    )?;
+                    for id in &ids {
+                        insert.execute(params![chat, id, recipient, timestamp_ms])?;
+                    }
+                }
+                tx.commit()
+            })
+            .await
+    }
+
+    /// When message `id` of `chat` was sent and last edited, and who it reached and who read it
+    /// (newest first). `None` if it isn't stored.
+    pub(crate) async fn message_receipts(
+        &self,
+        chat: &str,
+        id: &str,
+    ) -> Result<Option<MessageReceipts>, CoreError> {
+        let (chat, id) = (chat.to_owned(), id.to_owned());
+        self.db
+            .call(move |conn| {
+                let Some((timestamp_ms, from_me, sender, edited_ms, status)) = conn
+                    .query_row(
+                        "SELECT m.timestamp_ms, m.from_me, m.sender,
+                                (SELECT MAX(e.timestamp_ms) FROM edits e
+                                 WHERE e.chat = m.chat AND e.id = m.id),
+                                m.status
+                         FROM messages m WHERE m.chat = ?1 AND m.id = ?2
+                         ORDER BY m.from_me DESC LIMIT 1",
+                        params![chat, id],
+                        |r| {
+                            Ok((
+                                r.get(0)?,
+                                r.get(1)?,
+                                r.get(2)?,
+                                r.get(3)?,
+                                Status::from_i64(r.get(4)?),
+                            ))
+                        },
+                    )
+                    .optional()?
+                else {
+                    return Ok(None);
+                };
+                // Both tables name the person in their third column.
+                let people = |table: &str, person: &str| -> rusqlite::Result<Vec<ReceiptRow>> {
+                    let mut stmt = conn.prepare_cached(&format!(
+                        "SELECT t.id, t.{person}, COALESCE(k.phonebook_name, k.full_name, k.push_name),
+                                (SELECT i.wire FROM identities i
+                                 WHERE i.id = t.{person} AND i.wire LIKE '%@s.whatsapp.net' LIMIT 1),
+                                t.timestamp_ms
+                         FROM {table} t LEFT JOIN contacts k ON k.jid = t.{person}
+                         WHERE t.chat = ?1 AND t.id = ?2
+                         ORDER BY t.timestamp_ms DESC"
+                    ))?;
+                    stmt.query_map(params![chat, id], |row| {
+                        Ok(ReceiptRow {
+                            id: row.get(0)?,
+                            reader: row.get(1)?,
+                            name: row.get(2)?,
+                            phone: row.get(3)?,
+                            timestamp_ms: row.get(4)?,
+                        })
+                    })?
+                    .collect()
+                };
+                Ok(Some(MessageReceipts {
+                    timestamp_ms,
+                    from_me,
+                    sender,
+                    edited_ms,
+                    status,
+                    read: people("receipts", "reader")?,
+                    delivered: people("deliveries", "recipient")?,
+                }))
             })
             .await
     }
@@ -1453,10 +1691,10 @@ impl MessageStore {
         self.db
             .call(move |conn| {
                 let mut stmt = conn.prepare_cached(
-                    "SELECT substr(i.wire, 1, instr(i.wire, '@') - 1), COALESCE(k.full_name, k.push_name)
+                    "SELECT substr(i.wire, 1, instr(i.wire, '@') - 1), COALESCE(k.phonebook_name, k.full_name, k.push_name)
                      FROM identities i JOIN contacts k ON k.jid = i.id
                      WHERE substr(i.wire, 1, instr(i.wire, '@') - 1) IN (SELECT value FROM json_each(?1))
-                       AND COALESCE(k.full_name, k.push_name) IS NOT NULL",
+                       AND COALESCE(k.phonebook_name, k.full_name, k.push_name) IS NOT NULL",
                 )?;
                 stmt.query_map([numbers], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
             })
@@ -1568,7 +1806,7 @@ impl MessageStore {
         self.db
             .call(move |conn| {
                 let mut stmt = conn.prepare_cached(
-                    "SELECT r.target, r.sender, COALESCE(k.full_name, k.push_name),
+                    "SELECT r.target, r.sender, COALESCE(k.phonebook_name, k.full_name, k.push_name),
                             (SELECT i.wire FROM identities i
                              WHERE i.id = r.sender AND i.wire LIKE '%@s.whatsapp.net' LIMIT 1),
                             r.emoji
@@ -1610,13 +1848,13 @@ impl MessageStore {
             .await
     }
 
-    /// The address-book or push name of a person.
+    /// The address-book or push name of a person (`id`: an identity id or any JID form of them).
     pub(crate) async fn contact_name(&self, id: &str) -> Result<Option<String>, CoreError> {
         let id = id.to_owned();
         self.db
             .call(move |conn| {
                 conn.query_row(
-                    "SELECT COALESCE(full_name, push_name) FROM contacts WHERE jid = ?1",
+                    &format!("SELECT COALESCE(phonebook_name, full_name, push_name) FROM contacts WHERE jid = {ID_OF_1}"),
                     [id],
                     |row| row.get(0),
                 )
@@ -1708,14 +1946,26 @@ impl MessageStore {
         pattern.push('%');
         self.db
             .call(move |conn| {
+                // People WhatsApp told us about, then phone contacts not among them yet.
                 let mut stmt = conn.prepare_cached(
-                    "SELECT k.jid, COALESCE(k.full_name, k.push_name),
-                            (SELECT i.wire FROM identities i
-                             WHERE i.id = k.jid AND i.wire LIKE '%@s.whatsapp.net' LIMIT 1)
-                     FROM contacts k
-                     WHERE k.full_name LIKE ?1 ESCAPE '\\' OR k.push_name LIKE ?1 ESCAPE '\\'
-                        OR k.jid LIKE ?1 ESCAPE '\\'
-                     ORDER BY k.full_name IS NULL, COALESCE(k.full_name, k.push_name)
+                    "SELECT jid, name, phone FROM (
+                         SELECT k.jid AS jid,
+                                COALESCE(k.phonebook_name, k.full_name, k.push_name) AS name,
+                                (SELECT i.wire FROM identities i
+                                 WHERE i.id = k.jid AND i.wire LIKE '%@s.whatsapp.net' LIMIT 1)
+                                    AS phone,
+                                k.phonebook_name IS NULL AND k.full_name IS NULL AS unsaved
+                         FROM contacts k
+                         WHERE k.phonebook_name LIKE ?1 ESCAPE '\\'
+                            OR k.full_name LIKE ?1 ESCAPE '\\' OR k.push_name LIKE ?1 ESCAPE '\\'
+                            OR k.jid LIKE ?1 ESCAPE '\\'
+                         UNION ALL
+                         SELECT p.wire, p.name, p.wire, 0 FROM phonebook p
+                         WHERE (p.name LIKE ?1 ESCAPE '\\' OR p.wire LIKE ?1 ESCAPE '\\')
+                           AND NOT EXISTS (SELECT 1 FROM identities i JOIN contacts k ON k.jid = i.id
+                                           WHERE i.wire = p.wire)
+                     )
+                     ORDER BY unsaved, name
                      LIMIT ?2",
                 )?;
                 stmt.query_map(params![pattern, limit], |row| {
@@ -1780,14 +2030,67 @@ impl MessageStore {
     }
 
     /// Deletes all chats, messages and contacts (relinking a different phone number).
+    /// Replaces the phone's contacts: `(phone-number JID, name)`. Returns whether anything
+    /// changed.
+    pub(crate) async fn set_phonebook(
+        &self,
+        entries: Vec<(String, String)>,
+    ) -> Result<bool, CoreError> {
+        let changed = self
+            .db
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                let current: Vec<(String, String)> = tx
+                    .prepare("SELECT wire, name FROM phonebook ORDER BY wire")?
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<rusqlite::Result<_>>()?;
+                let mut wanted = std::collections::BTreeMap::new();
+                for (wire, name) in entries {
+                    // The first of several contacts with one number wins.
+                    wanted.entry(wire).or_insert(name);
+                }
+                if current.len() == wanted.len()
+                    && current
+                        .iter()
+                        .zip(&wanted)
+                        .all(|((w1, n1), (w2, n2))| w1 == w2 && n1 == n2)
+                {
+                    return Ok(false);
+                }
+                tx.execute("DELETE FROM phonebook", [])?;
+                {
+                    let mut insert =
+                        tx.prepare("INSERT INTO phonebook (wire, name) VALUES (?1, ?2)")?;
+                    for (wire, name) in &wanted {
+                        insert.execute(params![wire, name])?;
+                    }
+                }
+                tx.execute_batch(
+                    "INSERT OR IGNORE INTO contacts (jid)
+                         SELECT DISTINCT i.id FROM identities i JOIN phonebook p ON p.wire = i.wire;
+                     UPDATE contacts SET phonebook_name =
+                         (SELECT p.name FROM identities i JOIN phonebook p ON p.wire = i.wire
+                          WHERE i.id = contacts.jid LIMIT 1);",
+                )?;
+                tx.commit()?;
+                Ok(true)
+            })
+            .await?;
+        if changed {
+            self.changed("");
+        }
+        Ok(changed)
+    }
+
     pub(crate) async fn clear(&self) -> Result<(), CoreError> {
         self.db
             .call(|conn| {
                 conn.execute_batch(
                     "DELETE FROM messages; DELETE FROM chats; DELETE FROM contacts; DELETE FROM receipts;
                      DELETE FROM reactions; DELETE FROM poll_votes; DELETE FROM pins;
-                     DELETE FROM edits;
-                     DELETE FROM identities;",
+                     DELETE FROM edits; DELETE FROM deliveries;
+                     DELETE FROM identities;
+                     DELETE FROM meta WHERE key LIKE 'timer:%' OR key = 'default_timer';",
                 )
             })
             .await?;
@@ -1796,7 +2099,222 @@ impl MessageStore {
     }
 }
 
-const CHAT_QUERY: &str = "SELECT c.jid, COALESCE(c.name, k.full_name, k.push_name),
+// --- Disappearing messages and view once --------------------------------------------------------
+//
+// Each chat's timer is a `meta` row, `timer:<chat>` = "<seconds> <set at, Unix ms>". A message
+// that disappears carries its time in its body's JSON (`expires_ms`, which `StoredBody` ignores),
+// so no table is needed for either.
+
+/// Meta key of the account's default timer for new chats (seconds), as last known.
+pub(crate) const META_DEFAULT_TIMER: &str = "default_timer";
+
+impl MessageStore {
+    /// The disappearing-messages timer of `chat` (seconds, 0: off) and when it was set (Unix
+    /// ms); `None` if nothing is known about it.
+    pub(crate) async fn chat_timer(&self, chat: &str) -> Result<Option<(u32, i64)>, CoreError> {
+        let key = timer_key(chat);
+        self.db
+            .call(move |conn| {
+                Ok(conn
+                    .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| {
+                        r.get::<_, String>(0)
+                    })
+                    .optional()?
+                    .and_then(|value| parse_timer(&value)))
+            })
+            .await
+    }
+
+    /// Sets `chat`'s timer, unless the one stored was set later. Returns whether it changed.
+    pub(crate) async fn set_chat_timer(
+        &self,
+        chat: &str,
+        seconds: u32,
+        set_at_ms: i64,
+    ) -> Result<bool, CoreError> {
+        let chat_owned = chat.to_owned();
+        let changed = self
+            .db
+            .call(move |conn| set_timer_tx(conn, &chat_owned, seconds, set_at_ms))
+            .await?;
+        if changed {
+            self.changed(chat);
+        }
+        Ok(changed)
+    }
+
+    /// Message `id` of `chat` disappears at `at_ms` (Unix ms).
+    pub(crate) async fn set_expiry(
+        &self,
+        chat: &str,
+        id: &str,
+        at_ms: i64,
+    ) -> Result<(), CoreError> {
+        let (chat, id) = (chat.to_owned(), id.to_owned());
+        self.db
+            .call(move |conn| set_expiry_tx(conn, &chat, &id, at_ms))
+            .await
+    }
+
+    /// Deletes the messages whose time is up (with their reactions, receipts and the like).
+    /// Returns when the next one is due, if any.
+    pub(crate) async fn delete_expired(&self, now_ms: i64) -> Result<Option<i64>, CoreError> {
+        let (chats, next) = self
+            .db
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                let expired: Vec<(String, String)> = tx
+                    .prepare(
+                        "SELECT chat, id FROM messages
+                         WHERE instr(body, '\"expires_ms\"') > 0
+                           AND json_extract(body, '$.expires_ms') <= ?1",
+                    )?
+                    .query_map([now_ms], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<_>>()?;
+                let mut chats = std::collections::BTreeSet::new();
+                for (chat, id) in expired {
+                    tx.execute(
+                        "DELETE FROM messages WHERE chat = ?1 AND id = ?2",
+                        params![chat, id],
+                    )?;
+                    for sql in [
+                        "DELETE FROM reactions WHERE chat = ?1 AND target = ?2",
+                        "DELETE FROM receipts WHERE chat = ?1 AND id = ?2",
+                        "DELETE FROM deliveries WHERE chat = ?1 AND id = ?2",
+                        "DELETE FROM poll_votes WHERE chat = ?1 AND poll = ?2",
+                        "DELETE FROM pins WHERE chat = ?1 AND id = ?2",
+                        "DELETE FROM edits WHERE chat = ?1 AND id = ?2",
+                    ] {
+                        tx.execute(sql, params![chat, id])?;
+                    }
+                    chats.insert(chat);
+                }
+                let next: Option<i64> = tx.query_row(
+                    "SELECT MIN(json_extract(body, '$.expires_ms')) FROM messages
+                     WHERE instr(body, '\"expires_ms\"') > 0",
+                    [],
+                    |r| r.get(0),
+                )?;
+                tx.commit()?;
+                Ok((chats, next))
+            })
+            .await?;
+        for chat in chats {
+            self.changed(&chat);
+        }
+        Ok(next)
+    }
+
+    /// Whether the user has sent anything in `chat` other than message `except`.
+    pub(crate) async fn has_own_messages(
+        &self,
+        chat: &str,
+        except: &str,
+    ) -> Result<bool, CoreError> {
+        let (chat, except) = (chat.to_owned(), except.to_owned());
+        self.db
+            .call(move |conn| {
+                conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM messages
+                                    WHERE chat = ?1 AND from_me = 1 AND id != ?2)",
+                    params![chat, except],
+                    |r| r.get(0),
+                )
+            })
+            .await
+    }
+
+    /// Marks view-once message `id` of `chat` (someone else's, not yet opened) as opened and
+    /// forgets its file. Returns the chat and sender as WhatsApp addressed them, for the
+    /// "opened" receipt; `None` if there was nothing to open.
+    pub(crate) async fn open_view_once(
+        &self,
+        chat: &str,
+        id: &str,
+    ) -> Result<Option<(String, String)>, CoreError> {
+        let (chat_owned, id) = (chat.to_owned(), id.to_owned());
+        let opened = self
+            .db
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                let wire: Option<(String, String)> = tx
+                    .query_row(
+                        "SELECT wire_chat, wire_sender FROM messages
+                         WHERE chat = ?1 AND id = ?2 AND from_me = 0
+                           AND json_extract(body, '$.type') = 'view_once'
+                           AND COALESCE(json_extract(body, '$.opened'), 0) = 0",
+                        params![chat_owned, id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                if wire.is_some() {
+                    tx.execute(
+                        "UPDATE messages SET body = json_set(body, '$.opened', json('true')),
+                             media = NULL
+                         WHERE chat = ?1 AND id = ?2",
+                        params![chat_owned, id],
+                    )?;
+                }
+                tx.commit()?;
+                Ok(wire)
+            })
+            .await?;
+        if opened.is_some() {
+            self.changed(chat);
+        }
+        Ok(opened)
+    }
+}
+
+fn timer_key(chat: &str) -> String {
+    format!("timer:{chat}")
+}
+
+/// "<seconds> <set at>" as stored in `meta`.
+fn parse_timer(value: &str) -> Option<(u32, i64)> {
+    let (seconds, set_at) = value.split_once(' ')?;
+    Some((seconds.parse().ok()?, set_at.parse().ok()?))
+}
+
+fn set_timer_tx(
+    conn: &Connection,
+    chat: &str,
+    seconds: u32,
+    set_at_ms: i64,
+) -> rusqlite::Result<bool> {
+    let key = timer_key(chat);
+    let current = conn
+        .query_row("SELECT value FROM meta WHERE key = ?1", [&key], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?
+        .and_then(|value| parse_timer(&value));
+    // A later setting wins.
+    if current.is_some_and(|(_, at)| at > set_at_ms) {
+        return Ok(false);
+    }
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        params![key, format!("{seconds} {set_at_ms}")],
+    )?;
+    Ok(current.is_none_or(|(s, _)| s != seconds))
+}
+
+fn set_expiry_tx(conn: &Connection, chat: &str, id: &str, at_ms: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE messages SET body = json_set(body, '$.expires_ms', ?3)
+         WHERE chat = ?1 AND id = ?2",
+        params![chat, id, at_ms],
+    )?;
+    Ok(())
+}
+
+/// SQL for the identity id of `?1`, which is an identity id or a JID form of a person.
+const ID_OF_1: &str = "COALESCE((SELECT id FROM identities WHERE wire = ?1), ?1)";
+
+const CHAT_QUERY: &str =
+    "SELECT c.jid, COALESCE(c.name, k.phonebook_name, k.full_name, k.push_name),
                                  (SELECT i.wire FROM identities i
                                   WHERE i.id = c.jid AND i.wire LIKE '%@s.whatsapp.net' LIMIT 1),
                                  c.is_group, c.last_activity_ms, c.unread_count, c.pinned,
@@ -1804,14 +2322,15 @@ const CHAT_QUERY: &str = "SELECT c.jid, COALESCE(c.name, k.full_name, k.push_nam
                           FROM chats c LEFT JOIN contacts k ON k.jid = c.jid";
 
 const MESSAGE_QUERY: &str = "SELECT m.rowid, m.id, m.sender,
-                                    COALESCE(k.full_name, m.sender_name, k.push_name),
+                                    COALESCE(k.phonebook_name, k.full_name, m.sender_name, k.push_name),
                                     (SELECT i.wire FROM identities i
                                      WHERE i.id = m.sender AND i.wire LIKE '%@s.whatsapp.net'
                                      LIMIT 1),
                                     m.from_me, m.timestamp_ms, m.body, m.edited, m.status, m.error,
                                     m.reply_to,
-                                    (SELECT COALESCE(r.full_name, r.push_name) FROM contacts r
-                                     WHERE r.jid = json_extract(m.reply_to, '$.sender'))
+                                    (SELECT COALESCE(r.phonebook_name, r.full_name, r.push_name) FROM contacts r
+                                     WHERE r.jid = json_extract(m.reply_to, '$.sender')),
+                                    m.forwarded
                              FROM messages m LEFT JOIN contacts k ON k.jid = m.sender";
 
 /// See [`MessageStore::resolve`]. Returns the id and the ids merged into it.
@@ -1843,7 +2362,35 @@ fn resolve_tx(tx: &Transaction<'_>, forms: &[String]) -> rusqlite::Result<(Strin
     for old in &merged {
         merge_identity(tx, old, &id)?;
     }
+    refresh_phonebook_name(tx, &id)?;
     Ok((id, merged))
+}
+
+/// Sets the phone-contacts name of identity `id` from `phonebook` (by any of its forms).
+fn refresh_phonebook_name(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
+    let name: Option<String> = conn
+        .prepare_cached(
+            "SELECT p.name FROM identities i JOIN phonebook p ON p.wire = i.wire
+             WHERE i.id = ?1 LIMIT 1",
+        )?
+        .query_row([id], |row| row.get(0))
+        .optional()?;
+    let changed = match name {
+        Some(name) => conn
+            .prepare_cached(
+                "INSERT INTO contacts (jid, phonebook_name) VALUES (?1, ?2)
+                 ON CONFLICT (jid) DO UPDATE SET phonebook_name = excluded.phonebook_name
+                 WHERE contacts.phonebook_name IS NOT excluded.phonebook_name",
+            )?
+            .execute(params![id, name])?,
+        None => conn
+            .prepare_cached(
+                "UPDATE contacts SET phonebook_name = NULL
+                 WHERE jid = ?1 AND phonebook_name IS NOT NULL",
+            )?
+            .execute([id])?,
+    };
+    Ok(changed > 0)
 }
 
 /// Folds everything stored under identity `old` into `new`.
@@ -1868,6 +2415,16 @@ fn merge_identity(tx: &Transaction<'_>, old: &str, new: &str) -> rusqlite::Resul
         params![old, new],
     )?;
     tx.execute("DELETE FROM receipts WHERE reader = ?1", [old])?;
+    tx.execute(
+        "UPDATE OR IGNORE deliveries SET chat = ?2 WHERE chat = ?1",
+        params![old, new],
+    )?;
+    tx.execute("DELETE FROM deliveries WHERE chat = ?1", [old])?;
+    tx.execute(
+        "UPDATE OR IGNORE deliveries SET recipient = ?2 WHERE recipient = ?1",
+        params![old, new],
+    )?;
+    tx.execute("DELETE FROM deliveries WHERE recipient = ?1", [old])?;
     tx.execute(
         "UPDATE OR IGNORE reactions SET chat = ?2 WHERE chat = ?1",
         params![old, new],
@@ -1920,6 +2477,34 @@ fn merge_identity(tx: &Transaction<'_>, old: &str, new: &str) -> rusqlite::Resul
     Ok(())
 }
 
+/// Like [`set_contact_tx`], but only fills in names not known yet.
+fn fill_contact_tx(
+    conn: &Connection,
+    jid: &str,
+    full_name: Option<String>,
+    push_name: Option<String>,
+) -> rusqlite::Result<bool> {
+    if full_name.is_none() && push_name.is_none() {
+        return Ok(false);
+    }
+    let changed = conn.execute(
+        "INSERT INTO contacts (jid, full_name, push_name) VALUES (?1, ?2, ?3)
+         ON CONFLICT (jid) DO UPDATE SET
+             full_name = COALESCE(contacts.full_name, excluded.full_name),
+             push_name = COALESCE(contacts.push_name, excluded.push_name)
+         WHERE (contacts.full_name IS NULL AND excluded.full_name IS NOT NULL)
+            OR (contacts.push_name IS NULL AND excluded.push_name IS NOT NULL)",
+        params![jid, full_name, push_name],
+    )?;
+    Ok(changed > 0)
+}
+
+/// A name with no letters but some digits: a phone number, possibly partly hidden
+/// ("+91 98•••••12"), not a name someone chose.
+pub(crate) fn looks_like_number(name: &str) -> bool {
+    !name.chars().any(char::is_alphabetic) && name.chars().any(|c| c.is_ascii_digit())
+}
+
 fn set_contact_tx(
     conn: &Connection,
     jid: &str,
@@ -1963,8 +2548,8 @@ fn insert_tx(
             tx.execute(
                 "INSERT INTO messages
                      (chat, id, sender, sender_name, from_me, timestamp_ms, body, media, status,
-                      wire_chat, wire_sender, receipt_pending, reply_to)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                      wire_chat, wire_sender, receipt_pending, reply_to, forwarded)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 params![
                     m.chat,
                     m.id,
@@ -1978,7 +2563,8 @@ fn insert_tx(
                     m.wire_chat,
                     m.wire_sender,
                     receipt_pending,
-                    reply_to
+                    reply_to,
+                    m.forwarded
                 ],
             )?;
             Ok(Inserted::New)
@@ -1986,7 +2572,8 @@ fn insert_tx(
         Some(old) if m.body != StoredBody::Pending && parse_body(&old) == StoredBody::Pending => {
             tx.execute(
                 "UPDATE messages SET body = ?4, media = ?5,
-                     sender_name = COALESCE(?6, sender_name), reply_to = COALESCE(?7, reply_to)
+                     sender_name = COALESCE(?6, sender_name), reply_to = COALESCE(?7, reply_to),
+                     forwarded = ?8
                  WHERE chat = ?1 AND sender = ?2 AND id = ?3",
                 params![
                     m.chat,
@@ -1995,7 +2582,8 @@ fn insert_tx(
                     body,
                     m.media,
                     m.sender_name,
-                    reply_to
+                    reply_to,
+                    m.forwarded
                 ],
             )?;
             Ok(Inserted::Replaced)
@@ -2080,6 +2668,7 @@ fn message_row(row: &Row<'_>) -> rusqlite::Result<MessageRow> {
             .get::<_, Option<String>>(11)?
             .and_then(|json| serde_json::from_str(&json).ok()),
         reply_sender_name: row.get(12)?,
+        forwarded: row.get(13)?,
     })
 }
 
@@ -2122,6 +2711,7 @@ mod tests {
             wire_sender: chat.into(),
             is_group: false,
             reply_to: None,
+            forwarded: 0,
         }
     }
 
@@ -2398,5 +2988,323 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    fn imported(forms: &[&str], name: Option<&str>, push_name: Option<&str>) -> ImportedChat {
+        ImportedChat {
+            forms: forms.iter().map(|f| (*f).to_owned()).collect(),
+            name: name.map(Into::into),
+            push_name: push_name.map(Into::into),
+            is_group: false,
+            last_activity_ms: Some(1),
+            unread_count: 0,
+            pinned: false,
+            archived: false,
+            messages: Vec::new(),
+            timer: None,
+            expiries: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn history_names_never_replace_address_book_names() {
+        let store = store("history-names").await;
+        let id = store.resolve(vec![PN.into(), LID.into()]).await.unwrap();
+        store
+            .set_contact(&id, Some("Alice".into()), Some("ali".into()))
+            .await
+            .unwrap();
+        store
+            .import(vec![imported(&[PN, LID], Some("Someone else"), Some("al"))])
+            .await
+            .unwrap();
+        assert_eq!(
+            store.contact_name(&id).await.unwrap().as_deref(),
+            Some("Alice")
+        );
+        // A person new to us takes history's names.
+        let other = "15550000000@s.whatsapp.net";
+        store
+            .import(vec![imported(&[other], None, Some("Bob"))])
+            .await
+            .unwrap();
+        assert_eq!(
+            store.contact_name(other).await.unwrap().as_deref(),
+            Some("Bob")
+        );
+        // Names are found by any form of the person.
+        assert_eq!(
+            store.contact_name(LID).await.unwrap().as_deref(),
+            Some("Alice")
+        );
+        assert_eq!(
+            store.phone_of(LID).await.unwrap().as_deref(),
+            Some("15551234567")
+        );
+        let mut forms = store.forms_of(LID).await.unwrap();
+        forms.sort();
+        assert_eq!(forms, [LID, PN]);
+    }
+
+    #[tokio::test]
+    async fn number_names_are_forgotten() {
+        let store = store("number-names").await;
+        let id = store.resolve(vec![PN.into()]).await.unwrap();
+        store
+            .set_contact(&id, Some("+1 555•••••67".into()), Some("Alice".into()))
+            .await
+            .unwrap();
+        let hindi = store
+            .resolve(vec!["15550000001@s.whatsapp.net".into()])
+            .await
+            .unwrap();
+        store
+            .set_contact(&hindi, Some("अमित 2".into()), None)
+            .await
+            .unwrap();
+        assert_eq!(store.forget_number_names().await.unwrap(), 1);
+        assert_eq!(
+            store.contact_name(&id).await.unwrap().as_deref(),
+            Some("Alice")
+        );
+        assert_eq!(
+            store.contact_name(&hindi).await.unwrap().as_deref(),
+            Some("अमित 2")
+        );
+        assert!(looks_like_number("+91 98765 43210"));
+        assert!(!looks_like_number("🙂"));
+        assert!(!looks_like_number("Room 101"));
+    }
+
+    #[tokio::test]
+    async fn phone_contacts_name_people_first() {
+        let store = store("phonebook").await;
+        let id = store.resolve(vec![PN.into()]).await.unwrap();
+        store
+            .set_contact(&id, Some("Alice WA".into()), Some("ali".into()))
+            .await
+            .unwrap();
+        let entries = vec![
+            (PN.to_owned(), "Alice Phone".to_owned()),
+            ("15550000002@s.whatsapp.net".to_owned(), "Carol".to_owned()),
+        ];
+        assert!(store.set_phonebook(entries.clone()).await.unwrap());
+        assert!(!store.set_phonebook(entries).await.unwrap());
+        assert_eq!(
+            store.contact_name(&id).await.unwrap().as_deref(),
+            Some("Alice Phone")
+        );
+        // Someone first seen by LID gets the name once their number is known.
+        let lid_id = store.resolve(vec![LID.into()]).await.unwrap();
+        assert_eq!(store.contact_name(&lid_id).await.unwrap(), None);
+        let carol_lid = "100000099999999@lid";
+        store
+            .resolve(vec!["15550000002@s.whatsapp.net".into(), carol_lid.into()])
+            .await
+            .unwrap();
+        assert_eq!(
+            store.contact_name(carol_lid).await.unwrap().as_deref(),
+            Some("Carol")
+        );
+        // Search finds phone contacts, saved names first.
+        store
+            .set_phonebook(vec![
+                (PN.to_owned(), "Alice Phone".to_owned()),
+                ("15550000003@s.whatsapp.net".to_owned(), "Alicia".to_owned()),
+            ])
+            .await
+            .unwrap();
+        let found: Vec<_> = store
+            .search_contacts("ali", 10)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|c| c.name.unwrap_or_default())
+            .collect();
+        assert_eq!(found, ["Alice Phone", "Alicia"]);
+        // Carol is no longer a phone contact.
+        assert_eq!(store.contact_name(carol_lid).await.unwrap(), None);
+        // Forgetting the phone's contacts brings back WhatsApp's names.
+        store.set_phonebook(Vec::new()).await.unwrap();
+        assert_eq!(
+            store.contact_name(&id).await.unwrap().as_deref(),
+            Some("Alice WA")
+        );
+    }
+
+    #[tokio::test]
+    async fn message_info_forwarding_and_receipts() {
+        let store = store("receipts").await;
+        let group = "123@g.us";
+        let alice = store.resolve(vec![PN.into()]).await.unwrap();
+        let bob = store
+            .resolve(vec!["15550000002@s.whatsapp.net".into()])
+            .await
+            .unwrap();
+        store
+            .set_contact(&alice, Some("Alice".into()), None)
+            .await
+            .unwrap();
+        let mut sent = message(group, "m1", 1_000, true);
+        sent.forwarded = 2;
+        store.insert(sent, false).await.unwrap();
+        store
+            .insert(message(group, "m2", 2_000, true), false)
+            .await
+            .unwrap();
+        let (rows, _) = store.page(group, None, 10).await.unwrap();
+        let forwarded: Vec<u32> = rows.iter().map(|r| r.forwarded).collect();
+        assert_eq!(forwarded, [2, 0]);
+
+        let ids = || vec!["m1".to_owned()];
+        store
+            .add_deliveries(group, ids(), alice.clone(), 1_100)
+            .await
+            .unwrap();
+        store
+            .add_deliveries(group, ids(), bob.clone(), 1_200)
+            .await
+            .unwrap();
+        // The first delivery counts.
+        store
+            .add_deliveries(group, ids(), bob.clone(), 9_999)
+            .await
+            .unwrap();
+        store
+            .add_read_receipts(group, ids(), alice.clone(), 1_500)
+            .await
+            .unwrap();
+        store
+            .edit(
+                group,
+                "m1",
+                StoredBody::Text {
+                    text: "changed".into(),
+                    preview: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let info = store.message_receipts(group, "m1").await.unwrap().unwrap();
+        assert!(info.from_me);
+        assert_eq!(info.timestamp_ms, 1_000);
+        assert!(info.edited_ms.is_some());
+        let read: Vec<_> = info.read.iter().map(|r| r.reader.as_str()).collect();
+        assert_eq!(read, [alice.as_str()]);
+        assert_eq!(info.read[0].name.as_deref(), Some("Alice"));
+        let delivered: Vec<_> = info
+            .delivered
+            .iter()
+            .map(|r| (r.reader.as_str(), r.timestamp_ms))
+            .collect();
+        assert_eq!(delivered, [(bob.as_str(), 1_200), (alice.as_str(), 1_100)]);
+        assert!(
+            store
+                .message_receipts(group, "nope")
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // Bob turns out to be Alice's other form: his deliveries become hers (hers stay).
+        store
+            .resolve(vec![PN.into(), "15550000002@s.whatsapp.net".into()])
+            .await
+            .unwrap();
+        let info = store.message_receipts(group, "m1").await.unwrap().unwrap();
+        assert_eq!(info.delivered.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn timers_and_expiring_messages() {
+        let store = store("disappearing").await;
+        assert_eq!(store.chat_timer(PN).await.unwrap(), None);
+        assert!(store.set_chat_timer(PN, 86_400, 1_000).await.unwrap());
+        // An older setting arriving late doesn't win; the same one again is no change.
+        assert!(!store.set_chat_timer(PN, 0, 500).await.unwrap());
+        assert!(!store.set_chat_timer(PN, 86_400, 2_000).await.unwrap());
+        assert_eq!(store.chat_timer(PN).await.unwrap(), Some((86_400, 2_000)));
+        assert!(store.set_chat_timer(PN, 0, 3_000).await.unwrap());
+        assert_eq!(store.chat_timer(PN).await.unwrap(), Some((0, 3_000)));
+
+        for (id, ts) in [("a", 10), ("b", 20), ("c", 30)] {
+            store
+                .insert(message(PN, id, ts, false), false)
+                .await
+                .unwrap();
+        }
+        store.set_expiry(PN, "a", 100).await.unwrap();
+        store.set_expiry(PN, "b", 200).await.unwrap();
+        // An edit keeps the expiry, and the body still reads as before.
+        store
+            .edit(
+                PN,
+                "b",
+                StoredBody::Text {
+                    text: "b2".into(),
+                    preview: None,
+                },
+            )
+            .await
+            .unwrap();
+        store
+            .set_reaction(PN, "a", PN, Some("👍".into()), 15)
+            .await
+            .unwrap();
+        assert_eq!(store.delete_expired(50).await.unwrap(), Some(100));
+        assert_eq!(store.delete_expired(150).await.unwrap(), Some(200));
+        let left: Vec<String> = store
+            .since(PN, (0, 0))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(left, ["b", "c"]);
+        assert!(
+            store
+                .reactions(PN, vec!["a".to_owned()])
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(store.delete_expired(250).await.unwrap(), None);
+        assert_eq!(store.since(PN, (0, 0)).await.unwrap().len(), 1);
+        assert!(!store.has_own_messages(PN, "x").await.unwrap());
+        store
+            .insert(message(PN, "mine", 40, true), false)
+            .await
+            .unwrap();
+        assert!(!store.has_own_messages(PN, "mine").await.unwrap());
+        assert!(store.has_own_messages(PN, "x").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn view_once_opens_once() {
+        let store = store("view-once").await;
+        let mut once = message(PN, "v", 10, false);
+        once.body = StoredBody::ViewOnce {
+            kind: Some(StoredMedia::Image),
+            caption: None,
+            info: None,
+            opened: false,
+            own: false,
+        };
+        once.media = Some(vec![1, 2, 3]);
+        store.insert(once, false).await.unwrap();
+        store
+            .insert(message(PN, "t", 20, false), false)
+            .await
+            .unwrap();
+        assert_eq!(
+            store.open_view_once(PN, "v").await.unwrap(),
+            Some((PN.to_owned(), PN.to_owned()))
+        );
+        assert_eq!(store.open_view_once(PN, "v").await.unwrap(), None);
+        assert_eq!(store.open_view_once(PN, "t").await.unwrap(), None);
+        assert_eq!(store.media_blob(PN, "v").await.unwrap(), None);
+        let (body, ..) = store.message_body(PN, "v").await.unwrap().unwrap();
+        assert!(matches!(body, StoredBody::ViewOnce { opened: true, .. }));
     }
 }

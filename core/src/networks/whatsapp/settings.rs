@@ -109,6 +109,7 @@ impl WhatsAppNetwork {
         if !jid.is_group() {
             details.peer_id = Some(chat.to_owned());
             details.peer_blocked = client.blocking().is_blocked(&jid).await.ok();
+            details.disappearing_seconds = Some(self.chat_timer_seconds(chat).await);
             return Ok(details);
         }
         let meta = client
@@ -364,12 +365,16 @@ impl WhatsAppNetwork {
                     .map_err(failed("cannot change approvals"))
             }
             ChatChange::Disappearing { seconds } => {
-                group_only()?;
+                if !jid.is_group() {
+                    return self.set_direct_timer(chat, seconds).await;
+                }
                 groups
                     .set_ephemeral(jid, seconds)
                     .await
-                    .map(drop)
-                    .map_err(failed("cannot change disappearing messages"))
+                    .map_err(failed("cannot change disappearing messages"))?;
+                self.note_timer(chat, seconds, chrono::Utc::now().timestamp_millis())
+                    .await;
+                Ok(())
             }
             ChatChange::AddRooms { chat_ids } => {
                 let subgroups = chat_ids

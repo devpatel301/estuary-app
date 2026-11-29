@@ -9,7 +9,7 @@ import chat.estuary.core.IncomingMessage
 import chat.estuary.core.InboxQuery
 import chat.estuary.core.inboxFlow
 import chat.estuary.core.incomingMessages
-import chat.estuary.ui.common.messageBodyText
+import androidx.core.graphics.drawable.IconCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -41,7 +41,12 @@ class MessageNotifier(
     @OptIn(ExperimentalCoroutinesApi::class)
     private val confined = Dispatchers.Default.limitedParallelism(1)
 
-    private class Shown(var target: ChatTarget, val lines: ArrayDeque<NotificationLine>, val ids: HashSet<String>)
+    private class Shown(
+        var target: ChatTarget,
+        val lines: ArrayDeque<NotificationLine>,
+        val ids: HashSet<String>,
+        var chatIcon: IconCompat? = null,
+    )
 
     /** Chats with a notification posted by us. */
     private val shown = HashMap<ChatRef, Shown>()
@@ -61,23 +66,28 @@ class MessageNotifier(
             }
     }
 
-    private fun onMessage(message: IncomingMessage) {
+    private suspend fun onMessage(message: IncomingMessage) {
         if (message.chat in visibleChats.value) return
         val target = ChatTarget(message.chat, message.chatName, message.isDirect)
         val entry = shown.getOrPut(message.chat) { Shown(target, ArrayDeque(), HashSet()) }
         entry.target = target
         if (!entry.ids.add(message.eventId)) return
+        val account = message.chat.accountId
+        entry.chatIcon = notifier.icons.icon(account, message.chatAvatar) ?: entry.chatIcon
         val sender = message.senderName ?: message.senderId
         entry.lines.addLast(
             NotificationLine(
-                text = resources.messageBodyText(message.body),
+                text = resources.notificationText(message.body),
                 timestampMs = message.timestampMs.toLong(),
                 senderName = sender,
                 senderId = message.senderId,
+                senderIcon = if (message.isDirect) null else notifier.icons.icon(account, message.senderAvatar),
             ),
         )
         while (entry.lines.size > MAX_LINES) entry.lines.removeFirst()
-        notifier.notifyMessages(target, entry.lines.toList(), unreadCount = entry.ids.size)
+        // Still unread and not on screen after loading the pictures?
+        if (shown[message.chat] !== entry || message.chat in visibleChats.value) return
+        notifier.notifyMessages(target, entry.lines.toList(), unreadCount = entry.ids.size, chatIcon = entry.chatIcon)
     }
 
     /** Drops notifications of chats that were read (anywhere) or are gone. */
@@ -105,13 +115,13 @@ class MessageNotifier(
             NotificationLine(text, System.currentTimeMillis(), senderName = null, senderId = "self"),
         )
         while (entry.lines.size > MAX_LINES) entry.lines.removeFirst()
-        notifier.notifyMessages(entry.target, entry.lines.toList(), unreadCount = 0, silent = true)
+        notifier.notifyMessages(entry.target, entry.lines.toList(), unreadCount = 0, silent = true, chatIcon = entry.chatIcon)
     }
 
     /** Sending the reply failed: re-post as it was, so the reply field is usable again. */
     suspend fun onReplyFailed(target: ChatTarget) = withContext(confined) {
         val entry = shown[target.chat] ?: return@withContext
-        notifier.notifyMessages(entry.target, entry.lines.toList(), unreadCount = entry.ids.size, silent = true)
+        notifier.notifyMessages(entry.target, entry.lines.toList(), unreadCount = entry.ids.size, silent = true, chatIcon = entry.chatIcon)
     }
 
     /** The user marked the chat as read from the notification. */

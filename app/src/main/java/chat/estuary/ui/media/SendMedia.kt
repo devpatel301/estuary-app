@@ -71,6 +71,7 @@ import chat.estuary.core.MediaKind
 import chat.estuary.core.MediaUpload
 import chat.estuary.core.NetworkKind
 import chat.estuary.core.userMessage
+import chat.estuary.media.GifToMp4
 import chat.estuary.media.MediaPrep
 import chat.estuary.media.Recording
 import kotlinx.coroutines.Dispatchers
@@ -107,7 +108,8 @@ fun SendMediaDialog(
     }
     val pager = rememberPagerState { drafts.size }
     val scope = rememberCoroutineScope()
-    var hd by remember { mutableStateOf(false) }
+    // Settings › Media › Send photos in HD.
+    var hd by remember { mutableStateOf((context.applicationContext as EstuaryApplication).prefs.current.sendHd) }
     var editing by remember { mutableStateOf<Pair<Draft, Bitmap>?>(null) }
     val current = drafts.getOrNull(pager.currentPage)
 
@@ -276,6 +278,19 @@ fun sendDrafts(app: EstuaryApplication, chat: ChatRef, drafts: List<Draft>, hd: 
         }
         try {
             drafts.forEachIndexed { i, draft ->
+                // WhatsApp shows GIFs only as videos marked to play like GIFs.
+                if (chat.network == NetworkKind.WHATS_APP && draft.mime == "image/gif" && draft.edited == null) {
+                    val gif = GifToMp4.prepare(app, draft.uri, draft.caption.takeIf { it.isNotBlank() }, replyTo.takeIf { i == 0 })
+                    if (gif != null) {
+                        try {
+                            app.core.get().sendGif(chat, gif)
+                        } catch (e: CoreException) {
+                            toast(app, e.userMessage())
+                        }
+                        return@forEachIndexed
+                    }
+                    // Couldn't convert it: it goes as a picture (only its first frame shows).
+                }
                 val upload = try {
                     MediaPrep.prepare(app, draft.uri, draft.caption.takeIf { it.isNotBlank() }, hd, draft.edited, replyTo.takeIf { i == 0 })
                 } catch (e: Exception) {
@@ -296,10 +311,22 @@ fun sendDrafts(app: EstuaryApplication, chat: ChatRef, drafts: List<Draft>, hd: 
 
 /**
  * Sends a GIF or sticker picked in the keyboard right away. Matrix gets it as it is; WhatsApp gets
- * stickers as WebP stickers and GIFs as pictures.
+ * stickers as WebP stickers and GIFs as videos that play like GIFs (as pictures if converting
+ * one fails).
  */
 fun sendKeyboardContent(app: EstuaryApplication, chat: ChatRef, uri: Uri, replyTo: String?) {
     app.appScope.launch {
+        if (chat.network == NetworkKind.WHATS_APP && app.contentResolver.getType(uri) == "image/gif") {
+            val gif = GifToMp4.prepare(app, uri, null, replyTo)
+            if (gif != null) {
+                try {
+                    app.core.get().sendGif(chat, gif)
+                } catch (e: CoreException) {
+                    toast(app, e.userMessage())
+                }
+                return@launch
+            }
+        }
         val upload = try {
             val mime = app.contentResolver.getType(uri) ?: "image/png"
             when {

@@ -1,5 +1,6 @@
 package chat.estuary.ui.spaces
 
+import chat.estuary.ui.common.chatNameStyle
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -270,7 +271,7 @@ private fun SpaceChildRow(child: SpaceChild, joining: Boolean, onOpen: () -> Uni
         )
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(child.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(child.name, style = chatNameStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val summary = listOfNotNull(
                 child.topic,
                 if (child.isSpace) {
@@ -338,7 +339,7 @@ private fun SpaceRow(space: SpaceSummary, onClick: () -> Unit) {
         Column(Modifier.weight(1f)) {
             Text(
                 space.name,
-                style = MaterialTheme.typography.titleMedium,
+                style = chatNameStyle,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )

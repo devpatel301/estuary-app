@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- A small label on GIFs in chats. -->
+    <string name="media_gif">GIF</string>
+    <!-- Round video notes play muted; this describes the muted icon. -->
+    <string name="media_tap_for_sound">Muted. Tap for sound</string>
+    <!-- The WhatsApp stickers tab of the emoji panel, before any sticker was sent or received. -->
+    <string name="stickers_recent_none">Stickers you send or receive show up here.</string>
+    <string name="stickers_recent">Recent stickers</string>
+    <string name="sticker_send_failed">Couldn\'t send the sticker</string>
+</resources>

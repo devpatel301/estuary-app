@@ -1,5 +1,6 @@
 package chat.estuary.ui.search
 
+import chat.estuary.ui.common.chatNameStyle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -325,7 +326,7 @@ private fun MessageHitRow(hit: MessageSearchHit, onClick: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     chat.name,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = chatNameStyle,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

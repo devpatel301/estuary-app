@@ -1,0 +1,170 @@
+package chat.estuary.prefs
+
+import android.content.Context
+import android.graphics.Color
+import androidx.core.content.edit
+import java.io.File
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+
+/** When media downloads by itself. */
+enum class AutoDownload {
+    /** Never: tap to download. */
+    Never,
+
+    /** On Wi-Fi (and other unmetered networks) only. */
+    WifiOnly,
+
+    /** On any network. */
+    Always,
+}
+
+/** The tab the app opens on. */
+enum class StartTab { Chats, Spaces }
+
+/**
+ * The app's preferences that aren't about looks ([chat.estuary.ui.theme.Appearance]) or one
+ * account. Per device. Read them through [AppPrefsStore.prefs]; change them with
+ * [AppPrefsStore.update].
+ */
+data class AppPrefs(
+    // --- Chats ---
+    /** The keyboard's Enter key sends (else it starts a new line). */
+    val enterSends: Boolean = false,
+    /** Swiping a message to the left replies to it. */
+    val swipeToReply: Boolean = true,
+    /** Matrix: joins, leaves, name changes and other room events in the timeline. */
+    val showRoomEvents: Boolean = true,
+    /** A message of only a few emoji shows them large. */
+    val largeEmoji: Boolean = true,
+    /** A switch in the forward dialog: mark forwarded messages as forwarded (default on). */
+    val markForwarded: Boolean = true,
+
+    // --- Media ---
+    val autoDownloadPhotos: AutoDownload = AutoDownload.Always,
+    val autoDownloadVideos: AutoDownload = AutoDownload.WifiOnly,
+    val autoDownloadFiles: AutoDownload = AutoDownload.WifiOnly,
+    /** Photos are sent in full quality unless the user switches it off when sending. */
+    val sendHd: Boolean = false,
+    /** Received photos and videos are copied to the gallery once downloaded. */
+    val saveToGallery: Boolean = false,
+
+    // --- Notifications ---
+    /** Notifications say who wrote, not what. */
+    val hideNotificationText: Boolean = false,
+    /** Group chats notify only for messages that mention the user (or reply to them). */
+    val groupsMentionsOnly: Boolean = false,
+
+    // --- Privacy ---
+    /** No screenshots or screen recording, and a blank preview in recent apps. */
+    val blockScreenshots: Boolean = false,
+    /** Asks keyboards not to learn from what's typed. */
+    val incognitoKeyboard: Boolean = false,
+    /** Unlock with fingerprint, face or the screen lock to open the app. */
+    val appLock: Boolean = false,
+    /** How long the app may be in the background before it locks again, in seconds (0: at once). */
+    val appLockDelaySeconds: Int = 60,
+
+    // --- Links ---
+    /** Web links open in a tab inside the app (Custom Tabs) instead of the browser app. */
+    val linksInApp: Boolean = true,
+    /** WhatsApp: messages with a link are sent with a preview of it. */
+    val sendLinkPreviews: Boolean = true,
+
+    // --- Start-up and looks ---
+    val startTab: StartTab = StartTab.Chats,
+    /**
+     * The chat background: `null` for none, `#RRGGBB` for a solid color, else the absolute path of
+     * a picture in the app's storage (`filesDir/wallpaper/…`). Read it with [wallpaperColor] and
+     * [wallpaperFile].
+     */
+    val wallpaper: String? = null,
+    /** Darkens the wallpaper (a black layer of this opacity over it), 0 to 0.8. */
+    val wallpaperDim: Float = 0.3f,
+)
+
+/** The chat wallpaper as a solid color (ARGB), or `null` if it isn't one. */
+val AppPrefs.wallpaperColor: Int?
+    get() = wallpaper
+        ?.takeIf { it.startsWith("#") }
+        ?.let { hex -> runCatching { Color.parseColor(hex) }.getOrNull() }
+
+/** The chat wallpaper as a picture file, or `null` if it isn't one (or the file is gone). */
+val AppPrefs.wallpaperFile: File?
+    get() = wallpaper
+        ?.takeIf { !it.startsWith("#") }
+        ?.let(::File)
+        ?.takeIf { it.isFile }
+
+/** Keeps [AppPrefs] in SharedPreferences and publishes changes. */
+class AppPrefsStore(context: Context) {
+    private val stored = context.getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+    private val state = MutableStateFlow(read())
+
+    val prefs: StateFlow<AppPrefs> = state.asStateFlow()
+
+    /** The current preferences (for code outside Compose). */
+    val current: AppPrefs get() = state.value
+
+    fun update(change: (AppPrefs) -> AppPrefs) {
+        state.update(change)
+        write(state.value)
+    }
+
+    private fun read(): AppPrefs {
+        val defaults = AppPrefs()
+        fun bool(key: String, default: Boolean) = stored.getBoolean(key, default)
+        fun auto(key: String, default: AutoDownload) =
+            stored.getString(key, null)?.let { name -> AutoDownload.entries.firstOrNull { it.name == name } } ?: default
+        return AppPrefs(
+            enterSends = bool("enter_sends", defaults.enterSends),
+            swipeToReply = bool("swipe_to_reply", defaults.swipeToReply),
+            showRoomEvents = bool("show_room_events", defaults.showRoomEvents),
+            largeEmoji = bool("large_emoji", defaults.largeEmoji),
+            markForwarded = bool("mark_forwarded", defaults.markForwarded),
+            autoDownloadPhotos = auto("auto_photos", defaults.autoDownloadPhotos),
+            autoDownloadVideos = auto("auto_videos", defaults.autoDownloadVideos),
+            autoDownloadFiles = auto("auto_files", defaults.autoDownloadFiles),
+            sendHd = bool("send_hd", defaults.sendHd),
+            saveToGallery = bool("save_to_gallery", defaults.saveToGallery),
+            hideNotificationText = bool("hide_notification_text", defaults.hideNotificationText),
+            groupsMentionsOnly = bool("groups_mentions_only", defaults.groupsMentionsOnly),
+            blockScreenshots = bool("block_screenshots", defaults.blockScreenshots),
+            incognitoKeyboard = bool("incognito_keyboard", defaults.incognitoKeyboard),
+            appLock = bool("app_lock", defaults.appLock),
+            appLockDelaySeconds = stored.getInt("app_lock_delay", defaults.appLockDelaySeconds),
+            linksInApp = bool("links_in_app", defaults.linksInApp),
+            sendLinkPreviews = bool("send_link_previews", defaults.sendLinkPreviews),
+            startTab = stored.getString("start_tab", null)
+                ?.let { name -> StartTab.entries.firstOrNull { it.name == name } } ?: defaults.startTab,
+            wallpaper = stored.getString("wallpaper", null),
+            wallpaperDim = stored.getFloat("wallpaper_dim", defaults.wallpaperDim),
+        )
+    }
+
+    private fun write(p: AppPrefs) = stored.edit {
+        putBoolean("enter_sends", p.enterSends)
+        putBoolean("swipe_to_reply", p.swipeToReply)
+        putBoolean("show_room_events", p.showRoomEvents)
+        putBoolean("large_emoji", p.largeEmoji)
+        putBoolean("mark_forwarded", p.markForwarded)
+        putString("auto_photos", p.autoDownloadPhotos.name)
+        putString("auto_videos", p.autoDownloadVideos.name)
+        putString("auto_files", p.autoDownloadFiles.name)
+        putBoolean("send_hd", p.sendHd)
+        putBoolean("save_to_gallery", p.saveToGallery)
+        putBoolean("hide_notification_text", p.hideNotificationText)
+        putBoolean("groups_mentions_only", p.groupsMentionsOnly)
+        putBoolean("block_screenshots", p.blockScreenshots)
+        putBoolean("incognito_keyboard", p.incognitoKeyboard)
+        putBoolean("app_lock", p.appLock)
+        putInt("app_lock_delay", p.appLockDelaySeconds)
+        putBoolean("links_in_app", p.linksInApp)
+        putBoolean("send_link_previews", p.sendLinkPreviews)
+        putString("start_tab", p.startTab.name)
+        if (p.wallpaper == null) remove("wallpaper") else putString("wallpaper", p.wallpaper)
+        putFloat("wallpaper_dim", p.wallpaperDim)
+    }
+}

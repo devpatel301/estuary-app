@@ -60,6 +60,7 @@ import chat.estuary.core.OwnProfile
 import chat.estuary.core.PersonResult
 import chat.estuary.core.userMessage
 import chat.estuary.ui.common.InitialsAvatar
+import chat.estuary.ui.media.forgetAvatar
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -216,8 +217,11 @@ fun ProfileScreen(accountId: String, network: NetworkKind, onBack: () -> Unit, m
         scope.launch {
             try {
                 app.core.get().setOwnProfile(accountId, name, avatar, about)
+                // A WhatsApp picture keeps its address when it changes: drop the cached one.
+                if (avatar != null) profile?.avatarUrl?.let { forgetAvatar(app, accountId, it) }
                 snackbar.showSnackbar(context.getString(R.string.profile_saved))
                 reload()
+                if (avatar != null) profile?.avatarUrl?.let { forgetAvatar(app, accountId, it) }
             } catch (e: CoreException) {
                 snackbar.showSnackbar(e.userMessage())
             } finally {

@@ -14,11 +14,16 @@ mod convert;
 mod extras;
 mod index;
 pub(crate) mod login;
+mod message_info;
 mod notify;
+mod outgoing;
+mod pins;
 mod reads;
+pub(crate) mod references;
 mod session;
 mod settings;
 mod space;
+mod subscriptions;
 mod timeline;
 
 use std::{path::Path, pin::pin, sync::Arc, time::Duration};
@@ -202,6 +207,8 @@ pub(crate) struct MatrixNetwork {
     /// Chats read here, shown as read before the server confirms.
     reads: Arc<reads::Reads>,
     account: watch::Receiver<Account>,
+    /// Rooms with an open timeline, subscribed in sliding sync (for their pinned messages).
+    subscriptions: Arc<subscriptions::RoomSubscriptions>,
     _tasks: Vec<AbortOnDrop<()>>,
 }
 
@@ -273,8 +280,10 @@ impl MatrixNetwork {
             runtime::spawn_guarded(watch_session(client.clone(), handle.clone(), keys)),
         ];
         sync_service.start().await;
+        let subscriptions = subscriptions::RoomSubscriptions::new(sync_service.room_list_service());
 
         Ok(Arc::new(Self {
+            subscriptions,
             handle,
             client,
             sync_service,
@@ -369,14 +378,31 @@ impl Network for MatrixNetwork {
             source: MediaSource::Plain(OwnedMxcUri::from(avatar)),
             format: MediaFormat::Thumbnail(MediaThumbnailSettings {
                 method: Method::Crop,
-                width: UInt::from(96u32),
-                height: UInt::from(96u32),
+                width: UInt::from(192u32),
+                height: UInt::from(192u32),
                 animated: false,
             }),
         };
         self.client
             .media()
             .get_media_content(&request, false)
+            .await
+            .map(Some)
+            .map_err(|e| CoreError::network(format!("cannot download the avatar: {e}")))
+    }
+
+    async fn load_full_avatar(&self, avatar: &str) -> Result<Option<Vec<u8>>, CoreError> {
+        use matrix_sdk::{
+            media::{MediaFormat, MediaRequestParameters},
+            ruma::{OwnedMxcUri, events::room::MediaSource},
+        };
+        let request = MediaRequestParameters {
+            source: MediaSource::Plain(OwnedMxcUri::from(avatar)),
+            format: MediaFormat::File,
+        };
+        self.client
+            .media()
+            .get_media_content(&request, true)
             .await
             .map(Some)
             .map_err(|e| CoreError::network(format!("cannot download the avatar: {e}")))
@@ -616,11 +642,15 @@ impl Network for MatrixNetwork {
             .build()
             .await
             .map_err(|e| CoreError::network(format!("cannot open timeline: {e}")))?;
-        Ok(Arc::new(timeline::MatrixTimeline::new(
-            timeline,
-            self.client.user_id().map(ToOwned::to_owned),
-            self.reads.clone(),
-        )))
+        let subscription = self.subscriptions.hold(timeline.room().room_id());
+        Ok(Arc::new(
+            timeline::MatrixTimeline::new(
+                timeline,
+                self.client.user_id().map(ToOwned::to_owned),
+                self.reads.clone(),
+            )
+            .holding(subscription),
+        ))
     }
 
     async fn open_thread(
@@ -638,11 +668,15 @@ impl Network for MatrixNetwork {
             .build()
             .await
             .map_err(|e| CoreError::network(format!("cannot open the thread: {e}")))?;
-        Ok(Arc::new(timeline::MatrixTimeline::new(
-            timeline,
-            self.client.user_id().map(ToOwned::to_owned),
-            self.reads.clone(),
-        )))
+        let subscription = self.subscriptions.hold(timeline.room().room_id());
+        Ok(Arc::new(
+            timeline::MatrixTimeline::new(
+                timeline,
+                self.client.user_id().map(ToOwned::to_owned),
+                self.reads.clone(),
+            )
+            .holding(subscription),
+        ))
     }
 
     async fn start_chat(&self, address: &str) -> Result<ChatSummary, CoreError> {

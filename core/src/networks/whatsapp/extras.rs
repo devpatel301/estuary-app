@@ -257,11 +257,13 @@ impl WhatsAppNetwork {
             .and_then(|info| info.status)
             .filter(|s| !s.trim().is_empty());
         let is_blocked = client.blocking().is_blocked(&jid).await.unwrap_or(false);
-        // Their role in a group, if it was opened from one.
+        // Their role in a group, if it was opened from one. The member list and the timeline
+        // may name them by different forms (phone number, LID).
+        let forms = self.store.forms_of(user_id).await.unwrap_or_default();
         let role = match self.chat_members_impl(chat).await {
             Ok(members) => members
                 .into_iter()
-                .find(|m| m.user_id == user_id)
+                .find(|m| m.user_id == user_id || forms.contains(&m.user_id))
                 .map(|m| m.role),
             Err(_) => None,
         };

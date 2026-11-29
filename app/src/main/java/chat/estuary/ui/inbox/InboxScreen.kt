@@ -1,5 +1,6 @@
 package chat.estuary.ui.inbox
 
+import chat.estuary.ui.common.chatNameStyle
 import kotlinx.coroutines.launch
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -304,7 +305,7 @@ private fun ChatOptionsSheet(
                 Spacer(Modifier.width(12.dp))
                 Text(
                     chat.name,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = chatNameStyle,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

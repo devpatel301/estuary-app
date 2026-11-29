@@ -27,6 +27,17 @@ import chat.estuary.ui.theme.LocalAppearance
 import chat.estuary.core.NetworkKind
 import chat.estuary.ui.theme.WhatsAppGreen
 import chat.estuary.ui.media.rememberAvatarFile
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import chat.estuary.ui.media.AvatarViewer
 
 /**
  * Stable color for an id (user, room), so the same person always gets the same avatar/name tint.
@@ -38,6 +49,36 @@ private val IDENTITY_COLORS = listOf(
     Color(0xFF2E7D9A), Color(0xFF8E44AD), Color(0xFF2E8B57), Color(0xFFC0392B),
     Color(0xFFD35400), Color(0xFF3F51B5), Color(0xFF00897B), Color(0xFFAD1457),
 )
+
+/**
+ * Calls [onLongPress] when the element is held, without taking taps from whatever clickable
+ * contains it; after a long press it keeps the rest of the touch, so that doesn't click.
+ */
+private fun Modifier.longPressToView(onLongPress: () -> Unit): Modifier = pointerInput(Unit) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        // A little before a container's own long press would fire.
+        val timeout = viewConfiguration.longPressTimeoutMillis * 4 / 5
+        val ended: Boolean? = withTimeoutOrNull(timeout) {
+            var done = false
+            while (!done) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val change = event.changes.firstOrNull { it.id == down.id }
+                // Lifted (a tap), or moved away (a scroll): not a long press.
+                done = change == null || !change.pressed || change.isConsumed ||
+                    (change.position - down.position).getDistance() > viewConfiguration.touchSlop
+            }
+            true
+        }
+        if (ended == null) {
+            onLongPress()
+            do {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                event.changes.forEach { it.consume() }
+            } while (event.changes.any { it.pressed })
+        }
+    }
+}
 
 /** The letter shown in initials avatars. */
 fun initialsOf(name: String): String {
@@ -51,6 +92,7 @@ fun initialsOf(name: String): String {
  * badge. Its shape and whether badges show follow the user's [LocalAppearance]; [shape] overrides
  * the shape (spaces use rounded squares).
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun InitialsAvatar(
     name: String,
@@ -62,10 +104,25 @@ fun InitialsAvatar(
     /** The picture (a chat's or person's `avatar_url`) and the account to fetch it with. */
     avatarUrl: String? = null,
     accountId: String? = null,
+    /**
+     * What tapping the avatar does, for an avatar inside something that also reacts to long
+     * presses: the avatar then takes both, so its long press (view the picture) doesn't compete.
+     */
+    onClick: (() -> Unit)? = null,
 ) {
     val appearance = LocalAppearance.current
     val picture = rememberAvatarFile(accountId, avatarUrl)
-    Box(modifier.size(size).clearAndSetSemantics { }) {
+    var viewing by remember { mutableStateOf(false) }
+    // Long-press a picture to see it full size.
+    val press = when {
+        picture == null -> Modifier
+        onClick != null -> Modifier.combinedClickable(onClick = onClick, onLongClick = { viewing = true })
+        else -> Modifier.longPressToView { viewing = true }
+    }
+    if (viewing && picture != null && accountId != null && avatarUrl != null) {
+        AvatarViewer(accountId, avatarUrl, name, picture, onDismiss = { viewing = false })
+    }
+    Box(modifier.size(size).then(press).clearAndSetSemantics { }) {
         if (picture != null) {
             coil3.compose.AsyncImage(
                 model = picture,

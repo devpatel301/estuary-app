@@ -97,6 +97,16 @@
     <string name="filter_all_accounts">All accounts</string>
     <string name="share_to">Share to</string>
     <string name="link_message">message</string>
+    <!-- A link to a message shown as a reference (pill) in a chat. -->
+    <string name="link_pill_message">Message</string>
+    <!-- A link to a room the user can't see. -->
+    <string name="link_pill_room">Room</string>
+    <string name="link_pill_message_in">Message in %1$s</string>
+    <string name="link_pill_message_from">Message from %1$s</string>
+    <!-- %1$s: "Message from Alice"; %2$s: how the message starts. -->
+    <string name="link_pill_excerpt">%1$s: “%2$s”</string>
+    <string name="message_copy_link">Copy link</string>
+    <string name="message_link_copied">Link copied</string>
     <string name="profile_mention">Mention</string>
     <string name="profile_copied">Copied</string>
     <string name="profile_copy_id">Copy ID</string>
@@ -328,6 +338,27 @@
     <string name="notification_channel_messages">Messages</string>
     <string name="notification_channel_messages_description">New messages in your chats</string>
     <string name="notification_you">You</string>
+    <string name="notification_spoiler">Spoiler</string>
+    <string name="composer_emoji">Emoji and stickers</string>
+    <string name="composer_emoji_tab">Emoji</string>
+    <string name="composer_keyboard">Keyboard</string>
+    <string name="composer_backspace">Delete</string>
+    <string name="emoji_skin_tones">Other versions</string>
+    <string name="attach_formatting_show">Show formatting</string>
+    <string name="attach_formatting_hide">Hide formatting</string>
+    <string name="format_bold">Bold</string>
+    <string name="format_italic">Italic</string>
+    <string name="format_strikethrough">Strikethrough</string>
+    <string name="format_monospace">Monospace</string>
+    <string name="preferences_title">Preferences</string>
+    <string name="preferences_summary">Emoji skin tone, names from phone contacts</string>
+    <string name="preferences_emoji">Emoji</string>
+    <string name="preferences_skin_tone">Default skin tone</string>
+    <string name="preferences_skin_tone_summary">For emoji that come in skin tones. Long-press an emoji in the picker to choose a different one for it.</string>
+    <string name="preferences_skin_tone_none">No skin tone</string>
+    <string name="preferences_contacts">Contacts</string>
+    <string name="settings_phone_contacts">Names from phone contacts</string>
+    <string name="settings_phone_contacts_summary">Show WhatsApp people by the names saved in your phone. Contacts stay on this device.</string>
     <string name="notification_channel_connection">Connection</string>
     <string name="notification_channel_connection_description">Shown while Estuary stays connected in the background</string>
 

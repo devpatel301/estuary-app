@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="emoji_search">Search emoji</string>
+    <string name="emoji_search_none">No emoji found</string>
+    <string name="emoji_search_clear">Clear</string>
+</resources>

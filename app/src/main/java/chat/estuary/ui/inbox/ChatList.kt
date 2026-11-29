@@ -1,5 +1,6 @@
 package chat.estuary.ui.inbox
 
+import chat.estuary.ui.common.chatNameStyle
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -88,13 +89,14 @@ fun ChatRow(
             size = if (compact) 40.dp else 52.dp,
             avatarUrl = chat.avatarUrl,
             accountId = chat.chat.accountId,
+            onClick = onClick,
         )
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     chat.name,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = chatNameStyle,
                     fontWeight = if (unread) FontWeight.Bold else FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -175,7 +177,7 @@ fun InviteRow(chat: ChatSummary, responding: Boolean, onRespond: (Boolean) -> Un
         Column(Modifier.weight(1f)) {
             Text(
                 chat.name,
-                style = MaterialTheme.typography.titleMedium,
+                style = chatNameStyle,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )

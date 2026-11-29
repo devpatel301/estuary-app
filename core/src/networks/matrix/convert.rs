@@ -18,8 +18,8 @@ use matrix_sdk_ui::{
 
 use crate::api::types::{
     EventContent, MediaInfo, MediaKind, MembershipChange, MessageBody, PollAnswer, PollInfo,
-    ReactionGroup, ReadReceipt, ReplyPreview, SendState, StateChange, TimelineDiff, TimelineEvent,
-    TimelineItem, TimelineItemContent,
+    ReactionGroup, Reactor, ReadReceipt, ReplyPreview, SendState, StateChange, TimelineDiff,
+    TimelineEvent, TimelineItem, TimelineItemContent,
 };
 
 /// The plain text of a text message (for thread summaries and previews).
@@ -37,8 +37,8 @@ pub(super) fn plain_text(body: &MessageBody) -> Option<String> {
 }
 
 /// A message's formatted body as sanitized HTML: only the tags and attributes the Matrix spec
-/// suggests (no scripts, styles, event handlers or unknown tags; links limited to safe schemes),
-/// without the reply fallback.
+/// suggests (no scripts, styles, event handlers or unknown tags; links limited to safe schemes,
+/// plus `matrix:` links to people, rooms and messages), without the reply fallback.
 pub(super) fn sanitized_html(
     formatted: Option<&matrix_sdk::ruma::events::room::message::FormattedBody>,
 ) -> Option<String> {
@@ -48,7 +48,8 @@ pub(super) fn sanitized_html(
     };
     let formatted = formatted.filter(|f| f.format == MessageFormat::Html)?;
     let html = Html::parse(&formatted.body);
-    html.sanitize_with(&SanitizerConfig::strict().remove_reply_fallback());
+    // Compat: the spec's list plus `matrix:` hrefs (matrix-org/matrix-spec#1108).
+    html.sanitize_with(&SanitizerConfig::compat().remove_reply_fallback());
     Some(html.to_string()).filter(|h| !h.trim().is_empty())
 }
 
@@ -67,8 +68,15 @@ fn index(i: usize) -> u32 {
     u32::try_from(i).unwrap_or(u32::MAX)
 }
 
-/// Display names of people, for read receipts.
-pub(super) type Names = HashMap<OwnedUserId, String>;
+/// People with read receipts or reactions: display name and avatar.
+pub(super) type Names = HashMap<OwnedUserId, Known>;
+
+/// A person's display name (or user ID localpart) and avatar.
+#[derive(Debug, Clone)]
+pub(super) struct Known {
+    pub(super) name: String,
+    pub(super) avatar: Option<String>,
+}
 
 pub(super) fn timeline_diff(
     diff: VectorDiff<Arc<SdkTimelineItem>>,
@@ -141,7 +149,8 @@ fn timeline_event(event: &EventTimelineItem, own: Option<&UserId>, names: &Names
         .filter(|(user, _)| own != Some(user.as_ref()))
         .map(|(user, receipt)| ReadReceipt {
             user_id: user.to_string(),
-            name: names.get(user).cloned(),
+            name: names.get(user).map(|known| known.name.clone()),
+            avatar_url: names.get(user).and_then(|known| known.avatar.clone()),
             timestamp_ms: receipt.ts.map(millis),
         })
         .collect();
@@ -156,19 +165,24 @@ fn timeline_event(event: &EventTimelineItem, own: Option<&UserId>, names: &Names
     let reactions = event
         .reactions()
         .iter()
-        .map(|(key, senders)| ReactionGroup {
-            key: key.clone(),
-            count: u32::try_from(senders.len()).unwrap_or(u32::MAX),
-            senders: senders
+        .map(|(key, senders)| {
+            let reactors: Vec<Reactor> = senders
                 .keys()
-                .map(|user| {
-                    names
+                .map(|user| Reactor {
+                    user_id: user.to_string(),
+                    name: names
                         .get(user)
-                        .cloned()
-                        .unwrap_or_else(|| user.localpart().to_owned())
+                        .map_or_else(|| user.localpart().to_owned(), |known| known.name.clone()),
+                    avatar_url: names.get(user).and_then(|known| known.avatar.clone()),
                 })
-                .collect(),
-            is_own: own.is_some_and(|own| senders.contains_key(own)),
+                .collect();
+            ReactionGroup {
+                key: key.clone(),
+                count: u32::try_from(senders.len()).unwrap_or(u32::MAX),
+                senders: reactors.iter().map(|r| r.name.clone()).collect(),
+                reactors,
+                is_own: own.is_some_and(|own| senders.contains_key(own)),
+            }
         })
         .collect();
     let redacted = matches!(
@@ -204,6 +218,7 @@ fn timeline_event(event: &EventTimelineItem, own: Option<&UserId>, names: &Names
         thread_root,
         local_id: event.transaction_id().map(ToString::to_string),
         link_preview: None,
+        is_forwarded: super::message_info::is_forwarded(event),
         reactions,
         can_edit: event.is_editable(),
         can_delete: event.is_own() && !redacted,
@@ -377,6 +392,9 @@ fn file_info(
         duration_ms: None,
         is_voice: false,
         waveform: Vec::new(),
+        is_round: false,
+        is_gif: false,
+        view_once: false,
     }
 }
 

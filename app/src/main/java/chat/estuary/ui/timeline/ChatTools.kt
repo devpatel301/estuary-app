@@ -286,6 +286,14 @@ fun ChatSearchResults(hits: List<MessageSearchHit>?, searching: Boolean, onOpen:
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StickerSheet(accountId: String, load: suspend () -> List<ImagePack>, onDismiss: () -> Unit, onSend: (PackImage) -> Unit) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        StickerGrid(accountId, load, onSend)
+    }
+}
+
+/** The sticker packs (Matrix image packs) as tabs, each a grid; tap one to send it. */
+@Composable
+fun StickerGrid(accountId: String, load: suspend () -> List<ImagePack>, onSend: (PackImage) -> Unit) {
     var packs by remember { mutableStateOf<List<ImagePack>?>(null) }
     var failed by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
@@ -297,45 +305,43 @@ fun StickerSheet(accountId: String, load: suspend () -> List<ImagePack>, onDismi
         }
     }
     var selected by remember { mutableStateOf(0) }
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        val list = packs
-        when {
-            list == null -> Box(Modifier.fillMaxWidth().height(240.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-            list.isEmpty() -> Text(
-                failed ?: stringResource(R.string.stickers_none),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(24.dp),
-            )
-            else -> Column(Modifier.heightIn(max = 480.dp)) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
-                ) {
-                    list.forEachIndexed { index, pack ->
-                        FilterChip(selected = index == selected, onClick = { selected = index }, label = { Text(pack.name, maxLines = 1) })
-                    }
+    val list = packs
+    when {
+        list == null -> Box(Modifier.fillMaxWidth().height(240.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        list.isEmpty() -> Text(
+            failed ?: stringResource(R.string.stickers_none),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(24.dp),
+        )
+        else -> Column(Modifier.heightIn(max = 480.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+            ) {
+                list.forEachIndexed { index, pack ->
+                    FilterChip(selected = index == selected, onClick = { selected = index }, label = { Text(pack.name, maxLines = 1) })
                 }
-                val pack = list[selected.coerceIn(0, list.lastIndex)]
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(88.dp),
-                    contentPadding = PaddingValues(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    items(pack.images.filter { it.isSticker }, key = { pack.id + it.shortcode }) { image ->
-                        val file = rememberAvatarFile(accountId, image.url)
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .padding(4.dp)
-                                .aspectRatio(1f)
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { onSend(image) },
-                        ) {
-                            if (file != null) {
-                                coil3.compose.AsyncImage(model = file, contentDescription = image.body ?: image.shortcode, modifier = Modifier.fillMaxSize())
-                            } else {
-                                Text(":${image.shortcode}:", style = MaterialTheme.typography.labelSmall, maxLines = 2)
-                            }
+            }
+            val pack = list[selected.coerceIn(0, list.lastIndex)]
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(88.dp),
+                contentPadding = PaddingValues(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                items(pack.images.filter { it.isSticker }, key = { pack.id + it.shortcode }) { image ->
+                    val file = rememberAvatarFile(accountId, image.url)
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .padding(4.dp)
+                            .aspectRatio(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onSend(image) },
+                    ) {
+                        if (file != null) {
+                            coil3.compose.AsyncImage(model = file, contentDescription = image.body ?: image.shortcode, modifier = Modifier.fillMaxSize())
+                        } else {
+                            Text(":${image.shortcode}:", style = MaterialTheme.typography.labelSmall, maxLines = 2)
                         }
                     }
                 }
@@ -365,8 +371,8 @@ fun replyPrivately(app: EstuaryApplication, chat: ChatRef, event: TimelineEvent)
         try {
             val direct = app.core.get().openDirectChat(chat.accountId, event.senderId)
             if (chat.network == NetworkKind.MATRIX) {
-                val quote = event.plainText().orEmpty().lines().joinToString("\n") { "> $it" }
-                val text = messagePermalink(chat.id, eventId, serverOf(event.senderId)) + "\n" + quote + "\n\n"
+                val text = messagePermalink(chat.id, eventId, serverOf(event.senderId)) + "\n" +
+                    shortQuote(event.plainText().orEmpty()) + "\n\n"
                 deliverToChat(
                     app,
                     direct.chat,
@@ -383,6 +389,25 @@ fun replyPrivately(app: EstuaryApplication, chat: ChatRef, event: TimelineEvent)
         }
     }
 }
+
+/**
+ * The start of a message as a Markdown quote for a private reply: its first lines (at most
+ * [QUOTE_LINES] and about [QUOTE_CHARS] characters), with "…" if there is more.
+ */
+private fun shortQuote(text: String): String {
+    val lines = text.trim().lines().map(String::trimEnd).filter(String::isNotBlank)
+    var quoted = lines.take(QUOTE_LINES).joinToString("\n")
+    var cut = lines.size > QUOTE_LINES
+    if (quoted.length > QUOTE_CHARS) {
+        quoted = quoted.take(QUOTE_CHARS).substringBeforeLast(' ').ifBlank { quoted.take(QUOTE_CHARS) }.trimEnd()
+        cut = true
+    }
+    if (cut) quoted += "…"
+    return quoted.lines().joinToString("\n") { "> $it" }
+}
+
+private const val QUOTE_LINES = 3
+private const val QUOTE_CHARS = 280
 
 /** Opens (joining if needed) a Matrix room from a link, at message [eventId] if given. */
 fun openMatrixRoom(app: EstuaryApplication, accountId: String, target: String, eventId: String?) {

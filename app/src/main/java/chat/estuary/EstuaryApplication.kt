@@ -1,6 +1,8 @@
 package chat.estuary
 
 import android.app.Application
+import chat.estuary.contacts.PhonebookSync
+import chat.estuary.prefs.AppPrefsStore
 import chat.estuary.core.ChatRef
 import chat.estuary.core.CoreHolder
 import chat.estuary.notifications.ChatNotifier
@@ -39,6 +41,12 @@ class EstuaryApplication : Application() {
 
     /** Message notifications; run by [SyncService] while it is up. */
     val messageNotifier: MessageNotifier by lazy { MessageNotifier(core, notifier, visibleChats, resources) }
+
+    /** Chat, media, notification, privacy and link preferences (Settings › Preferences). */
+    val prefs: AppPrefsStore by lazy { AppPrefsStore(this) }
+
+    /** Names from the phone's contacts for WhatsApp people. */
+    val phonebook: PhonebookSync by lazy { PhonebookSync(this) }
 
     /** Theme choices (color source); read by [chat.estuary.ui.theme.EstuaryTheme]. */
     val appearance: AppearanceStore by lazy { AppearanceStore(this) }
@@ -111,6 +119,7 @@ class EstuaryApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         notifier.createChannels()
+        phonebook.start(appScope)
         // Keep the connections open whenever there is an account (e.g. right after the first
         // sign-in). Starting it only works while the app is in the foreground; boot and the
         // system's restarts of the sticky service cover the rest.

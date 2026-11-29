@@ -9,7 +9,7 @@ device. There are no bridges and no hosted service.
 - **Bridge:** [UniFFI](https://mozilla.github.io/uniffi-rs/) generates the Kotlin bindings from the
   Rust core at build time. The core exposes its own small unified API (no `matrix-sdk-ffi`).
 
-> **Status: 0.1 (first release, shared as an APK).** Package `chat.estuary`, arm64 phones,
+> **Status: 0.1.1 (shared as an APK; upgrades 0.1 in place).** Package `chat.estuary`, arm64 phones,
 > Android 12+. Several accounts on several networks: Matrix (OAuth or password) and WhatsApp
 > (linked as a device with a pairing code or QR code), in one inbox with spaces and communities,
 > search, rich messaging (media, voice, polls, reactions, replies, threads, mentions, edits,
@@ -92,7 +92,7 @@ The first build compiles matrix-sdk, aws-lc (TLS crypto) and SQLite from source:
 5–10 minutes per ABI. After that, a Kotlin-only change takes well under a minute, and a change in
 `core/` only recompiles and relinks our crate.
 
-Release (0.1 is shared as an APK):
+Release (shared as an APK):
 
 ```sh
 python tools/gen_licenses.py   # refresh the open-source notices (assets/licenses.json)
@@ -108,6 +108,20 @@ Release builds are signed when `keystore.properties` exists at the repo root (co
 project's release key lives in `keys/estuary-release.jks` (git-ignored too): back it up with
 `keystore.properties`, since updates to an installed release build must be signed with the same
 key.
+
+To test a build on a phone that has the release app installed, without losing its data, sign a
+debug build with the release key: `./gradlew assembleDebug -Pestuary.releaseKeyForDebug`. It
+installs over the release app (same key) and is debuggable (`run-as` works for the logs); never
+hand such an APK out.
+
+**Releases from CI (Woodpecker).** `.woodpecker/release.yaml` builds the signed APK when a tag
+like `v0.1.1` is pushed and attaches `Estuary-0.1.1.apk` and its SHA-256 to the forge's release
+(Forgejo, Gitea or GitHub, through `woodpeckerci/plugin-release`). The tag must match
+`versionName`; the build also refuses an APK not signed with the release certificate. It needs
+these secrets, allowed for the `tag` event only: `estuary_keystore_base64` (the `.jks`,
+base64-encoded), `estuary_keystore_password`, `estuary_key_alias`, `estuary_key_password` (from
+`keystore.properties`) and `release_token` (a token that can create releases; limit it to the
+plugin's image). Run `tools/gen_licenses.py` and commit its output before tagging.
 
 ### How the Rust build is wired into Gradle
 
@@ -278,10 +292,34 @@ Settings › a Matrix account › Verification opens `ui/security/SecurityScreen
   delete for me, reply privately (WhatsApp quotes natively; Matrix links the message), link
   previews (WhatsApp: the sender's; Matrix: the homeserver's, not in encrypted rooms unless
   allowed), search in a chat, a "new messages" divider, a gallery of media, docs and links,
-  formatting toolbar (Markdown / WhatsApp markers), matrix.to links opened in the app.
-- **Sending:** share from other apps (and Direct Share), Gboard GIFs and stickers, Matrix image-pack
-  stickers, locations (Matrix: live, from a foreground service), contact cards.
-- **People:** tap a name for their profile (About / status, role, Message, Block).
+  matrix.to links opened in the app. "Forwarded" labels (WhatsApp's own flag; on Matrix a custom
+  key only Estuary reads), with a switch in the forward dialog. **Message info** shows who it was
+  delivered to (WhatsApp) and read by, with times. Messages of only a few emoji show large.
+- **Matrix references:** matrix.to links, `matrix:` links and written-out `@user:server` /
+  `#room:server` show as pills with the person's or room's name and picture (looked up in the
+  background; a plain clickable reference if they can't be found). Typing `#` suggests the
+  account's rooms and spaces. Custom emoji from image packs show inline and can be sent from the
+  emoji panel's Custom tab (searchable) or by typing `:`. People tagged with `@` are notified
+  through `m.mentions` but not linked: the text stays as typed (links confuse bots), and a message
+  without other formatting is sent as plain text.
+- **Composer:** an emoji panel in the keyboard's place (emoji drawn with the phone's own font from
+  androidx emoji2's lists, Recent, search by name (Android's Unicode names; flags by country),
+  skin tones by long-press and a default tone in Preferences;
+  stickers: Matrix image packs, WhatsApp recent stickers; Matrix custom emoji); Bold, Italic,
+  Strikethrough and Monospace in the menu over selected text; a formatting bar (Markdown /
+  WhatsApp markers) under the field, shown from the attach sheet. Optional: Enter sends;
+  incognito keyboard (asks keyboards not to learn).
+- **Sending:** share from other apps (and Direct Share), Gboard GIFs and stickers (GIFs to WhatsApp
+  are converted to looping MP4 on the device), Matrix image-pack stickers, locations (Matrix: live,
+  from a foreground service), contact cards.
+- **Media:** auto-download per kind (photos, videos, files: never / Wi-Fi only / always), HD by
+  default or not, received media copied to the gallery once (optional), first-page previews of
+  PDFs, WhatsApp round video notes and looping GIFs, view-once media (opened once where WhatsApp
+  delivers it to linked devices; else "open on your phone").
+- **Chat looks:** a wallpaper (colour or picture, dimmed), swipe-to-reply on or off, Matrix room
+  events shown or hidden.
+- **People:** tap a name for their profile (About / status, role, Message, Block). Long-press any
+  profile picture to see it full size (pinch or double-tap to zoom).
 - **Accounts:** profile (name, photo, About / status), privacy (read receipts, typing; WhatsApp's
   who-can-see settings; blocked people), one account per tab via a long press on Chats or Spaces.
 
@@ -312,7 +350,10 @@ opens the chat scrolled to that message (loading older messages as needed) and h
 
 `notifications/MessageNotifier.kt` keeps each chat's latest unread messages in one MessagingStyle
 notification with **Reply** (sent through the core) and **Mark as read**, and removes it when the
-chat is read anywhere or opened.
+chat is read anywhere or opened. Notifications, conversation shortcuts and bubbles show profile
+pictures (from the core's avatar cache; initials if a picture isn't there within 3 seconds), and
+messages keep bold, italic, strikethrough and code, with spoilers hidden and everything else as
+plain text (`notifications/NotificationContent.kt`).
 
 ### Storage and secrets
 
@@ -321,7 +362,12 @@ chat is read anywhere or opened.
   and the extraction rules exclude everything): drafts and settings stay on the device too.
 - `no_backup/core/logs/core.log` (rotated at 2 MB) keeps warnings and the core's own info lines,
   never message content, keys or tokens, for looking into problems after the fact.
-- Database schemas start fresh at 0.1; from there, migrations are append-only.
+- Database schemas start fresh at 0.1; from there, migrations are append-only (0.1.1 adds the
+  WhatsApp `phonebook` and `deliveries` tables and `messages.forwarded`). Fixes to data written by an older version run once, at startup,
+  marked done in the store's `meta` table.
+- Names and numbers from the phone's contacts (only with the contacts permission) are stored in
+  each WhatsApp account's `messages.db` and never leave the device; turning the setting off
+  deletes them.
 - Kotlin generates a random 256-bit master key once and stores it wrapped by a non-exportable
   Android Keystore key (`core/StorePassphrase.kt`). The core derives separate keys from it with
   HKDF-SHA256:
@@ -379,6 +425,14 @@ store through `rustls-platform-verifier`, which calls into the JVM:
 - **One person, one chat.** WhatsApp addresses people by phone number (`@s.whatsapp.net`) or by
   LID (`@lid`). Every form we see maps to one stable identity id (the phone number when known), and
   identities found to be the same person are merged.
+- **Names:** a person shows under the name in the phone's contacts (with the contacts permission,
+  Settings › Names from phone contacts; `phonebook` table, re-read when contacts change), else the
+  name in the WhatsApp address book (app state sync), else the name they chose (push name), else
+  their number. History sync's names for a person only fill gaps: its `displayName` is often a
+  partly hidden number and is ignored then. Lookups accept any form of a person (phone number,
+  LID or identity id). 0.1 stored that `displayName` as the address-book name, so on its first
+  connect 0.1.1 forgets number-only names once and downloads the address book again
+  (`names_repaired`).
 - **History sync** after linking arrives in chunks over minutes. It is imported on its own task
   (decoded on the blocking pool, one transaction per chunk), so live messages never wait, and the
   chat list is rebuilt once per burst of writes.
@@ -517,8 +571,16 @@ bumping it.
   aren't supported by whatsapp-rust 0.7.
 - **Notifications** need the service: if Android stops it (battery optimisation on, or a
   "force stop"), nothing arrives until the app is opened again.
-- **Custom emoji** from Matrix image packs show as `:shortcode:` text and can't be sent inline
-  yet (stickers work). WhatsApp gets GIFs as still pictures and live locations only on the phone.
+- **Not yet in 0.1.1:** a Preferences screen for the new chat, media, notification, privacy and link
+  options (they use their defaults: Enter adds a line, swipe-to-reply on, room events shown, large
+  emoji on, photos auto-download, videos and files on Wi-Fi, link previews sent), app lock and
+  screenshot blocking (`parked/privacy/AppLock.kt` waits for androidx.biometric), Matrix: verifying
+  other people, a sessions list, QR sign-in, global notification settings, key export/import and
+  leaving a space with its rooms; WhatsApp: one-to-one disappearing timers and the default timer
+  have core support but no screen yet.
+- **Skipped for weight or by the libraries:** WhatsApp favourite stickers (whatsapp-rust drops
+  them), Lottie stickers, animated GIF/WebP on Matrix (first frame only), a sticker store, WhatsApp
+  live locations (phone only).
 - **Search:** Matrix messages are searchable once they reached the device (see [Message search](#message-search)). Languages
   written without spaces (Chinese, Japanese, Thai) only match at the start of a run of text.
 

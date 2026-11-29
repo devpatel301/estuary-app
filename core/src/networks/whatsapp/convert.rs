@@ -24,6 +24,11 @@ pub(crate) fn parse_media_source(source: &str) -> Option<(bool, &str, &str)> {
     Some((thumbnail, chat, id))
 }
 
+/// The media source of message `id` in `chat`, as [`message_body`] gives it.
+pub(crate) fn media_source(chat: &str, id: &str) -> String {
+    format!("{chat}{SEP}{id}")
+}
+
 /// File details of the media in `message`.
 pub(crate) fn media_info(message: &wa::Message) -> Option<StoredMediaInfo> {
     let base = message.get_base_message();
@@ -38,10 +43,12 @@ pub(crate) fn media_info(message: &wa::Message) -> Option<StoredMediaInfo> {
             ..Default::default()
         });
     }
-    if let Some(m) = base
+    // A round video note is a video sent as `ptvMessage`.
+    if let Some((m, round)) = base
         .video_message
         .as_option()
-        .or(base.ptv_message.as_option())
+        .map(|m| (m, false))
+        .or(base.ptv_message.as_option().map(|m| (m, true)))
     {
         return Some(StoredMediaInfo {
             mimetype: m.mimetype.clone(),
@@ -50,6 +57,8 @@ pub(crate) fn media_info(message: &wa::Message) -> Option<StoredMediaInfo> {
             height: m.height,
             seconds: m.seconds,
             thumbnail: has(&m.jpeg_thumbnail),
+            round,
+            gif: !round && m.gif_playback.unwrap_or(false),
             ..Default::default()
         });
     }
@@ -103,6 +112,9 @@ pub(crate) enum Incoming {
     },
     /// The sender reacted to `target` (an empty `emoji` takes the reaction back).
     React { target: String, emoji: String },
+    /// The chat's disappearing-messages timer was set to `seconds` (0: off) at `at_ms` (Unix
+    /// ms, 0 if unknown).
+    Timer { seconds: u32, at_ms: i64 },
     /// Reactions, receipts in disguise, key distribution, history sync notices, …
     Ignore,
 }
@@ -125,6 +137,13 @@ pub(crate) fn incoming(message: &wa::Message) -> Incoming {
                     None => Incoming::Ignore,
                 },
                 None => Incoming::Ignore,
+            },
+            (Some(Type::EPHEMERAL_SETTING), _) => Incoming::Timer {
+                seconds: protocol.ephemeral_expiration.unwrap_or(0),
+                at_ms: protocol
+                    .ephemeral_setting_timestamp
+                    .unwrap_or(0)
+                    .saturating_mul(1000),
             },
             _ => Incoming::Ignore,
         };
@@ -163,7 +182,8 @@ pub(crate) fn incoming(message: &wa::Message) -> Incoming {
             emoji: reaction.text.clone().unwrap_or_default(),
         };
     }
-    match body(base) {
+    // The whole message: view-once wrappers matter.
+    match body(message) {
         Some(body) => Incoming::New(body),
         None => Incoming::Ignore,
     }
@@ -178,32 +198,10 @@ pub(crate) struct Quote {
     pub(crate) body: Option<StoredBody>,
 }
 
-/// The quote of a reply. Replies are extended text or media messages carrying a context.
+/// The quote of a reply. Replies are text, media and other messages carrying a context (button
+/// and list answers quote the message they answer).
 pub(crate) fn quote(message: &wa::Message) -> Option<Quote> {
-    let base = message.get_base_message();
-    let context = [
-        base.extended_text_message
-            .as_option()
-            .and_then(|m| m.context_info.as_option()),
-        base.image_message
-            .as_option()
-            .and_then(|m| m.context_info.as_option()),
-        base.video_message
-            .as_option()
-            .and_then(|m| m.context_info.as_option()),
-        base.audio_message
-            .as_option()
-            .and_then(|m| m.context_info.as_option()),
-        base.document_message
-            .as_option()
-            .and_then(|m| m.context_info.as_option()),
-        base.sticker_message
-            .as_option()
-            .and_then(|m| m.context_info.as_option()),
-    ]
-    .into_iter()
-    .flatten()
-    .next()?;
+    let context = super::rich::context_info(message.get_base_message())?;
     let id = context.stanza_id.clone().filter(|id| !id.is_empty())?;
     Some(Quote {
         id,
@@ -237,6 +235,7 @@ pub(crate) fn quote_text(body: &StoredBody) -> String {
             .first()
             .and_then(|c| c.name.clone())
             .map_or_else(|| "Contact".to_owned(), |n| format!("Contact: {n}")),
+        StoredBody::ViewOnce { kind, .. } => super::view_once::label(*kind).to_owned(),
         StoredBody::Pending | StoredBody::Revoked | StoredBody::Unsupported { .. } => String::new(),
     }
 }
@@ -259,6 +258,11 @@ fn link_preview(base: &wa::Message) -> Option<StoredLinkPreview> {
 /// (reactions, poll votes, key shares, …).
 pub(crate) fn body(message: &wa::Message) -> Option<StoredBody> {
     let base = message.get_base_message();
+    if message.is_view_once()
+        && let Some(body) = super::view_once::body(base)
+    {
+        return Some(body);
+    }
     if let Some(text) = base.text_content() {
         return Some(StoredBody::Text {
             text: text.to_owned(),
@@ -363,6 +367,13 @@ pub(crate) fn body(message: &wa::Message) -> Option<StoredBody> {
             });
         }
     }
+    // Business, interactive and event messages, as formatted text.
+    if let Some(text) = super::rich::text(base) {
+        return Some(StoredBody::Text {
+            text,
+            preview: None,
+        });
+    }
     // Known kinds we can't show yet get a placeholder. Everything else (reactions, poll votes,
     // key shares, pins, bare metadata, kinds newer than this code) is not a message of its own.
     unsupported_kind(base).map(|kind| StoredBody::Unsupported {
@@ -416,6 +427,9 @@ pub(crate) fn message_body(body: &StoredBody, at: Option<(&str, &str)>) -> Messa
                             .iter()
                             .map(|&v| f32::from(v.min(100)) / 100.0)
                             .collect(),
+                        is_round: info.round,
+                        is_gif: info.gif,
+                        view_once: false,
                     }
                 }),
             kind: match kind {
@@ -479,6 +493,7 @@ pub(crate) fn message_body(body: &StoredBody, at: Option<(&str, &str)>) -> Messa
                 .map(|c| crate::vcard::parse(&c.vcard, c.name.as_deref()))
                 .collect(),
         },
+        StoredBody::ViewOnce { .. } => super::view_once::message_body(body, at),
         StoredBody::Revoked => MessageBody::Redacted,
         StoredBody::Unsupported { kind } => MessageBody::Unsupported {
             event_type: kind.clone(),
@@ -494,6 +509,10 @@ pub(crate) fn media_reference(message: &wa::Message, body: &StoredBody) -> Optio
         StoredBody::Media { kind, .. }
             if !matches!(kind, StoredMedia::Location | StoredMedia::Contact) =>
         {
+            Some(message.get_base_message().encode_to_vec())
+        }
+        // View once: the file, for its one viewing (forgotten once opened).
+        StoredBody::ViewOnce { kind: Some(_), .. } => {
             Some(message.get_base_message().encode_to_vec())
         }
         // Polls: the whole message, for the secret that votes are encrypted with.
@@ -599,5 +618,49 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(incoming(&reaction), Incoming::Ignore);
+    }
+
+    #[test]
+    fn marks_video_notes_and_gifs() {
+        let video = |gif: Option<bool>| wa::message::VideoMessage {
+            mimetype: Some("video/mp4".into()),
+            gif_playback: gif,
+            ..Default::default()
+        };
+        let note = wa::Message {
+            ptv_message: MessageField::some(video(None)),
+            ..Default::default()
+        };
+        let info = media_info(&note).unwrap();
+        assert!(info.round && !info.gif);
+        let gif = wa::Message {
+            video_message: MessageField::some(video(Some(true))),
+            ..Default::default()
+        };
+        let info = media_info(&gif).unwrap();
+        assert!(info.gif && !info.round);
+        let plain = wa::Message {
+            video_message: MessageField::some(video(Some(false))),
+            ..Default::default()
+        };
+        let info = media_info(&plain).unwrap();
+        assert!(!info.gif && !info.round);
+
+        let source = media_source("chat", "id");
+        assert_eq!(parse_media_source(&source), Some((false, "chat", "id")));
+        let MessageBody::Media { media, kind, .. } = message_body(
+            &StoredBody::Media {
+                kind: StoredMedia::Video,
+                caption: None,
+                info: media_info(&note),
+            },
+            Some(("chat", "id")),
+        ) else {
+            panic!("not media");
+        };
+        assert_eq!(kind, MediaKind::Video);
+        let media = media.unwrap();
+        assert!(media.is_round && !media.is_gif);
+        assert_eq!(media.source, source);
     }
 }

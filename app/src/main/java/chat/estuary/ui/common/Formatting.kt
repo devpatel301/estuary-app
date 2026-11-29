@@ -68,7 +68,7 @@ fun Resources.messageBodyText(body: MessageBody): String = when (body) {
     is MessageBody.Text -> body.text
     is MessageBody.Emote -> body.text
     is MessageBody.Notice -> body.text
-    is MessageBody.Media -> mediaLabel(body.kind).let { label ->
+    is MessageBody.Media -> if (body.media?.viewOnce == true) viewOnceLabel(body.kind) else mediaLabel(body.kind).let { label ->
         val text = body.caption.ifBlank { if (body.kind == MediaKind.FILE) body.media?.filename.orEmpty() else "" }
         when {
             body.media?.isVoice == true -> getString(R.string.media_voice)
@@ -83,7 +83,7 @@ fun Resources.messageBodyText(body: MessageBody): String = when (body) {
     is MessageBody.Contact -> getString(R.string.content_contact, body.contacts.joinToString(", ") { it.name })
     is MessageBody.Redacted -> getString(R.string.content_redacted)
     is MessageBody.UnableToDecrypt -> getString(R.string.content_unable_to_decrypt)
-    is MessageBody.Unsupported -> getString(R.string.content_unsupported)
+    is MessageBody.Unsupported -> whatsAppPlaceholder(body.eventType) ?: getString(R.string.content_unsupported)
 }
 
 fun Resources.mediaLabel(kind: MediaKind): String = getString(

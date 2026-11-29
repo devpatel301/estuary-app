@@ -64,6 +64,7 @@ import chat.estuary.ui.chatinfo.SpaceRoomsScreen
 import chat.estuary.ui.chatinfo.StarredScreen
 import chat.estuary.ui.chatinfo.ThreadsScreen
 import chat.estuary.ui.settings.AboutScreen
+import chat.estuary.ui.settings.PreferencesScreen
 import chat.estuary.ui.settings.LicensesScreen
 import chat.estuary.ui.settings.RequestBackgroundAccessOnce
 import chat.estuary.ui.share.ShareScreen
@@ -106,6 +107,8 @@ sealed interface Route {
     data class Privacy(val accountId: String, val network: NetworkKind) : Route
 
     data object About : Route
+
+    data object Preferences : Route
 
     data object Licenses : Route
     data class Chat(val chat: ChatRef, val name: String, val isDirect: Boolean) : Route
@@ -367,7 +370,11 @@ fun MainNavigation(modifier: Modifier = Modifier) {
                     onOpenPrivacy = { id, network -> nav.push(Route.Privacy(id, network)) },
                     onOpenStarred = { nav.push(Route.Starred(null)) },
                     onOpenAbout = { nav.push(Route.About) },
+                    onOpenPreferences = { nav.push(Route.Preferences) },
                 )
+            }
+            entry<Route.Preferences> {
+                PreferencesScreen(onBack = nav::pop)
             }
             entry<Route.About> {
                 AboutScreen(onBack = nav::pop, onOpenLicenses = { nav.push(Route.Licenses) })

@@ -36,6 +36,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -366,10 +367,14 @@ fun copyMessages(context: Context, events: List<TimelineEvent>) {
     Toast.makeText(context, R.string.message_copied, Toast.LENGTH_SHORT).show()
 }
 
-/** Pick chats (any account) to forward to. */
+/**
+ * Pick chats (any account) to forward to, and whether the copies say "Forwarded" (the last
+ * choice is remembered in the `markForwarded` preference).
+ */
 @Composable
-fun ForwardDialog(onDismiss: () -> Unit, onForward: (List<ChatSummary>) -> Unit) {
+fun ForwardDialog(onDismiss: () -> Unit, onForward: (targets: List<ChatSummary>, markForwarded: Boolean) -> Unit) {
     val app = LocalContext.current.applicationContext as EstuaryApplication
+    var markForwarded by remember { mutableStateOf(app.prefs.current.markForwarded) }
     var query by remember { mutableStateOf("") }
     val chosen = remember { androidx.compose.runtime.mutableStateListOf<ChatSummary>() }
     val chatsFlow = remember(query) {
@@ -414,9 +419,34 @@ fun ForwardDialog(onDismiss: () -> Unit, onForward: (List<ChatSummary>) -> Unit)
                         }
                     }
                 }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { markForwarded = !markForwarded }
+                        .padding(vertical = 4.dp),
+                ) {
+                    Text(
+                        stringResource(R.string.forward_mark),
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(checked = markForwarded, onCheckedChange = { markForwarded = it })
+                }
                 Row(horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
                     TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
-                    FilledIconButton(onClick = { onForward(chosen.toList()) }, enabled = chosen.isNotEmpty()) {
+                    FilledIconButton(
+                        onClick = {
+                            // Remembered for next time.
+                            if (app.prefs.current.markForwarded != markForwarded) {
+                                app.prefs.update { it.copy(markForwarded = markForwarded) }
+                            }
+                            onForward(chosen.toList(), markForwarded)
+                        },
+                        enabled = chosen.isNotEmpty(),
+                    ) {
                         Icon(Icons.AutoMirrored.Filled.Send, stringResource(R.string.message_forward))
                     }
                 }
@@ -426,11 +456,17 @@ fun ForwardDialog(onDismiss: () -> Unit, onForward: (List<ChatSummary>) -> Unit)
 }
 
 /**
- * Forwards [events] from [from] to [targets], in the app's scope: texts as new messages, files
- * downloaded and sent again (so it works across accounts and networks). Polls and other kinds
- * are skipped.
+ * Forwards [events] from [from] to [targets], in the app's scope: texts as new messages (with
+ * their formatting), files downloaded and sent again (so it works across accounts and networks).
+ * Polls and other kinds are skipped. [markForwarded]: the copies say "Forwarded".
  */
-fun forwardMessages(app: EstuaryApplication, from: ChatRef, events: List<TimelineEvent>, targets: List<ChatSummary>) {
+fun forwardMessages(
+    app: EstuaryApplication,
+    from: ChatRef,
+    events: List<TimelineEvent>,
+    targets: List<ChatSummary>,
+    markForwarded: Boolean,
+) {
     app.appScope.launch {
         val core = app.core.get()
         for (target in targets) {
@@ -443,9 +479,9 @@ fun forwardMessages(app: EstuaryApplication, from: ChatRef, events: List<Timelin
             try {
                 for (event in events) {
                     when (val body = (event.content as? EventContent.Message)?.body) {
-                        is MessageBody.Text -> timeline.sendText(body.text, emptyList())
-                        is MessageBody.Notice -> timeline.sendText(body.text, emptyList())
-                        is MessageBody.Emote -> timeline.sendText(body.text, emptyList())
+                        is MessageBody.Text -> timeline.forwardText(body.text, body.html, markForwarded)
+                        is MessageBody.Notice -> timeline.forwardText(body.text, body.html, markForwarded)
+                        is MessageBody.Emote -> timeline.forwardText(body.text, body.html, markForwarded)
                         is MessageBody.Media -> {
                             val media = body.media ?: continue
                             val path = core.loadMedia(from.accountId, media.source)
@@ -461,6 +497,7 @@ fun forwardMessages(app: EstuaryApplication, from: ChatRef, events: List<Timelin
                                     durationMs = media.durationMs,
                                     isVoice = media.isVoice,
                                     waveform = media.waveform,
+                                    forwarded = markForwarded,
                                 ),
                             )
                         }

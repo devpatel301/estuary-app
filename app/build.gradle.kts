@@ -29,8 +29,8 @@ android {
         applicationId = "chat.estuary"
         minSdk = 31
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -53,6 +53,14 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Opt-in (-Pestuary.releaseKeyForDebug): sign a debug build with the release key so it
+            // installs over the release app on a test phone and keeps its data. Never share such
+            // an APK: it is debuggable.
+            if (providers.gradleProperty("estuary.releaseKeyForDebug").isPresent) {
+                signingConfig = signingConfigs.findByName("release")
+            }
+        }
         release {
             optimization {
                 enable = true

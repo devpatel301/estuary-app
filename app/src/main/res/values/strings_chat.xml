@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The chat screen: forwarded messages, message info. -->
+<resources>
+    <!-- Above a message forwarded from another chat (like WhatsApp). -->
+    <string name="chat_forwarded">Forwarded</string>
+    <!-- Switch in the forward dialog. -->
+    <string name="forward_mark">Mark as forwarded</string>
+
+    <!-- Message info: long-press menu entry and sheet. -->
+    <string name="message_info">Message info</string>
+    <string name="message_info_sent">Sent</string>
+    <string name="message_info_edited">Edited</string>
+    <string name="message_info_read_by">Read by</string>
+    <string name="message_info_delivered_to">Delivered to</string>
+    <string name="message_info_nobody">No one yet</string>
+    <!-- Matrix has read receipts only. -->
+    <string name="message_info_reads_only">Matrix only says who has read a message, not who received it.</string>
+    <!-- A receipt without a time (recorded before Estuary kept them). -->
+    <string name="message_info_no_time">Time unknown</string>
+</resources>

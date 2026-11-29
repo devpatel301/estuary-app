@@ -172,10 +172,23 @@ impl Notifier {
             if !notify {
                 continue;
             }
-            let sender_name = match room.get_member_no_sync(&message.sender).await {
-                Ok(Some(member)) => member.display_name().map(ToOwned::to_owned),
-                _ => None,
-            };
+            let member = room
+                .get_member_no_sync(&message.sender)
+                .await
+                .ok()
+                .flatten();
+            let sender_name = member
+                .as_ref()
+                .and_then(|m| m.display_name().map(ToOwned::to_owned));
+            let sender_avatar = member
+                .as_ref()
+                .and_then(|m| m.avatar_url().map(ToString::to_string));
+            let is_direct = room.is_direct().await.unwrap_or(false);
+            // A direct chat without its own picture shows the other person's.
+            let chat_avatar = room
+                .avatar_url()
+                .map(|url| url.to_string())
+                .or_else(|| is_direct.then(|| sender_avatar.clone()).flatten());
             notified.push(IncomingMessage {
                 chat: ChatRef {
                     account_id: self.account_id.to_string(),
@@ -186,10 +199,12 @@ impl Notifier {
                     .cached_display_name()
                     .map(|name| name.to_string())
                     .unwrap_or_else(|| room.room_id().to_string()),
-                is_direct: room.is_direct().await.unwrap_or(false),
+                chat_avatar,
+                is_direct,
                 event_id: message.event_id.to_string(),
                 sender_id: message.sender.to_string(),
                 sender_name,
+                sender_avatar,
                 body: message.body,
                 timestamp_ms: message.timestamp_ms,
                 is_mention: actions.is_some_and(|a| a.iter().any(|a| a.is_highlight())),
@@ -239,7 +254,8 @@ fn message(event: &TimelineEvent) -> Option<Message> {
             let body = match &message.content.msgtype {
                 MessageType::Text(text) => MessageBody::Text {
                     text: remove_plain_reply_fallback(&text.body).to_owned(),
-                    html: None,
+                    // Formatting for the notification (reply fallback removed).
+                    html: convert::sanitized_html(text.formatted.as_ref()),
                 },
                 other => convert::msgtype_body(other),
             };

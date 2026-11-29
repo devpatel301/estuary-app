@@ -19,6 +19,7 @@ import chat.estuary.core.TimelineEvent
 import chat.estuary.core.TimelineItem
 import chat.estuary.core.TimelineItemContent
 import chat.estuary.core.itemsFlow
+import chat.estuary.core.pinnedFlow
 import chat.estuary.core.userMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -33,6 +34,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
+import chat.estuary.core.MessageInfo
 import chat.estuary.core.ChatSummary
 import chat.estuary.core.EditVersion
 import chat.estuary.core.ImagePack
@@ -97,6 +102,8 @@ class TimelineViewModel(
     private val isDirect: Boolean,
     /** Shows this thread (its first message's event id) instead of the chat. */
     private val threadRoot: String? = null,
+    /** Room events (joins, leaves, name changes, …) show; else only messages do. */
+    private val showRoomEvents: Flow<Boolean> = flowOf(true),
 ) : ViewModel() {
 
     private var timeline: ChatTimeline? = null
@@ -169,7 +176,13 @@ class TimelineViewModel(
     }
 
     init {
-        loadPinned()
+        // Pinned messages: now and (Matrix) whenever anyone pins, unpins or edits one.
+        viewModelScope.launch {
+            try {
+                opened.await().pinnedFlow().collect { pinned -> _state.update { it.copy(pinned = pinned) } }
+            } catch (_: CoreException) {
+            }
+        }
         viewModelScope.launch {
             try {
                 val core = holder.get()
@@ -182,13 +195,17 @@ class TimelineViewModel(
             try {
                 opened.await().itemsFlow()
                     .combine(hidden) { all, hidden -> all to hidden }
-                    .map { (all, hidden) ->
+                    .combine(showRoomEvents.distinctUntilChanged()) { (all, hidden), showEvents ->
+                        Triple(all, hidden, showEvents)
+                    }
+                    .map { (all, hidden, showEvents) ->
                         // Thread replies belong in their thread, not in the chat.
                         val items = if (threadRoot != null) {
                             all
                         } else {
                             all.filter { (it.content as? TimelineItemContent.Event)?.event?.threadRoot == null }
                         }.filter { (it.content as? TimelineItemContent.Event)?.event?.eventId !in hidden }
+                            .let { if (showEvents) it else withoutRoomEvents(it) }
                         withDivider(toRows(items, isDirect), unreadAtOpen.await()) to
                             items.lastOrNull { it.message() != null }.message()
                     }
@@ -414,6 +431,10 @@ class TimelineViewModel(
             emptyList()
         }
 
+    /** "Message info": when [event] was sent, who received and read it. Throws [CoreException]. */
+    suspend fun messageInfo(event: TimelineEvent): MessageInfo =
+        opened.await().messageInfo(event.eventId.orEmpty())
+
     fun toggleSelected(event: TimelineEvent) {
         val id = event.eventId ?: return
         _state.update { it.copy(selected = if (id in it.selected) it.selected - id else it.selected + id) }
@@ -556,6 +577,22 @@ private const val GROUP_WINDOW_MS = 5 * 60 * 1000L
 private fun TimelineItem?.message(): TimelineEvent? {
     val event = (this?.content as? TimelineItemContent.Event)?.event ?: return null
     return event.takeIf { it.content is EventContent.Message }
+}
+
+/**
+ * [items] without room events (joins, leaves, name and topic changes, …), keeping calls and the
+ * room's creation, and without the date dividers that are left with nothing under them.
+ */
+private fun withoutRoomEvents(items: List<TimelineItem>): List<TimelineItem> {
+    val kept = items.filter { item ->
+        val change = ((item.content as? TimelineItemContent.Event)?.event?.content as? EventContent.State)?.change
+        change == null || change is StateChange.Call || change is StateChange.RoomCreated
+    }
+    return kept.filterIndexed { i, item ->
+        if (item.content !is TimelineItemContent.DateDivider) return@filterIndexed true
+        val next = kept.getOrNull(i + 1)?.content
+        next != null && next !is TimelineItemContent.DateDivider
+    }
 }
 
 private fun sameGroup(earlier: TimelineEvent?, later: TimelineEvent?): Boolean =

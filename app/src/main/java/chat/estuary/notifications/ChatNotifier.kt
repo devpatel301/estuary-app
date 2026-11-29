@@ -14,16 +14,20 @@ import androidx.core.app.RemoteInput
 import androidx.core.graphics.drawable.IconCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.LocusIdCompat
+import chat.estuary.EstuaryApplication
 import chat.estuary.R
 
 /** One message line of a conversation notification. */
 data class NotificationLine(
-    val text: String,
+    /** May carry formatting (bold, italic, …). */
+    val text: CharSequence,
     val timestampMs: Long,
     /** `null` for messages sent by the user. */
     val senderName: String?,
     /** Stable id of the sender, for their avatar color and person key. */
     val senderId: String,
+    /** The sender's picture; initials when `null`. */
+    val senderIcon: IconCompat? = null,
 )
 
 /** What happened when the user asked to open a chat as a bubble. */
@@ -67,9 +71,21 @@ class ChatNotifier(private val context: Context) {
         platform.createNotificationChannels(listOf(messages, connection))
     }
 
-    /** Shows (or updates) the notification for new messages in a chat. */
-    fun notifyMessages(target: ChatTarget, lines: List<NotificationLine>, unreadCount: Int, silent: Boolean = false) {
-        post(target, lines, unreadCount, openBubble = false, silent = silent)
+    /** Profile pictures for notifications and bubbles. */
+    val icons by lazy { AvatarIcons(context.applicationContext as EstuaryApplication) }
+
+    /**
+     * Shows (or updates) the notification for new messages in a chat. [chatIcon]: the chat's
+     * picture (for a direct chat, the person's); initials when `null`.
+     */
+    fun notifyMessages(
+        target: ChatTarget,
+        lines: List<NotificationLine>,
+        unreadCount: Int,
+        silent: Boolean = false,
+        chatIcon: IconCompat? = null,
+    ) {
+        post(target, lines, unreadCount, openBubble = false, silent = silent, chatIcon = chatIcon)
     }
 
     fun cancel(target: ChatTarget) {
@@ -88,13 +104,13 @@ class ChatNotifier(private val context: Context) {
      * Opens the chat as a bubble right away (only works while the app is in the foreground).
      * [lines] are shown if the bubble collapses into a notification.
      */
-    fun openBubble(target: ChatTarget, lines: List<NotificationLine>): BubbleResult {
+    fun openBubble(target: ChatTarget, lines: List<NotificationLine>, chatIcon: IconCompat? = null): BubbleResult {
         if (!canPost() || platform.bubblePreference == NotificationManager.BUBBLE_PREFERENCE_NONE ||
             platform.getNotificationChannel(CHANNEL_MESSAGES)?.canBubble() == false
         ) {
             return BubbleResult.Blocked
         }
-        post(target, lines, unreadCount = 0, openBubble = true)
+        post(target, lines, unreadCount = 0, openBubble = true, chatIcon = chatIcon)
         val conversation = platform.getNotificationChannel(CHANNEL_MESSAGES, target.key)
         val allowed = when (platform.bubblePreference) {
             NotificationManager.BUBBLE_PREFERENCE_ALL -> conversation?.canBubble() != false
@@ -115,9 +131,10 @@ class ChatNotifier(private val context: Context) {
         unreadCount: Int,
         openBubble: Boolean,
         silent: Boolean = openBubble,
+        chatIcon: IconCompat? = null,
     ) {
         if (!canPost()) return
-        val chatIcon = avatarIcon(target.name, target.chat.id)
+        val chatIcon = chatIcon ?: avatarIcon(target.name, target.chat.id)
         val shortcut = target.pushShortcut(context, chatIcon)
 
         val me = Person.Builder()
@@ -135,7 +152,7 @@ class ChatNotifier(private val context: Context) {
                     Person.Builder()
                         .setName(name)
                         .setKey(line.senderId)
-                        .setIcon(avatarIcon(name, line.senderId))
+                        .setIcon(line.senderIcon ?: avatarIcon(name, line.senderId))
                         .build()
                 }
             }

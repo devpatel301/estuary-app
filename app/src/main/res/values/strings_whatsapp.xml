@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- View-once messages (WhatsApp). Received ones usually open only on the phone. -->
+    <string name="wa_view_once_unavailable">View once message · Open it on your phone</string>
+    <string name="wa_view_once_opened">View once · Opened</string>
+    <string name="wa_view_once_photo">View once photo</string>
+    <string name="wa_view_once_video">View once video</string>
+    <string name="wa_view_once_voice">View once voice message</string>
+    <string name="wa_view_once_message">View once message</string>
+    <!-- Under a view-once photo or video that can be opened here. -->
+    <string name="wa_view_once_tap">Tap to view. It opens only once.</string>
+    <!-- The switch in the send preview that makes a photo or video view once. -->
+    <string name="wa_view_once_toggle">View once</string>
+
+    <!-- Disappearing messages (WhatsApp). -->
+    <string name="wa_disappearing_hint">New messages disappear from this chat after this time</string>
+    <string name="wa_default_timer">Default message timer</string>
+    <string name="wa_default_timer_hint">New one-to-one chats start with disappearing messages</string>
+</resources>

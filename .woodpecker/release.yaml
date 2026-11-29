@@ -76,6 +76,7 @@ steps:
         keyAlias=$$KEY_ALIAS
         keyPassword=$$KEY_PASSWORD
         EOF
+      - chmod +x ./gradlew
       - ./gradlew :app:assembleRelease --no-daemon --console=plain
       - rm -f keystore.properties keys/estuary-release.jks
       # Check the APK is signed with the release key, then name it after the version.

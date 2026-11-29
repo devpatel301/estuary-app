@@ -1,6 +1,11 @@
 package chat.estuary.ui.settings
 
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.Switch
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -53,6 +58,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -147,6 +153,7 @@ fun SettingsScreen(
     onOpenPrivacy: (accountId: String, network: NetworkKind) -> Unit = { _, _ -> },
     onOpenStarred: () -> Unit = {},
     onOpenAbout: () -> Unit = {},
+    onOpenPreferences: () -> Unit = {},
 ) {
     val viewModel = coreViewModel { SettingsViewModel(it) }
     val accounts by viewModel.accounts.collectAsStateWithLifecycle()
@@ -219,6 +226,13 @@ fun SettingsScreen(
                     modifier = Modifier.clickable(onClick = onOpenStarred),
                 )
                 ListItem(
+                    headlineContent = { Text(stringResource(R.string.preferences_title)) },
+                    supportingContent = { Text(stringResource(R.string.preferences_summary)) },
+                    leadingContent = { Icon(Icons.Default.Settings, contentDescription = null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable(onClick = onOpenPreferences),
+                )
+                ListItem(
                     headlineContent = { Text(stringResource(R.string.about_title)) },
                     supportingContent = { Text(stringResource(R.string.about_summary)) },
                     leadingContent = { Icon(Icons.Default.Info, contentDescription = null) },
@@ -277,6 +291,30 @@ fun SettingsScreen(
     }
 }
 
+/** Names from the phone's contacts for WhatsApp people: asks for the contacts permission. */
+@Composable
+internal fun PhoneContactsRow() {
+    val app = LocalContext.current.applicationContext as EstuaryApplication
+    val enabled by app.phonebook.enabled.collectAsStateWithLifecycle()
+    var permitted by remember { mutableStateOf(app.phonebook.hasPermission()) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        permitted = granted
+        if (granted) app.phonebook.setEnabled(true)
+    }
+    val on = enabled && permitted
+    val toggle = { value: Boolean ->
+        if (value && !permitted) ask.launch(Manifest.permission.READ_CONTACTS) else app.phonebook.setEnabled(value)
+    }
+    ListItem(
+        headlineContent = { Text(stringResource(R.string.settings_phone_contacts)) },
+        supportingContent = { Text(stringResource(R.string.settings_phone_contacts_summary)) },
+        leadingContent = { Icon(Icons.Default.Person, contentDescription = null) },
+        trailingContent = { Switch(checked = on, onCheckedChange = toggle) },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        modifier = Modifier.clickable { toggle(!on) },
+    )
+}
+
 /** An account in one line (avatar, name, network and status); tap to show details and actions. */
 @Composable
 private fun AccountRow(
@@ -292,6 +330,15 @@ private fun AccountRow(
     onPrivacy: () -> Unit = {},
 ) {
     val chevron by animateFloatAsState(if (expanded) 180f else 0f, label = "chevron")
+    val app = LocalContext.current.applicationContext as EstuaryApplication
+    // The user's own picture on this account.
+    val ownAvatar by produceState<String?>(null, account.id, account.displayName) {
+        value = try {
+            app.core.get().ownProfile(account.id).avatarUrl
+        } catch (_: CoreException) {
+            null
+        }
+    }
     Column {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -305,6 +352,8 @@ private fun AccountRow(
                 id = account.userId,
                 size = 44.dp,
                 network = account.network,
+                avatarUrl = ownAvatar,
+                accountId = account.id,
             )
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
@@ -421,7 +470,7 @@ private fun StatusDot(connection: ConnectionState) {
 }
 
 @Composable
-private fun SettingsCard(content: @Composable () -> Unit) {
+internal fun SettingsCard(content: @Composable () -> Unit) {
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -438,7 +487,7 @@ private fun signOutLabel(network: NetworkKind): String = when (network) {
 }
 
 @Composable
-private fun SectionTitle(text: String) {
+internal fun SectionTitle(text: String) {
     Text(
         text,
         style = MaterialTheme.typography.titleSmall,

@@ -104,6 +104,19 @@ fun ChatTimeline.typingFlow(): Flow<List<String>> = callbackFlow {
     awaitClose { handle.cancel(); handle.close() }
 }
 
+/**
+ * The chat's pinned messages (oldest pin first): now, then again whenever they change. Matrix
+ * follows changes live; other networks emit once (read [ChatTimeline.pinned] again after a pin).
+ */
+fun ChatTimeline.pinnedFlow(): Flow<List<PinnedMessage>> = callbackFlow {
+    val handle = subscribePinned(object : PinnedListener {
+        override fun onPinned(pinned: List<PinnedMessage>) {
+            trySend(pinned)
+        }
+    })
+    awaitClose { handle.cancel(); handle.close() }
+}.conflate()
+
 /** The timeline's items (oldest first), re-emitted after every batch of diffs. */
 fun ChatTimeline.itemsFlow(): Flow<List<TimelineItem>> = callbackFlow {
     val items = ArrayList<TimelineItem>()

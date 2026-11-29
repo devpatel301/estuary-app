@@ -12,13 +12,13 @@ use std::sync::Arc;
 
 use whatsapp_rust::{
     Jid,
-    prelude::{Event, wa},
+    prelude::{Event, MessageExt, wa},
     wacore_binary::JidExt,
 };
 
 use super::{
     convert::{self, Incoming, is_supported_chat, media_reference},
-    messages::{ImportedChat, MessageStore, NewMessage, Status, StoredReply},
+    messages::{ImportedChat, MessageStore, NewMessage, Status, StoredReply, looks_like_number},
 };
 use crate::error::CoreError;
 
@@ -118,11 +118,26 @@ fn conversation_to_chat(conversation: &wa::Conversation, own_id: &str) -> Option
     if forms.is_empty() {
         return None;
     }
-    let name = conversation
-        .name
-        .clone()
-        .or_else(|| conversation.display_name.clone())
-        .filter(|name| !name.is_empty());
+    let clean = |name: &Option<String>| {
+        name.as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(ToOwned::to_owned)
+    };
+    // For a person, `displayName` is often their phone number, partly hidden: not a name. A
+    // number is shown from the phone number itself when it's known.
+    let (name, push_name) = if is_group {
+        (
+            clean(&conversation.name).or_else(|| clean(&conversation.display_name)),
+            None,
+        )
+    } else {
+        let person = |name: &Option<String>| clean(name).filter(|name| !looks_like_number(name));
+        (
+            person(&conversation.name),
+            person(&conversation.display_name),
+        )
+    };
     let wire_chat = wire_chat.to_string();
 
     let mut messages: Vec<NewMessage> = conversation
@@ -133,6 +148,14 @@ fn conversation_to_chat(conversation: &wa::Conversation, own_id: &str) -> Option
         .collect();
     messages.sort_by_key(|m| std::cmp::Reverse(m.timestamp_ms));
     messages.truncate(MAX_MESSAGES_PER_CHAT);
+    let kept: std::collections::HashSet<&str> = messages.iter().map(|m| m.id.as_str()).collect();
+    let expiries = conversation
+        .messages
+        .iter()
+        .filter_map(|m| m.message.as_option())
+        .filter_map(expiry)
+        .filter(|(id, _)| kept.contains(id.as_str()))
+        .collect();
 
     let last_activity_ms = conversation
         .conversation_timestamp
@@ -144,13 +167,53 @@ fn conversation_to_chat(conversation: &wa::Conversation, own_id: &str) -> Option
     Some(ImportedChat {
         forms,
         name,
+        push_name,
         is_group,
         last_activity_ms,
         unread_count: conversation.unread_count.unwrap_or(0),
         pinned: conversation.pinned.is_some_and(|pinned| pinned > 0),
         archived: conversation.archived.unwrap_or(false),
         messages,
+        // No timer given: off, as of when it was last set (if ever).
+        timer: Some((
+            conversation.ephemeral_expiration.unwrap_or(0),
+            conversation
+                .ephemeral_setting_timestamp
+                .unwrap_or(0)
+                .saturating_mul(1000),
+        )),
+        expiries,
     })
+}
+
+/// When a message from history disappears, if it does: `(id, Unix ms)`.
+fn expiry(info: &wa::WebMessageInfo) -> Option<(String, i64)> {
+    let id = info
+        .key
+        .as_option()?
+        .id
+        .clone()
+        .filter(|id| !id.is_empty())?;
+    let sent = i64::try_from(info.message_timestamp?).ok()?;
+    let at = match info.ephemeral_expiration_timestamp.filter(|at| *at > 0) {
+        Some(at) => i64::try_from(at).ok()?,
+        None => {
+            let seconds = info.ephemeral_duration.filter(|s| *s > 0).or_else(|| {
+                info.message
+                    .as_option()?
+                    .get_base_message()
+                    .get_ephemeral_expiration()
+            })?;
+            let start = info
+                .ephemeral_start_timestamp
+                .and_then(|t| i64::try_from(t).ok())
+                .filter(|t| *t > 0)
+                .unwrap_or(sent);
+            start.saturating_add(i64::from(seconds))
+        }
+    };
+    // Seconds, though a value this big can only be milliseconds.
+    Some((id, if at > 100_000_000_000 { at } else { at * 1000 }))
 }
 
 /// One stored message, with `chat` left for the import to fill in and `sender` holding the
@@ -169,6 +232,7 @@ fn history_message(
     let Incoming::New(body) = convert::incoming(message) else {
         return None;
     };
+    let body = super::view_once::mark_own(body, from_me);
     let timestamp_ms = i64::try_from(info.message_timestamp?).ok()? * 1000;
     let wire_sender = if from_me {
         own_id.to_owned()
@@ -211,5 +275,6 @@ fn history_message(
             from_me: false,
             body: quote.body,
         }),
+        forwarded: super::message_info::forwarding_score(message),
     })
 }

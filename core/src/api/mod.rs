@@ -7,12 +7,16 @@
 //!   trait) and gets back a [`TaskHandle`] that stops the stream. Kotlin adapts this into a `Flow`.
 //! - Only the unified types in [`types`] cross the boundary, never backend types.
 
+pub(crate) mod chat_info;
 mod matrix_login;
+mod media_extra;
+pub(crate) mod references_extra;
 mod security;
 mod space;
 mod task;
 mod timeline;
 pub mod types;
+mod whatsapp_extra;
 mod whatsapp_link;
 
 use std::{
@@ -407,6 +411,53 @@ impl EstuaryCore {
         Ok(MatrixSecurity::new(matrix.client().clone()))
     }
 
+    /// The room a Matrix link points at (`room`: its ID or alias; `via`: servers from the link),
+    /// to show the link by name; with `event_id` (a link to a message), also the message's sender
+    /// and start when the user can read it. May ask the server about rooms the user isn't in.
+    pub async fn matrix_room_reference(
+        &self,
+        account_id: String,
+        room: String,
+        event_id: Option<String>,
+        via: Vec<String>,
+    ) -> Result<types::RoomReference, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            let network = shared.accounts.get(&account_id)?;
+            crate::networks::matrix::references::room(&*network, &room, event_id.as_deref(), &via)
+                .await
+        })
+        .await
+    }
+
+    /// The person a Matrix link points at, as they appear in `chat` (where the link was sent).
+    pub async fn matrix_person_reference(
+        &self,
+        chat: ChatRef,
+        user_id: String,
+    ) -> Result<types::PersonReference, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            let network = shared.accounts.get(&chat.account_id)?;
+            crate::networks::matrix::references::person(&*network, &chat.id, &user_id).await
+        })
+        .await
+    }
+
+    /// A `matrix.to` link to message `event_id` of a Matrix chat, for sharing ("Copy link").
+    pub async fn matrix_message_link(
+        &self,
+        chat: ChatRef,
+        event_id: String,
+    ) -> Result<String, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            let network = shared.accounts.get(&chat.account_id)?;
+            crate::networks::matrix::references::message_link(&*network, &chat.id, &event_id).await
+        })
+        .await
+    }
+
     /// Tells `listener` whenever another session of a Matrix account asks to verify this
     /// device.
     pub fn subscribe_verification_requests(
@@ -477,42 +528,30 @@ impl EstuaryCore {
         account_id: String,
         avatar: String,
     ) -> Result<Option<String>, CoreError> {
-        const FRESH: Duration = Duration::from_secs(24 * 60 * 60);
+        cached_avatar(self.shared.clone(), account_id, avatar, false).await
+    }
+
+    /// The avatar `avatar` at full size (a file path), for viewing it on its own; `None` if
+    /// there is none.
+    pub async fn load_full_avatar(
+        &self,
+        account_id: String,
+        avatar: String,
+    ) -> Result<Option<String>, CoreError> {
+        cached_avatar(self.shared.clone(), account_id, avatar, true).await
+    }
+
+    /// Forgets the cached copies of avatar `avatar` (it changed), so the next load fetches it.
+    pub async fn forget_avatar(&self, account_id: String, avatar: String) -> Result<(), CoreError> {
         let shared = self.shared.clone();
         runtime::run(async move {
             let dir = shared.cache_dir.join("avatars").join(&account_id);
-            let path = dir.join(cache_name(&avatar));
-            let none = path.with_extension("none");
-            let age = |p: &std::path::Path| {
-                std::fs::metadata(p)
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|t| t.elapsed().ok())
-            };
-            if age(&path).is_some_and(|a| a < FRESH) {
-                return Ok(Some(path.to_string_lossy().into_owned()));
+            for full in [false, true] {
+                let path = dir.join(avatar_file(&avatar, full));
+                let _ = tokio::fs::remove_file(&path).await;
+                let _ = tokio::fs::remove_file(path.with_extension("none")).await;
             }
-            if age(&none).is_some_and(|a| a < FRESH) {
-                return Ok(None);
-            }
-            match shared.accounts.get(&account_id)?.load_avatar(&avatar).await {
-                Ok(Some(bytes)) => {
-                    write_file(&dir, &path, &bytes).await?;
-                    let _ = tokio::fs::remove_file(&none).await;
-                    Ok(Some(path.to_string_lossy().into_owned()))
-                }
-                Ok(None) => {
-                    write_file(&dir, &none, &[]).await?;
-                    let _ = tokio::fs::remove_file(&path).await;
-                    Ok(None)
-                }
-                // Offline or rate-limited: an older picture is better than none.
-                Err(e) if age(&path).is_some() => {
-                    tracing::debug!("avatar refresh failed: {e}");
-                    Ok(Some(path.to_string_lossy().into_owned()))
-                }
-                Err(e) => Err(e),
-            }
+            Ok(())
         })
         .await
     }
@@ -663,6 +702,22 @@ impl EstuaryCore {
                 .get(&chat.account_id)?
                 .set_marked_unread(&chat.id, unread)
                 .await
+        })
+        .await
+    }
+
+    /// Names from the phone's contacts, for WhatsApp people: replaces the ones given before
+    /// (empty forgets them). They stay on the device.
+    pub async fn set_phonebook(
+        &self,
+        entries: Vec<types::PhonebookEntry>,
+    ) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            for network in shared.accounts.list() {
+                network.set_phonebook(&entries).await?;
+            }
+            Ok(())
         })
         .await
     }
@@ -1140,6 +1195,68 @@ impl EstuaryCore {
 }
 
 /// A file name for a cache key.
+/// An avatar from the disk cache (fresh for a day), else fetched and cached: a file path, or
+/// `None` if there is no picture.
+async fn cached_avatar(
+    shared: Arc<Shared>,
+    account_id: String,
+    avatar: String,
+    full: bool,
+) -> Result<Option<String>, CoreError> {
+    const FRESH: Duration = Duration::from_secs(24 * 60 * 60);
+    runtime::run(async move {
+        let dir = shared.cache_dir.join("avatars").join(&account_id);
+        let path = dir.join(avatar_file(&avatar, full));
+        let none = path.with_extension("none");
+        let age = |p: &std::path::Path| {
+            std::fs::metadata(p)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+        };
+        if age(&path).is_some_and(|a| a < FRESH) {
+            return Ok(Some(path.to_string_lossy().into_owned()));
+        }
+        if age(&none).is_some_and(|a| a < FRESH) {
+            return Ok(None);
+        }
+        let network = shared.accounts.get(&account_id)?;
+        let loaded = if full {
+            network.load_full_avatar(&avatar).await
+        } else {
+            network.load_avatar(&avatar).await
+        };
+        match loaded {
+            Ok(Some(bytes)) => {
+                write_file(&dir, &path, &bytes).await?;
+                let _ = tokio::fs::remove_file(&none).await;
+                Ok(Some(path.to_string_lossy().into_owned()))
+            }
+            Ok(None) => {
+                write_file(&dir, &none, &[]).await?;
+                let _ = tokio::fs::remove_file(&path).await;
+                Ok(None)
+            }
+            // Offline or rate-limited: an older picture is better than none.
+            Err(e) if age(&path).is_some() => {
+                tracing::debug!("avatar refresh failed: {e}");
+                Ok(Some(path.to_string_lossy().into_owned()))
+            }
+            Err(e) => Err(e),
+        }
+    })
+    .await
+}
+
+/// The cache file of an avatar: the small one, or the full-size one.
+fn avatar_file(avatar: &str, full: bool) -> String {
+    if full {
+        format!("full-{}", cache_name(avatar))
+    } else {
+        cache_name(avatar)
+    }
+}
+
 fn cache_name(key: &str) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(key.as_bytes())

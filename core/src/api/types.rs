@@ -213,6 +213,8 @@ pub struct TimelineEvent {
     /// The link preview the sender attached (WhatsApp). Matrix previews come from
     /// [`crate::api::EstuaryCore::link_preview`].
     pub link_preview: Option<LinkPreview>,
+    /// The sender forwarded it from another chat (shown as "Forwarded").
+    pub is_forwarded: bool,
 }
 
 /// A thread's summary on its first message.
@@ -225,6 +227,10 @@ pub struct ThreadInfo {
 
 /// Someone mentioned in a message being sent: their id and the text standing for them in the
 /// body (e.g. "@Alice").
+///
+/// On Matrix, `user_id` can also be a room (`#alias:server` or `!id`; `text` e.g. "#Room
+/// name"), sent as a link to it but not as a mention, or a custom emoji's `mxc://` URL (`text`
+/// its ":shortcode:"), sent as the image.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct Mention {
     pub user_id: String,
@@ -534,8 +540,18 @@ pub struct ReactionGroup {
     pub count: u32,
     /// Names of who reacted.
     pub senders: Vec<String>,
+    /// Who reacted, in the same order as `senders`.
+    pub reactors: Vec<Reactor>,
     /// The user is one of them.
     pub is_own: bool,
+}
+
+/// Someone who reacted.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Reactor {
+    pub user_id: String,
+    pub name: String,
+    pub avatar_url: Option<String>,
 }
 
 /// Told who else is typing in a chat (names), whenever it changes.
@@ -544,11 +560,18 @@ pub trait TypingListener: Send + Sync {
     fn on_typing(&self, names: Vec<String>);
 }
 
+/// Told a chat's pinned messages (oldest pin first), whenever they change.
+#[uniffi::export(foreign)]
+pub trait PinnedListener: Send + Sync {
+    fn on_pinned(&self, pinned: Vec<PinnedMessage>);
+}
+
 /// Someone who has read up to a message.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ReadReceipt {
     pub user_id: String,
     pub name: Option<String>,
+    pub avatar_url: Option<String>,
     pub timestamp_ms: Option<u64>,
 }
 
@@ -634,6 +657,14 @@ pub struct LinkPreview {
     pub image: Option<Vec<u8>>,
 }
 
+/// One number from the phone's contacts.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PhonebookEntry {
+    /// International format: "+" and digits ("+919876543210").
+    pub number: String,
+    pub name: String,
+}
+
 /// What others learn about the user on one account.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct AccountPrefs {
@@ -698,6 +729,35 @@ pub struct UserInfo {
     /// Matrix power level there.
     pub level: Option<i64>,
     pub is_blocked: bool,
+}
+
+/// The room a Matrix link points at (or the room of the message it points at), to show the link
+/// by name like other Matrix clients do. Unknown fields are `None`, e.g. for a private room the
+/// user is not in.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct RoomReference {
+    /// The room's ID (for a link with an alias: once resolved).
+    pub room_id: Option<String>,
+    pub name: Option<String>,
+    /// For `load_avatar`.
+    pub avatar_url: Option<String>,
+    /// The user is in the room (opening it won't join it).
+    pub is_joined: bool,
+    /// For a link to a message the user can read: who sent it and how it starts.
+    pub sender_id: Option<String>,
+    pub sender_name: Option<String>,
+    pub sender_avatar_url: Option<String>,
+    pub excerpt: Option<String>,
+}
+
+/// The person a Matrix link points at, as they appear in the chat the link was sent in (or as
+/// their profile says).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PersonReference {
+    pub user_id: String,
+    pub name: Option<String>,
+    /// For `load_avatar`.
+    pub avatar_url: Option<String>,
 }
 
 /// Someone the user blocked (Matrix: ignores).
@@ -829,6 +889,13 @@ pub struct MediaUpload {
     /// Event id of the message this replies to.
     #[uniffi(default = None)]
     pub reply_to: Option<String>,
+    /// A file forwarded from another chat, to be marked "Forwarded" (WhatsApp shows it
+    /// natively; on Matrix only Estuary does).
+    #[uniffi(default = false)]
+    pub forwarded: bool,
+    /// WhatsApp: a photo or video the recipient can open only once.
+    #[uniffi(default = false)]
+    pub view_once: bool,
 }
 
 /// A poll's answers and votes.
@@ -872,6 +939,17 @@ pub struct MediaInfo {
     pub is_voice: bool,
     /// Loudness samples of a voice message, 0.0 to 1.0.
     pub waveform: Vec<f32>,
+    /// A round video note (WhatsApp), shown as a circle.
+    #[serde(default)]
+    pub is_round: bool,
+    /// A video that plays like a GIF: looping, muted, without controls (WhatsApp sends GIFs as
+    /// such videos).
+    #[serde(default)]
+    #[uniffi(default = false)]
+    pub is_gif: bool,
+    /// Can be opened only once (WhatsApp "view once").
+    #[serde(default)]
+    pub view_once: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, uniffi::Enum)]
@@ -1230,10 +1308,15 @@ pub enum IdentityResetAuth {
 pub struct IncomingMessage {
     pub chat: ChatRef,
     pub chat_name: String,
+    /// The chat's picture (an `avatar_url` for `load_avatar`); for a direct chat without one, the
+    /// other person's.
+    pub chat_avatar: Option<String>,
     pub is_direct: bool,
     pub event_id: String,
     pub sender_id: String,
     pub sender_name: Option<String>,
+    /// The sender's picture (an `avatar_url` for `load_avatar`).
+    pub sender_avatar: Option<String>,
     pub body: MessageBody,
     pub timestamp_ms: u64,
     /// Mentions the user (or matches a keyword).
