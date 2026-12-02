@@ -5,7 +5,21 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.border
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.KeyboardActionHandler
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.focus.onFocusChanged
 import java.util.Locale
@@ -112,29 +126,125 @@ private fun emojiName(emoji: String): String {
         .lowercase()
 }
 
-/** Whether every word typed appears in [EmojiItem.name]. */
-private fun EmojiItem.matches(words: List<String>) = words.all { it in name }
+/** A word typed in the search, as the forms it may take in emoji names. */
+private class SearchTerm(val forms: List<String>)
 
-/** The search box over emoji (and custom emoji). */
+/**
+ * The words of [search] as [SearchTerm]s: each word without endings ("smile" and "smiley" find
+ * "smiling", "hearts" finds "heart"), plus a few everyday words Unicode names don't use ("lol",
+ * "thanks", "happy").
+ */
+private fun searchTerms(search: String): List<SearchTerm> =
+    search.split(' ').filter(String::isNotEmpty).map { word ->
+        val stem = stem(word)
+        SearchTerm((listOf(stem) + ALIASES[word].orEmpty() + ALIASES[stem].orEmpty()).distinct())
+    }
+
+/** [word] without its endings, keeping at least three letters. */
+private fun stem(word: String): String {
+    var stem = word
+    while (true) {
+        val suffix = SUFFIXES.firstOrNull { stem.endsWith(it) && stem.length - it.length >= 3 } ?: return stem
+        stem = stem.dropLast(suffix.length)
+    }
+}
+
+private val SUFFIXES = listOf("ing", "ies", "es", "ed", "s", "e", "y")
+
+/** Everyday words (or their stems) and the words emoji names use for them. */
+private val ALIASES = mapOf(
+    "lol" to listOf("tears of joy", "rolling on the floor"),
+    "haha" to listOf("tears of joy", "grinning"),
+    "laugh" to listOf("tears of joy", "grinning squinting"),
+    "happ" to listOf("smiling", "grinning"),
+    "sad" to listOf("frowning", "crying", "disappointed", "pensive"),
+    "angry" to listOf("pouting", "steam"),
+    "love" to listOf("heart", "kiss"),
+    "thank" to listOf("folded hands"),
+    "pray" to listOf("folded hands"),
+    "please" to listOf("folded hands", "pleading"),
+    "ok" to listOf("ok hand", "thumbs up"),
+    "yes" to listOf("thumbs up", "check mark"),
+    "like" to listOf("thumbs up"),
+    "cool" to listOf("sunglasses"),
+    "wow" to listOf("astonished", "open mouth"),
+    "shock" to listOf("astonished", "screaming"),
+    "party" to listOf("confetti"),
+    "celebrat" to listOf("party", "confetti"),
+    "clap" to listOf("clapping"),
+    "sleep" to listOf("zzz"),
+    "sick" to listOf("thermometer", "nauseated", "vomiting", "medical mask"),
+    "money" to listOf("dollar"),
+    "100" to listOf("hundred points"),
+)
+
+/** Whether every typed word appears (in one of its forms) in [EmojiItem.name]. */
+private fun EmojiItem.matches(terms: List<SearchTerm>) = terms.all { term -> term.forms.any { it in name } }
+
+/** How long typing must pause before the search runs (swipe-typing sends many changes). */
+private const val SEARCH_DELAY_MS = 200L
+
+/**
+ * The search box over emoji (and custom emoji), as slim as the message field. [onQueryChange] gets
+ * the text once typing pauses ([SEARCH_DELAY_MS]); clearing it is passed on at once. The box keeps
+ * its own text, so typing (and swipe-typing) never waits for the results.
+ */
 @Composable
 fun EmojiSearchField(query: String, onQueryChange: (String) -> Unit, modifier: Modifier = Modifier, onFocusChange: (Boolean) -> Unit = {}) {
-    OutlinedTextField(
-        value = query,
-        onValueChange = onQueryChange,
-        placeholder = { Text(stringResource(R.string.emoji_search)) },
-        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-        trailingIcon = if (query.isNotEmpty()) {
-            { IconButton(onClick = { onQueryChange("") }) { Icon(Icons.Default.Close, stringResource(R.string.emoji_search_clear)) } }
-        } else {
-            null
-        },
-        singleLine = true,
-        shape = RoundedCornerShape(24.dp),
+    val state = rememberTextFieldState(query)
+    val currentOnQueryChange by rememberUpdatedState(onQueryChange)
+    LaunchedEffect(state) {
+        snapshotFlow { state.text.toString() }.collectLatest { text ->
+            if (text.isNotBlank()) delay(SEARCH_DELAY_MS)
+            currentOnQueryChange(text)
+        }
+    }
+    val colors = MaterialTheme.colorScheme
+    val keyboard = LocalSoftwareKeyboardController.current
+    BasicTextField(
+        state = state,
+        textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
+        cursorBrush = SolidColor(colors.primary),
+        lineLimits = TextFieldLineLimits.SingleLine,
+        // The keyboard's search key: done typing, the keyboard goes and the results stay.
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        onKeyboardAction = KeyboardActionHandler { keyboard?.hide() },
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 4.dp)
-            .heightIn(min = 48.dp)
             .onFocusChanged { onFocusChange(it.isFocused) },
+        decorator = { field ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .heightIn(min = 40.dp)
+                    .border(1.dp, colors.outlineVariant, RoundedCornerShape(20.dp))
+                    .padding(start = 12.dp, end = 4.dp),
+            ) {
+                Icon(Icons.Default.Search, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
+                    if (state.text.isEmpty()) {
+                        Text(
+                            stringResource(R.string.emoji_search),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                    field()
+                }
+                if (state.text.isNotEmpty()) {
+                    IconButton(onClick = { state.clearText() }, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            Icons.Default.Close,
+                            stringResource(R.string.emoji_search_clear),
+                            tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        },
     )
 }
 
@@ -194,6 +304,11 @@ class EmojiPrefs(context: Context) {
     fun variant(base: String): String? = prefs.getString("v:$base", null)
 
     fun setVariant(base: String, chosen: String) = prefs.edit { putString("v:$base", chosen) }
+
+    /** Every version chosen so far, by emoji (read once when the picker opens). */
+    fun variants(): Map<String, String> = prefs.all.mapNotNull { (key, value) ->
+        if (key.startsWith("v:") && value is String) key.substring(2) to value else null
+    }.toMap()
 
     /** The default skin tone: 0 for none, else 1 (light) to 5 (dark), an index into [SKIN_TONES] + 1. */
     fun skinTone(): Int = prefs.getInt(KEY_SKIN_TONE, 0).coerceIn(0, SKIN_TONES.size)
@@ -305,6 +420,8 @@ fun EmojiGrid(
     modifier: Modifier = Modifier,
     /** The search, when someone else shows the box (the composer's panel); `null`: a box of its own. */
     query: String? = null,
+    /** The row of category icons (left out while the composer's search has the keyboard up). */
+    showSections: Boolean = true,
 ) {
     val context = LocalContext.current
     var ownQuery by rememberSaveable { mutableStateOf("") }
@@ -314,8 +431,9 @@ fun EmojiGrid(
     // Taken when the grid opens, so it doesn't reshuffle while picking.
     val shownRecent = remember { prefs.recent() }
     val tone = remember { prefs.skinTone() }
-    // Versions chosen in this session (the rest come from prefs).
+    // Versions chosen in this session (the rest come from prefs, read once).
     val chosen = remember { mutableStateMapOf<String, String>() }
+    val saved = remember { prefs.variants() }
     val grid = rememberLazyGridState()
     val scope = rememberCoroutineScope()
     val pick = { emoji: String ->
@@ -338,6 +456,24 @@ fun EmojiGrid(
             }
         }
     }
+    // The names searched by come from ICU, a little slow the first time: look them up early, off
+    // the main thread.
+    LaunchedEffect(list) {
+        withContext(Dispatchers.Default) { list.forEach { category -> category.emojis.forEach { it.name } } }
+    }
+    // The search runs off the main thread; the last results stay until the new ones are ready.
+    val found by produceState<List<EmojiItem>?>(null, list, search) {
+        value = if (search.isEmpty()) {
+            null
+        } else {
+            val terms = searchTerms(search)
+            withContext(Dispatchers.Default) {
+                list.asSequence().flatMap { it.emojis }.filter { it.matches(terms) }.take(MAX_RESULTS).toList()
+            }
+        }
+    }
+    // The default-tone version of each emoji, worked out once.
+    val tonedOf = remember(list, tone) { HashMap<EmojiItem, String>() }
     // Where each section starts in the grid (its title), for the icons.
     val sections = remember(list, shownRecent) {
         var index = 0
@@ -356,16 +492,15 @@ fun EmojiGrid(
         derivedStateOf { sections.indexOfLast { it.third <= grid.firstVisibleItemIndex }.coerceAtLeast(0) }
     }
     val colors = MaterialTheme.colorScheme
-    val shownOf = { item: EmojiItem -> chosen[item.emoji] ?: prefs.variant(item.emoji) ?: toned(item, tone) ?: item.emoji }
+    val shownOf = { item: EmojiItem ->
+        chosen[item.emoji] ?: saved[item.emoji] ?: tonedOf.getOrPut(item) { toned(item, tone) ?: item.emoji }
+    }
     Column(modifier) {
         if (query == null) EmojiSearchField(ownQuery, { ownQuery = it })
         if (search.isNotEmpty()) {
             // Search results instead of the categories.
-            val words = search.split(' ').filter(String::isNotEmpty)
-            val found = remember(list, search) {
-                list.asSequence().flatMap { it.emojis }.filter { it.matches(words) }.take(MAX_RESULTS).toList()
-            }
-            if (found.isEmpty()) {
+            val results = found.orEmpty()
+            if (found?.isEmpty() == true) {
                 Text(
                     stringResource(R.string.emoji_search_none),
                     color = colors.onSurfaceVariant,
@@ -377,7 +512,7 @@ fun EmojiGrid(
                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                 modifier = Modifier.weight(1f),
             ) {
-                itemsIndexed(found, key = { i, _ -> "s$i" }) { _, item ->
+                itemsIndexed(results, key = { i, _ -> "s$i" }, contentType = { _, _ -> "emoji" }) { _, item ->
                     EmojiCell(
                         shownOf(item),
                         item.variants,
@@ -392,7 +527,7 @@ fun EmojiGrid(
             }
             return@Column
         }
-        Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) {
+        if (showSections) Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) {
             sections.forEachIndexed { i, (icon, name, start) ->
                 IconButton(onClick = { scope.launch { grid.scrollToItem(start) } }, modifier = Modifier.size(40.dp)) {
                     Icon(
@@ -404,14 +539,14 @@ fun EmojiGrid(
                 }
             }
         }
-        HorizontalDivider()
+        if (showSections) HorizontalDivider()
         LazyVerticalGrid(
             columns = GridCells.Adaptive(44.dp),
             state = grid,
             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
             modifier = Modifier.weight(1f),
         ) {
-            fun title(key: String, @StringRes name: Int) = item(key = key, span = { GridItemSpan(maxLineSpan) }) {
+            fun title(key: String, @StringRes name: Int) = item(key = key, span = { GridItemSpan(maxLineSpan) }, contentType = "title") {
                 Text(
                     stringResource(name),
                     style = MaterialTheme.typography.labelMedium,
@@ -421,7 +556,7 @@ fun EmojiGrid(
             }
             if (shownRecent.isNotEmpty()) {
                 title("recent", PickerR.string.emoji_category_recent)
-                itemsIndexed(shownRecent, key = { i, _ -> "r$i" }) { _, emoji ->
+                itemsIndexed(shownRecent, key = { i, _ -> "r$i" }, contentType = { _, _ -> "emoji" }) { _, emoji ->
                     // Its other versions too (long-press), found through any of its versions.
                     val item = byVersion[emoji]
                     EmojiCell(
@@ -440,10 +575,9 @@ fun EmojiGrid(
             }
             list.forEachIndexed { c, category ->
                 title("c$c", category.name)
-                itemsIndexed(category.emojis, key = { i, _ -> "c$c-$i" }) { _, item ->
-                    val shown = chosen[item.emoji] ?: prefs.variant(item.emoji) ?: toned(item, tone) ?: item.emoji
+                itemsIndexed(category.emojis, key = { i, _ -> "c$c-$i" }, contentType = { _, _ -> "emoji" }) { _, item ->
                     EmojiCell(
-                        shown,
+                        shownOf(item),
                         item.variants,
                         onPick = pick,
                         onVariant = { version ->

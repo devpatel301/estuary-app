@@ -65,6 +65,7 @@ import chat.estuary.core.ChatSummary
 import chat.estuary.core.CoreException
 import chat.estuary.core.EditVersion
 import chat.estuary.core.EventContent
+import chat.estuary.core.ForwardSource
 import chat.estuary.core.InboxQuery
 import chat.estuary.core.MediaUpload
 import chat.estuary.core.Member
@@ -458,7 +459,8 @@ fun ForwardDialog(onDismiss: () -> Unit, onForward: (targets: List<ChatSummary>,
 /**
  * Forwards [events] from [from] to [targets], in the app's scope: texts as new messages (with
  * their formatting), files downloaded and sent again (so it works across accounts and networks).
- * Polls and other kinds are skipped. [markForwarded]: the copies say "Forwarded".
+ * Polls and other kinds are skipped. [markForwarded]: the copies say "Forwarded" (on Matrix also
+ * where they came from, when the original is a Matrix message).
  */
 fun forwardMessages(
     app: EstuaryApplication,
@@ -478,10 +480,11 @@ fun forwardMessages(
             }
             try {
                 for (event in events) {
+                    val source = event.eventId?.let { ForwardSource(chat = from, eventId = it) }
                     when (val body = (event.content as? EventContent.Message)?.body) {
-                        is MessageBody.Text -> timeline.forwardText(body.text, body.html, markForwarded)
-                        is MessageBody.Notice -> timeline.forwardText(body.text, body.html, markForwarded)
-                        is MessageBody.Emote -> timeline.forwardText(body.text, body.html, markForwarded)
+                        is MessageBody.Text -> timeline.forwardText(body.text, body.html, markForwarded, source)
+                        is MessageBody.Notice -> timeline.forwardText(body.text, body.html, markForwarded, source)
+                        is MessageBody.Emote -> timeline.forwardText(body.text, body.html, markForwarded, source)
                         is MessageBody.Media -> {
                             val media = body.media ?: continue
                             val path = core.loadMedia(from.accountId, media.source)
@@ -498,6 +501,7 @@ fun forwardMessages(
                                     isVoice = media.isVoice,
                                     waveform = media.waveform,
                                     forwarded = markForwarded,
+                                    forwardSource = source,
                                 ),
                             )
                         }

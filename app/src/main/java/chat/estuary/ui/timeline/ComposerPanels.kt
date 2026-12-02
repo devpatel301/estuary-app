@@ -74,7 +74,8 @@ fun ComposerEmojiPanel(
             } else if (tab == 1 && recentStickers != null) {
                 RecentStickerGrid(accountId, recentStickers)
             } else {
-                EmojiGrid(onPick = onEmoji, query = query)
+                // While searching, the results get the room the category icons took.
+                EmojiGrid(onPick = onEmoji, query = query, showSections = !searching)
             }
         }
         // While searching, the results sit right above the keyboard; tabs come back after.

@@ -18,9 +18,89 @@ use matrix_sdk_ui::{
 
 use crate::api::types::{
     EventContent, MediaInfo, MediaKind, MembershipChange, MessageBody, PollAnswer, PollInfo,
-    ReactionGroup, Reactor, ReadReceipt, ReplyPreview, SendState, StateChange, TimelineDiff,
-    TimelineEvent, TimelineItem, TimelineItemContent,
+    ReactionGroup, Reactor, ReadReceipt, ReplyChat, ReplyPreview, SendState, StateChange,
+    TimelineDiff, TimelineEvent, TimelineItem, TimelineItemContent,
 };
+
+use super::{
+    forward::{self, Forwarded},
+    private_reply::{self, PrivateReply},
+};
+
+/// A message as Estuary shows it: its body without the fallbacks meant for other clients (a
+/// forward's header, a private reply's quote), whether and where from it was forwarded, and the
+/// message a private reply answers.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Shown {
+    pub(super) body: MessageBody,
+    pub(super) forwarded: Option<Forwarded>,
+    pub(super) private_reply: Option<PrivateReply>,
+}
+
+/// The content of event JSON `json` if it may be a forward or a private reply (a cheap test
+/// first, so most events aren't parsed).
+pub(super) fn special_content(json: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
+    #[derive(serde::Deserialize)]
+    struct Event {
+        content: serde_json::Map<String, serde_json::Value>,
+    }
+    if !forward::may_be_forwarded(json) && !json.contains(private_reply::KEY) {
+        return None;
+    }
+    serde_json::from_str::<Event>(json)
+        .ok()
+        .map(|event| event.content)
+}
+
+/// `body` of a message with content `content` (JSON) as Estuary shows it. An edited message
+/// shows its edit, not a forward's original.
+pub(super) fn shown(
+    content: &serde_json::Map<String, serde_json::Value>,
+    body: MessageBody,
+    edited: bool,
+) -> Shown {
+    let forwarded = forward::parse(content);
+    let body = match forwarded.as_ref().and_then(|f| f.body.clone()) {
+        Some(original) if !edited => original,
+        _ => body,
+    };
+    let private_reply = private_reply::parse(content, &body);
+    let body = private_reply
+        .as_ref()
+        .map_or(body, |reply| reply.body.clone());
+    Shown {
+        body,
+        forwarded,
+        private_reply,
+    }
+}
+
+/// `body` of a message whose content isn't at hand (being sent, or quoted) as Estuary shows it:
+/// without the fallbacks only if they are exactly the ones Estuary (and Extera) write.
+pub(super) fn shown_without_content(body: MessageBody) -> Shown {
+    if let Some(original) = forward::strip_own_fallback(body.clone()) {
+        return Shown {
+            body: original,
+            forwarded: Some(Forwarded {
+                is_msc4553: true,
+                ..Forwarded::default()
+            }),
+            private_reply: None,
+        };
+    }
+    if let Some(reply) = private_reply::parse_own_fallback(&body) {
+        return Shown {
+            body: reply.body.clone(),
+            forwarded: None,
+            private_reply: Some(reply),
+        };
+    }
+    Shown {
+        body,
+        forwarded: None,
+        private_reply: None,
+    }
+}
 
 /// The plain text of a text message (for thread summaries and previews).
 pub(super) fn plain_text(body: &MessageBody) -> Option<String> {
@@ -68,14 +148,28 @@ fn index(i: usize) -> u32 {
     u32::try_from(i).unwrap_or(u32::MAX)
 }
 
-/// People with read receipts or reactions: display name and avatar.
+/// People on screen whose names the timeline items may lack (readers, reactors, senders the
+/// store doesn't know yet): display name and avatar, from the store or the server.
 pub(super) type Names = HashMap<OwnedUserId, Known>;
 
-/// A person's display name (or user ID localpart) and avatar.
-#[derive(Debug, Clone)]
+/// A person's display name (if known) and avatar.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Known {
-    pub(super) name: String,
+    pub(super) name: Option<String>,
     pub(super) avatar: Option<String>,
+}
+
+/// `user`'s name: from `profile` (the timeline's), else `names`.
+fn name_of(profile: &TimelineDetails<Profile>, user: &UserId, names: &Names) -> Option<String> {
+    display_name(profile).or_else(|| names.get(user).and_then(|known| known.name.clone()))
+}
+
+/// `user`'s name as `names` has it, else their user ID's localpart.
+fn name_or_localpart(user: &UserId, names: &Names) -> String {
+    names
+        .get(user)
+        .and_then(|known| known.name.clone())
+        .unwrap_or_else(|| user.localpart().to_owned())
 }
 
 pub(super) fn timeline_diff(
@@ -149,7 +243,7 @@ fn timeline_event(event: &EventTimelineItem, own: Option<&UserId>, names: &Names
         .filter(|(user, _)| own != Some(user.as_ref()))
         .map(|(user, receipt)| ReadReceipt {
             user_id: user.to_string(),
-            name: names.get(user).map(|known| known.name.clone()),
+            name: Some(name_or_localpart(user, names)),
             avatar_url: names.get(user).and_then(|known| known.avatar.clone()),
             timestamp_ms: receipt.ts.map(millis),
         })
@@ -170,9 +264,7 @@ fn timeline_event(event: &EventTimelineItem, own: Option<&UserId>, names: &Names
                 .keys()
                 .map(|user| Reactor {
                     user_id: user.to_string(),
-                    name: names
-                        .get(user)
-                        .map_or_else(|| user.localpart().to_owned(), |known| known.name.clone()),
+                    name: name_or_localpart(user, names),
                     avatar_url: names.get(user).and_then(|known| known.avatar.clone()),
                 })
                 .collect();
@@ -198,7 +290,7 @@ fn timeline_event(event: &EventTimelineItem, own: Option<&UserId>, names: &Names
             crate::api::types::ThreadInfo {
                 replies: summary.num_replies,
                 latest_sender: latest.map(|e| {
-                    display_name(&e.sender_profile)
+                    name_of(&e.sender_profile, &e.sender, names)
                         .unwrap_or_else(|| e.sender.localpart().to_owned())
                 }),
                 latest_text: latest.and_then(|e| match event_content(&e.content) {
@@ -213,53 +305,105 @@ fn timeline_event(event: &EventTimelineItem, own: Option<&UserId>, names: &Names
         SdkContent::MsgLike(m) => m.thread_root.as_ref().map(ToString::to_string),
         _ => None,
     };
+    let is_edited = event.content().as_message().is_some_and(|m| m.is_edited());
+    let content = match event.content() {
+        SdkContent::MsgLike(m) => match &m.kind {
+            MsgLikeKind::Poll(poll) => EventContent::Message {
+                body: poll_body(poll, own, event.is_own(), Some(names)),
+            },
+            _ => event_content(event.content()),
+        },
+        other => event_content(other),
+    };
+    // Forwards and private replies show without their fallbacks. Not what was redacted or can't
+    // be decrypted; stickers (and polls) are only marked as forwarded.
+    let readable = matches!(
+        event.content(),
+        SdkContent::MsgLike(m)
+            if !matches!(m.kind, MsgLikeKind::Redacted | MsgLikeKind::UnableToDecrypt(_))
+    );
+    let special = event
+        .original_json()
+        .filter(|_| readable)
+        .and_then(|raw| special_content(raw.json().get()));
+    let is_message = matches!(
+        event.content(),
+        SdkContent::MsgLike(m) if matches!(m.kind, MsgLikeKind::Message(_))
+    );
+    let (content, forwarded, private_reply) = match content {
+        EventContent::Message { body } if is_message => {
+            let shown = match &special {
+                Some(special) => shown(special, body, is_edited),
+                None if event.is_local_echo() => shown_without_content(body),
+                None => Shown {
+                    body,
+                    forwarded: None,
+                    private_reply: None,
+                },
+            };
+            (
+                EventContent::Message { body: shown.body },
+                shown.forwarded,
+                shown.private_reply,
+            )
+        }
+        other => (other, special.as_ref().and_then(forward::parse), None),
+    };
+    let forwarded = forwarded.as_ref();
+    let private_reply = private_reply.as_ref();
     TimelineEvent {
         thread,
         thread_root,
         local_id: event.transaction_id().map(ToString::to_string),
         link_preview: None,
-        is_forwarded: super::message_info::is_forwarded(event),
+        is_forwarded: forwarded.is_some(),
+        forwarded_from: forwarded.and_then(|f| f.origin.clone()),
         reactions,
-        can_edit: event.is_editable(),
+        // MSC4553: forwards can't be edited.
+        can_edit: event.is_editable() && !forwarded.is_some_and(|f| f.is_msc4553),
         can_delete: event.is_own() && !redacted,
         sender_avatar: match event.sender_profile() {
             TimelineDetails::Ready(profile) => profile.avatar_url.as_ref().map(ToString::to_string),
             _ => None,
-        },
+        }
+        .or_else(|| {
+            names
+                .get(event.sender())
+                .and_then(|known| known.avatar.clone())
+        }),
         event_id: event.event_id().map(ToString::to_string),
         sender_id: event.sender().to_string(),
-        sender_name: display_name(event.sender_profile()),
+        sender_name: name_of(event.sender_profile(), event.sender(), names),
         is_own: event.is_own(),
         timestamp_ms: millis(event.timestamp()),
-        content: match event.content() {
-            SdkContent::MsgLike(m) => match &m.kind {
-                MsgLikeKind::Poll(poll) => EventContent::Message {
-                    body: poll_body(poll, own, event.is_own()),
-                },
-                _ => event_content(event.content()),
-            },
-            other => event_content(other),
-        },
-        is_edited: event.content().as_message().is_some_and(|m| m.is_edited()),
+        content,
+        is_edited,
         send_state,
         in_reply_to: event
             .content()
             .in_reply_to()
-            .map(|reply| reply_preview(&reply, own)),
+            .map(|reply| reply_preview(&reply, own, names))
+            .or_else(|| private_reply.map(|reply| private_reply_preview(reply, own, names))),
         can_reply: event.can_be_replied_to(),
         read_by,
     }
 }
 
-fn reply_preview(reply: &InReplyToDetails, own: Option<&UserId>) -> ReplyPreview {
+fn reply_preview(reply: &InReplyToDetails, own: Option<&UserId>, names: &Names) -> ReplyPreview {
     match &reply.event {
         TimelineDetails::Ready(quoted) => ReplyPreview {
             event_id: reply.event_id.to_string(),
             sender_id: Some(quoted.sender.to_string()),
-            sender_name: display_name(&quoted.sender_profile)
+            sender_name: name_of(&quoted.sender_profile, &quoted.sender, names)
                 .or_else(|| Some(quoted.sender.localpart().to_owned())),
             is_own: own == Some(&*quoted.sender),
-            content: Some(event_content(&quoted.content)),
+            content: Some(match event_content(&quoted.content) {
+                EventContent::Message { body } => EventContent::Message {
+                    body: shown_without_content(body).body,
+                },
+                state => state,
+            }),
+            from_chat: None,
         },
         _ => ReplyPreview {
             event_id: reply.event_id.to_string(),
@@ -267,7 +411,38 @@ fn reply_preview(reply: &InReplyToDetails, own: Option<&UserId>) -> ReplyPreview
             sender_name: None,
             is_own: false,
             content: None,
+            from_chat: None,
         },
+    }
+}
+
+/// The quote of a private reply: the start of the message it answers (from its fallback), in
+/// the other room (named later, see `timeline`).
+fn private_reply_preview(
+    reply: &PrivateReply,
+    own: Option<&UserId>,
+    names: &Names,
+) -> ReplyPreview {
+    let sender = reply
+        .original
+        .sender
+        .as_deref()
+        .and_then(|sender| UserId::parse(sender).ok());
+    ReplyPreview {
+        event_id: reply.original.event_id.clone(),
+        sender_id: reply.original.sender.clone(),
+        sender_name: sender.as_deref().map(|user| name_or_localpart(user, names)),
+        is_own: sender.is_some() && sender.as_deref() == own,
+        content: Some(EventContent::Message {
+            body: MessageBody::Text {
+                text: reply.excerpt.clone().unwrap_or_default(),
+                html: None,
+            },
+        }),
+        from_chat: Some(ReplyChat {
+            id: reply.original.room_id.clone(),
+            name: None,
+        }),
     }
 }
 
@@ -292,14 +467,21 @@ pub(super) fn event_content(content: &SdkContent) -> EventContent {
     }
 }
 
-/// A poll with its answers and votes; `own` marks the user's votes.
+/// A poll with its answers and votes; `own` marks the user's votes. With `names`, each answer
+/// lists who picked it (once the votes may be seen: a disclosed poll, or an ended one).
 pub(super) fn poll_body(
     poll: &matrix_sdk_ui::timeline::PollState,
     own: Option<&UserId>,
     own_poll: bool,
+    names: Option<&Names>,
 ) -> MessageBody {
     let results = poll.results();
     let ended = results.end_time.is_some();
+    let disclosed = matches!(
+        results.kind,
+        matrix_sdk::ruma::events::poll::start::PollKind::Disclosed
+    );
+    let show_voters = disclosed || ended;
     let mut voters = std::collections::HashSet::new();
     let answers = results
         .answers
@@ -315,6 +497,17 @@ pub(super) fn poll_body(
                 votes: votes.map_or(0, |v| u32::try_from(v.len()).unwrap_or(u32::MAX)),
                 is_own_vote: own
                     .is_some_and(|own| votes.is_some_and(|v| v.iter().any(|u| u == own))),
+                voters: match (names, votes) {
+                    (Some(names), Some(votes)) if show_voters => votes
+                        .iter()
+                        .map(|user| Reactor {
+                            user_id: user.to_string(),
+                            name: name_or_localpart(user, names),
+                            avatar_url: names.get(user).and_then(|known| known.avatar.clone()),
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                },
             }
         })
         .collect();
@@ -323,10 +516,7 @@ pub(super) fn poll_body(
         poll: Some(PollInfo {
             answers,
             max_selections: u32::try_from(results.max_selections).unwrap_or(1).max(1),
-            disclosed: matches!(
-                results.kind,
-                matrix_sdk::ruma::events::poll::start::PollKind::Disclosed
-            ),
+            disclosed,
             voters: u32::try_from(voters.len()).unwrap_or(u32::MAX),
             ended,
             can_end: own_poll && !ended,
@@ -522,7 +712,7 @@ fn message_body(kind: &MsgLikeKind) -> MessageBody {
             media.height = uint(content.info.height);
             media_body(MediaKind::Sticker, None, media)
         }
-        MsgLikeKind::Poll(poll) => poll_body(poll, None, false),
+        MsgLikeKind::Poll(poll) => poll_body(poll, None, false, None),
         MsgLikeKind::Redacted => MessageBody::Redacted,
         MsgLikeKind::UnableToDecrypt(_) => MessageBody::UnableToDecrypt,
         MsgLikeKind::Other(other) => MessageBody::Unsupported {

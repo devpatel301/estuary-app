@@ -1,10 +1,19 @@
 package chat.estuary.ui.timeline
 
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.runtime.CompositionLocalProvider
+import chat.estuary.ui.media.LocalMessageGestures
+import chat.estuary.ui.media.MessageGestures
 import android.content.Context
 import androidx.compose.runtime.mutableIntStateOf
 import chat.estuary.core.ImagePack
 import chat.estuary.core.PackImage
-import chat.estuary.notifications.notificationText
+import chat.estuary.ui.emoji.EmojiData
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.material.icons.filled.Edit
@@ -17,9 +26,6 @@ import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.ui.graphics.Color
 import androidx.compose.animation.animateColorAsState
-import android.content.Intent
-import android.content.res.Resources
-import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
@@ -130,9 +136,7 @@ import chat.estuary.core.EventContent
 import chat.estuary.core.MessageBody
 import chat.estuary.core.SendState
 import chat.estuary.core.TimelineEvent
-import chat.estuary.notifications.BubbleResult
 import chat.estuary.notifications.ChatTarget
-import chat.estuary.notifications.NotificationLine
 import chat.estuary.ui.common.InitialsAvatar
 import chat.estuary.privacy.LockedChatGate
 import chat.estuary.ui.common.chatTitleStyle
@@ -399,8 +403,6 @@ private fun TimelineContent(
         )
     }
     val target = remember(chat, name, isDirect) { ChatTarget(chat, name, isDirect) }
-    val scope = rememberCoroutineScope()
-    val bubbleHint = stringResource(R.string.bubble_needs_approval)
 
     // While on screen, the chat gets no notifications and its current one goes away.
     LifecycleResumeEffect(target) {
@@ -517,27 +519,6 @@ private fun TimelineContent(
                             Icon(painterResource(R.drawable.ic_thread), stringResource(R.string.threads_title))
                         }
                     }
-                    if (!inBubble) {
-                        IconButton(onClick = {
-                            val lines = listOfNotNull(state.latest?.toNotificationLine(context.resources))
-                            scope.launch {
-                                val icon = app.notifier.icons.icon(chat.accountId, viewModel.summary.value?.avatarUrl)
-                                when (app.notifier.openBubble(target, lines, icon)) {
-                                    BubbleResult.Shown -> onBack?.invoke()
-                                    BubbleResult.NeedsConversationApproval -> snackbar.showSnackbar(bubbleHint)
-                                    BubbleResult.Blocked -> context.startActivity(
-                                        Intent(Settings.ACTION_APP_NOTIFICATION_BUBBLE_SETTINGS)
-                                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
-                                    )
-                                }
-                            }
-                        }) {
-                            Icon(
-                                painterResource(R.drawable.ic_open_bubble),
-                                stringResource(R.string.timeline_open_bubble),
-                            )
-                        }
-                    }
                 },
             )
             PinnedBar(
@@ -611,9 +592,11 @@ private fun TimelineContent(
         val extras = remember(chat, state.starred) {
             BubbleExtras(chat, state.starred) { event -> profile = Triple(event.senderId, event.senderName, event.senderAvatar) }
         }
+        val openPerson = remember { OpenPerson { id, personName, avatar -> profile = Triple(id, personName, avatar) } }
         androidx.compose.runtime.CompositionLocalProvider(
             LocalMatrixLinks provides matrixLinks,
             LocalBubbleExtras provides extras,
+            LocalOpenPerson provides openPerson,
         ) {
             TimelineList(
                 rows,
@@ -725,7 +708,9 @@ private fun TimelineList(
     var actionsFor by remember { mutableStateOf<TimelineEvent?>(null) }
     var infoFor by remember { mutableStateOf<TimelineEvent?>(null) }
     var viewer by remember { mutableStateOf<ViewerItem?>(null) }
-    viewer?.let { MediaViewer(it, onDismiss = { viewer = null }) }
+    // The message it's from, so the viewer can page through the chat's other photos and videos.
+    var viewerFrom by remember { mutableStateOf<TimelineEvent?>(null) }
+    viewer?.let { MediaViewer(it, onDismiss = { viewer = null }, chat = chat, from = viewerFrom) }
     val sheetApp = LocalContext.current.applicationContext as EstuaryApplication
     actionsFor?.let { event ->
         MessageActionsSheet(
@@ -808,78 +793,152 @@ private fun TimelineList(
         }
     }
 
-    LazyColumn(
-        state = listState,
-        reverseLayout = true,
-        contentPadding = PaddingValues(
-            start = 12.dp,
-            end = 12.dp,
-            top = padding.calculateTopPadding() + 8.dp,
-            bottom = padding.calculateBottomPadding() + 8.dp,
-        ),
-        modifier = Modifier
-            .fillMaxSize()
-            .pointerInput(revealWidth) {
-                detectHorizontalDragGestures(
-                    onDragEnd = { scope.launch { reveal.animateTo(0f) } },
-                    onDragCancel = { scope.launch { reveal.animateTo(0f) } },
-                ) { change, amount ->
-                    change.consume()
-                    val next = (reveal.value + amount).coerceIn(-revealWidth, 0f)
-                    scope.launch { reveal.snapTo(next) }
-                }
-            },
-    ) {
-        items(newestFirst, key = { it.key }, contentType = { it::class }) { row ->
-            when (row) {
-                is TimelineRow.Bubble -> Box(
-                    Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            animateColorAsState(
-                                if (row.event.eventId == highlighted || (row.event.eventId != null && row.event.eventId in state.selected)) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                                } else {
-                                    Color.Transparent
-                                },
-                                label = "highlight",
-                            ).value,
-                        ),
-                ) {
-                    MessageBubble(
-                        row = row,
-                        reveal = { reveal.value },
-                        revealWidth = revealWidth,
-                        onReply = viewModel::startReply,
-                        onQuoteClick = scrollToEvent,
-                        onLongPress = { actionsFor = it },
-                        onToggleReaction = viewModel::toggleReaction,
-                        accountId = chat.accountId,
-                        onOpenMedia = { viewer = it },
-                        onVote = viewModel::vote,
-                        onEndPoll = viewModel::endPoll,
-                        selecting = state.selected.isNotEmpty(),
-                        onToggleSelect = viewModel::toggleSelected,
-                        onOpenThread = if (threadRoot == null && onOpenThread != null) {
-                            { e: TimelineEvent -> e.eventId?.let(onOpenThread) }
-                        } else {
-                            null
-                        },
-                        looks = looks,
-                    )
-                }
-                is TimelineRow.Notice -> CenteredNote(stateChangeText(row.change), chip = looks.onWallpaper)
-                is TimelineRow.DateDivider -> DateChip(formatDateDivider(row.timestampMs))
-                is TimelineRow.ReadMarker -> ReadMarker()
-                is TimelineRow.Start -> CenteredNote(stringResource(R.string.timeline_start), chip = looks.onWallpaper)
+    // Opening a chat with unread messages: start at the first of them, with the "new messages"
+    // divider near the top (Settings › Preferences › Open at first unread message). Older messages
+    // load until the divider is there, a few pages at most.
+    val jumpToUnread = remember { app.prefs.current.jumpToUnread && threadRoot == null }
+    var unreadJumpDone by rememberSaveable(chat.accountId, chat.id) { mutableStateOf(!jumpToUnread) }
+    var unreadPages by remember { mutableIntStateOf(0) }
+    LaunchedEffect(unreadJumpDone, rows.size, state.reachedStart, state.paginating) {
+        if (unreadJumpDone || rows.isEmpty()) return@LaunchedEffect
+        // A message to show (a search result, a link) goes first.
+        if (focus?.first == chat || viewModel.unreadWhenOpened() == 0) {
+            unreadJumpDone = true
+            return@LaunchedEffect
+        }
+        val index = newestFirst.indexOfFirst { it is TimelineRow.ReadMarker }
+        when {
+            index >= 0 -> {
+                unreadJumpDone = true
+                listState.scrollToItem(index, -(listState.layoutInfo.viewportSize.height * 3 / 4))
+            }
+            state.reachedStart || unreadPages >= MAX_UNREAD_PAGES -> unreadJumpDone = true
+            !state.paginating -> {
+                unreadPages++
+                viewModel.loadOlder()
             }
         }
-        if (state.paginating) {
-            item(key = "paginating") {
-                Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+    }
+
+    // Scrolled up: a button back to the newest message, with how many came in meanwhile.
+    val awayFromLatest by remember { derivedStateOf { listState.firstVisibleItemIndex > 2 } }
+    var newWhileAway by remember { mutableIntStateOf(0) }
+    LaunchedEffect(newest?.key) {
+        val fromOthers = (newest as? TimelineRow.Bubble)?.event?.isOwn == false
+        if (fromOthers && listState.firstVisibleItemIndex > 2) newWhileAway++
+    }
+    LaunchedEffect(awayFromLatest) { if (!awayFromLatest) newWhileAway = 0 }
+
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            reverseLayout = true,
+            contentPadding = PaddingValues(
+                start = 12.dp,
+                end = 12.dp,
+                top = padding.calculateTopPadding() + 8.dp,
+                bottom = padding.calculateBottomPadding() + 8.dp,
+            ),
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(revealWidth) {
+                    detectHorizontalDragGestures(
+                        onDragEnd = { scope.launch { reveal.animateTo(0f) } },
+                        onDragCancel = { scope.launch { reveal.animateTo(0f) } },
+                    ) { change, amount ->
+                        change.consume()
+                        val next = (reveal.value + amount).coerceIn(-revealWidth, 0f)
+                        scope.launch { reveal.snapTo(next) }
+                    }
+                },
+        ) {
+            items(newestFirst, key = { it.key }, contentType = { it::class }) { row ->
+                when (row) {
+                    is TimelineRow.Bubble -> Box(
+                        Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                animateColorAsState(
+                                    if (row.event.eventId == highlighted || (row.event.eventId != null && row.event.eventId in state.selected)) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                    } else {
+                                        Color.Transparent
+                                    },
+                                    label = "highlight",
+                                ).value,
+                            ),
+                    ) {
+                        MessageBubble(
+                            row = row,
+                            reveal = { reveal.value },
+                            revealWidth = revealWidth,
+                            onReply = viewModel::startReply,
+                            onQuoteClick = scrollToEvent,
+                            onLongPress = { actionsFor = it },
+                            onToggleReaction = viewModel::toggleReaction,
+                            accountId = chat.accountId,
+                            onOpenMedia = {
+                                viewerFrom = row.event
+                                viewer = it
+                            },
+                            onVote = viewModel::vote,
+                            onEndPoll = viewModel::endPoll,
+                            selecting = state.selected.isNotEmpty(),
+                            onToggleSelect = viewModel::toggleSelected,
+                            onOpenThread = if (threadRoot == null && onOpenThread != null) {
+                                { e: TimelineEvent -> e.eventId?.let(onOpenThread) }
+                            } else {
+                                null
+                            },
+                            looks = looks,
+                        )
+                    }
+                    is TimelineRow.Notice -> CenteredNote(stateChangeText(row.change), chip = looks.onWallpaper)
+                    is TimelineRow.DateDivider -> DateChip(formatDateDivider(row.timestampMs))
+                    is TimelineRow.ReadMarker -> ReadMarker()
+                    is TimelineRow.Start -> CenteredNote(stringResource(R.string.timeline_start), chip = looks.onWallpaper)
                 }
             }
+            if (state.paginating) {
+                item(key = "paginating") {
+                    Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                    }
+                }
+            }
+        }
+        AnimatedVisibility(
+            visible = awayFromLatest,
+            enter = fadeIn() + scaleIn(),
+            exit = fadeOut() + scaleOut(),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 16.dp, bottom = padding.calculateBottomPadding() + 12.dp),
+        ) {
+            JumpToLatestButton(newWhileAway) {
+                listScope.launch {
+                    // Far up: jump (an animation through hundreds of messages is slow), then settle.
+                    if (listState.firstVisibleItemIndex > 30) listState.scrollToItem(0) else listState.animateScrollToItem(0)
+                }
+            }
+        }
+    }
+}
+
+/** Back to the newest message; [newCount] messages arrived while the user was scrolled up. */
+@Composable
+private fun JumpToLatestButton(newCount: Int, onClick: () -> Unit) {
+    BadgedBox(
+        badge = {
+            if (newCount > 0) Badge { Text(if (newCount > 99) "99+" else newCount.toString()) }
+        },
+    ) {
+        SmallFloatingActionButton(
+            onClick = onClick,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ) {
+            Icon(Icons.Default.KeyboardArrowDown, stringResource(R.string.timeline_jump_latest))
         }
     }
 }
@@ -894,6 +953,12 @@ private val AVATAR_SLOT = 38.dp
 
 /** How far a message is swiped to reply. */
 private val REPLY_SWIPE = 64.dp
+
+/**
+ * The room kept beside a message on its open side (right of others', left of the user's own). It
+ * belongs to the message: presses and swipes there act on it.
+ */
+private val BUBBLE_GUTTER = 48.dp
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
@@ -1009,10 +1074,8 @@ private fun MessageBubble(
                 .fillMaxWidth()
                 // Own messages slide over to make room for the times; received ones stay put.
                 .offset { IntOffset(((if (own) reveal() else 0f) + swipe.value).roundToInt(), 0) }
-                .padding(
-                    start = if (own) 48.dp else if (row.avatarSlot) AVATAR_SLOT else 0.dp,
-                    end = if (own) 0.dp else 48.dp,
-                ),
+                // The open side's gutter belongs to the message's touch area (below).
+                .padding(start = if (!own && row.avatarSlot) AVATAR_SLOT else 0.dp),
         ) {
             if (row.showSender) {
                 val bubbleExtras = LocalBubbleExtras.current
@@ -1049,59 +1112,105 @@ private fun MessageBubble(
                     }
                 }
             }
-            Surface(
-                shape = shape,
-                color = if (bigEmoji > 0) Color.Transparent else container,
-                contentColor = if (bigEmoji > 0) colors.onSurface else onContainer,
+            val onPress = {
+                when {
+                    selecting -> onToggleSelect(event)
+                    // A failed message: offer to send it again or remove it.
+                    event.sendState is SendState.Failed -> onLongPress(event)
+                }
+            }
+            val onHold = { if (selecting) onToggleSelect(event) else onLongPress(event) }
+            // Pictures and videos inside take long-presses (and taps while selecting) for the message.
+            val gestures = remember(selecting, event) {
+                MessageGestures(selecting, onLongPress = { onLongPress(event) }, onToggleSelect = { onToggleSelect(event) })
+            }
+            // The message's touch area: the bubble and the gutter beside it on its open side, so a
+            // short message can be swiped, pressed or selected from next to it too.
+            Box(
+                contentAlignment = if (own) Alignment.CenterEnd else Alignment.CenterStart,
                 modifier = Modifier
-                    .widthIn(max = 520.dp)
                     .then(replyGesture)
                     .combinedClickable(
-                        onClick = {
-                            when {
-                                selecting -> onToggleSelect(event)
-                                // A failed message: offer to send it again or remove it.
-                                event.sendState is SendState.Failed -> onLongPress(event)
-                            }
-                        },
-                        onLongClick = { if (selecting) onToggleSelect(event) else onLongPress(event) },
-                    ),
-            ) {
-                Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 6.dp)) {
-                    if (event.isForwarded) ForwardedLabel()
-                    event.inReplyTo?.let { reply -> ReplyQuote(reply, onClick = { onQuoteClick(reply.eventId) }) }
-                    if (bigEmoji > 0 && emoji != null) {
-                        LargeEmojiText(emoji.text, bigEmoji)
-                    } else {
-                        BubbleBody(
-                            event.content,
-                            event.senderName ?: event.senderId,
-                            accountId,
-                            onOpenMedia,
-                            onVote = { onVote(event, it) },
-                            onEndPoll = { onEndPoll(event) },
-                            received = !event.isOwn,
-                        )
-                    }
-                    val bubbleExtras = LocalBubbleExtras.current
-                    if (bubbleExtras != null) LinkPreviewCard(event, bubbleExtras.chat)
-                    if (bubbleExtras != null && event.eventId in bubbleExtras.starred) {
-                        Icon(
-                            Icons.Default.Star,
-                            stringResource(R.string.message_starred),
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.align(Alignment.End).size(14.dp),
-                        )
-                    }
-                    BubbleFooter(
-                        event.timestampMs,
-                        event.isEdited,
-                        event.sendState,
-                        own,
-                        showTime = appearance.messageTimes == MessageTimes.InBubbles,
-                        // No bubble around large emoji: the time gets a small one of its own.
-                        pill = bigEmoji > 0,
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onPress,
+                        onLongClick = onHold,
                     )
+                    .padding(start = if (own) BUBBLE_GUTTER else 0.dp, end = if (own) 0.dp else BUBBLE_GUTTER),
+            ) {
+                Surface(
+                    shape = shape,
+                    color = if (bigEmoji > 0) Color.Transparent else container,
+                    contentColor = if (bigEmoji > 0) colors.onSurface else onContainer,
+                    modifier = Modifier
+                        .widthIn(max = 520.dp)
+                        .combinedClickable(onClick = onPress, onLongClick = onHold),
+                ) {
+                    CompositionLocalProvider(LocalMessageGestures provides gestures) {
+                        Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 6.dp)) {
+                            // A forward's original and a private reply's quoted message open in
+                            // their room, like links to them (Matrix).
+                            val matrixLinks = LocalMatrixLinks.current
+                            if (event.isForwarded) {
+                                val origin = event.forwardedFrom
+                                ForwardedLabel(
+                                    if (origin != null && matrixLinks != null) {
+                                        Modifier.clickable(onClickLabel = stringResource(R.string.forwarded_open_original)) {
+                                            matrixLinks.open(
+                                                MatrixLink.Event(origin.chatId, origin.eventId, listOfNotNull(origin.senderId?.let(::serverOf))),
+                                            )
+                                        }
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                            }
+                            event.inReplyTo?.let { reply ->
+                                val fromChat = reply.fromChat
+                                ReplyQuote(reply, onClick = {
+                                    if (fromChat != null && matrixLinks != null) {
+                                        matrixLinks.open(
+                                            MatrixLink.Event(fromChat.id, reply.eventId, listOfNotNull(reply.senderId?.let(::serverOf))),
+                                        )
+                                    } else {
+                                        onQuoteClick(reply.eventId)
+                                    }
+                                })
+                            }
+                            if (bigEmoji > 0 && emoji != null) {
+                                LargeEmojiText(emoji.text, bigEmoji)
+                            } else {
+                                BubbleBody(
+                                    event.content,
+                                    event.senderName ?: event.senderId,
+                                    accountId,
+                                    onOpenMedia,
+                                    onVote = { onVote(event, it) },
+                                    onEndPoll = { onEndPoll(event) },
+                                    received = !event.isOwn,
+                                )
+                            }
+                            val bubbleExtras = LocalBubbleExtras.current
+                            if (bubbleExtras != null) LinkPreviewCard(event, bubbleExtras.chat)
+                            if (bubbleExtras != null && event.eventId in bubbleExtras.starred) {
+                                Icon(
+                                    Icons.Default.Star,
+                                    stringResource(R.string.message_starred),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.align(Alignment.End).size(14.dp),
+                                )
+                            }
+                            BubbleFooter(
+                                event.timestampMs,
+                                event.isEdited,
+                                event.sendState,
+                                own,
+                                showTime = appearance.messageTimes == MessageTimes.InBubbles,
+                                // No bubble around large emoji: the time gets a small one of its own.
+                                pill = bigEmoji > 0,
+                            )
+                    }
+                    }
                 }
             }
             if (event.reactions.isNotEmpty()) {
@@ -1157,11 +1266,18 @@ private fun SeenBy(readers: List<ReadReceipt>, accountId: String) {
             shape = RoundedCornerShape(28.dp),
             containerColor = colors.surfaceContainerHigh,
         ) {
+            val openPerson = LocalOpenPerson.current
             readers.forEach { reader ->
                 val name = reader.name ?: reader.userId
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.widthIn(min = 260.dp).padding(horizontal = 20.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .widthIn(min = 260.dp)
+                        .clickable(enabled = openPerson != null) {
+                            open = false
+                            openPerson?.open(reader.userId, reader.name, reader.avatarUrl)
+                        }
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
                 ) {
                     InitialsAvatar(name, reader.userId, size = 44.dp, avatarUrl = reader.avatarUrl, accountId = accountId)
                     Spacer(Modifier.width(16.dp))
@@ -1186,15 +1302,20 @@ private fun formatDay(ms: ULong): String =
     java.time.format.DateTimeFormatter.ofPattern("EEE, d MMM", java.util.Locale.getDefault())
         .format(java.time.Instant.ofEpochMilli(ms.toLong()).atZone(java.time.ZoneId.systemDefault()))
 
-/** The message a reply quotes, inside the reply's bubble. Tapping it scrolls to it. */
+/**
+ * The message a reply quotes, inside the reply's bubble. Tapping it scrolls to it (a private
+ * reply's, from another chat, says which and opens it there).
+ */
 @Composable
 private fun ReplyQuote(reply: ReplyPreview, onClick: () -> Unit) {
     val content = LocalContentColor.current
     val accent = identityColor(reply.senderId.orEmpty())
-    val name = when {
+    val sender = when {
         reply.isOwn -> stringResource(R.string.timeline_you)
         else -> reply.senderName ?: reply.senderId ?: stringResource(R.string.timeline_reply_unknown)
     }
+    val chatName = reply.fromChat?.name
+    val name = if (chatName != null) stringResource(R.string.private_reply_from_chat, sender, chatName) else sender
     val text = reply.content?.let { eventContentText(it) } ?: stringResource(R.string.timeline_reply_loading)
     Row(
         modifier = Modifier
@@ -1533,6 +1654,13 @@ private fun Composer(
     val panelHeight = with(density) {
         if (keyboardHeight > 0) (keyboardHeight - navigationBottom).toDp().coerceAtLeast(240.dp) else 300.dp
     }
+    // While searching: the panel gives up to the keyboard only the room it takes, so the composer
+    // glides (rather than dropping and jumping back) as the keyboard comes and goes.
+    val searchPanelHeight = with(density) {
+        (panelHeight - (imeBottom - navigationBottom).coerceAtLeast(0).toDp()).coerceAtLeast(196.dp)
+    }
+    // The emoji lists load once per process: start now, so the panel opens without waiting.
+    LaunchedEffect(Unit) { EmojiData.load(context) }
     androidx.activity.compose.BackHandler(enabled = emojiOpen) { emojiOpen = false }
     val panelInKeyboardsPlace = emojiOpen && !emojiSearching
     val insets = when {
@@ -1713,7 +1841,7 @@ private fun Composer(
             ComposerEmojiPanel(
                 accountId = accountId,
                 // While searching: the box and a few rows of results above the keyboard.
-                height = if (emojiSearching) 196.dp else panelHeight,
+                height = if (emojiSearching) searchPanelHeight else panelHeight,
                 searching = emojiSearching,
                 onSearching = { emojiSearching = it },
                 onEmoji = { input.insertAtCursor(it) },
@@ -1885,19 +2013,9 @@ private fun ReplyBar(replyTo: TimelineEvent, onCancel: () -> Unit) {
     }
 }
 
-/** The event as a notification line (shown if a bubble collapses into its notification). */
-private fun TimelineEvent.toNotificationLine(resources: Resources): NotificationLine {
-    val text = when (val content = content) {
-        is EventContent.Message -> resources.notificationText(content.body)
-        is EventContent.State -> resources.stateChangeText(content.change)
-    }
-    return NotificationLine(
-        text = text,
-        timestampMs = timestampMs.toLong(),
-        senderName = if (isOwn) null else senderName ?: senderId,
-        senderId = senderId,
-    )
-}
 
 /** How long a message scrolled to stays highlighted. */
 private const val HIGHLIGHT_MS = 1600L
+
+/** At most this many pages of older messages load to reach the first unread one. */
+private const val MAX_UNREAD_PAGES = 8

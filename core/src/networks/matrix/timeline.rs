@@ -10,17 +10,121 @@ use matrix_sdk::Room;
 use async_trait::async_trait;
 use futures_util::{StreamExt, future, stream, stream::BoxStream};
 use matrix_sdk::ruma::{
-    EventId, OwnedEventId, OwnedUserId, events::room::message::RoomMessageEventContent,
+    EventId, OwnedEventId, OwnedUserId, UserId, events::room::message::RoomMessageEventContent,
 };
 use matrix_sdk_ui::{
-    eyeball_im::VectorDiff,
-    timeline::{Timeline, TimelineDetails, TimelineItem},
+    eyeball_im::{Vector, VectorDiff},
+    timeline::{EventTimelineItem, Profile, Timeline, TimelineDetails, TimelineItem},
+};
+use tokio::sync::broadcast::{
+    self,
+    error::{RecvError, TryRecvError},
 };
 
-use super::convert::{self, Names};
-use crate::{api::types::TimelineDiff, error::CoreError, networks::NetworkTimeline, runtime};
+use super::{
+    convert::{self, Names},
+    forward,
+    people::{Learned, People, Person},
+    private_reply,
+};
+use crate::{
+    api::types::{ForwardSource, NetworkKind, TimelineDiff},
+    error::CoreError,
+    networks::NetworkTimeline,
+    runtime,
+};
+
+/// Names the other chats that private replies in `diffs` quote from (rooms the user is in).
+fn name_reply_chats(client: &matrix_sdk::Client, diffs: &mut [TimelineDiff]) {
+    for diff in diffs {
+        match diff {
+            TimelineDiff::Append { items } | TimelineDiff::Reset { items } => {
+                for item in items {
+                    name_reply_chat(client, item);
+                }
+            }
+            TimelineDiff::PushFront { item }
+            | TimelineDiff::PushBack { item }
+            | TimelineDiff::Insert { item, .. }
+            | TimelineDiff::Set { item, .. } => name_reply_chat(client, item),
+            _ => {}
+        }
+    }
+}
+
+fn name_reply_chat(client: &matrix_sdk::Client, item: &mut crate::api::types::TimelineItem) {
+    use crate::api::types::TimelineItemContent;
+    if let TimelineItemContent::Event { event } = &mut item.content
+        && let Some(chat) = event
+            .in_reply_to
+            .as_mut()
+            .and_then(|reply| reply.from_chat.as_mut())
+        && chat.name.is_none()
+        && let Ok(id) = matrix_sdk::ruma::RoomId::parse(&chat.id)
+        && let Some(room) = client.get_room(&id)
+    {
+        chat.name = room.cached_display_name().map(|name| name.to_string());
+    }
+}
 
 impl MatrixTimeline {
+    /// The MSC4553 object for forwarding `source` (a message of a room this account is in), and
+    /// its sender's name there (for an emote); `None` if it can't be read.
+    async fn forward_object(
+        &self,
+        source: &ForwardSource,
+    ) -> Option<(serde_json::Map<String, serde_json::Value>, Option<String>)> {
+        if source.chat.network != NetworkKind::Matrix {
+            return None;
+        }
+        let room_id = matrix_sdk::ruma::RoomId::parse(&source.chat.id).ok()?;
+        let event_id = EventId::parse(&source.event_id).ok()?;
+        let room = self.timeline.room().client().get_room(&room_id)?;
+        let event = match room.load_or_fetch_event(&event_id, None).await {
+            Ok(event) => event,
+            Err(e) => {
+                tracing::debug!("cannot load the message to forward: {e}");
+                return None;
+            }
+        };
+        let json: serde_json::Value = serde_json::from_str(event.raw().json().get()).ok()?;
+        let object = forward::object(&json, &room_id)?;
+        let actor = match object
+            .get("sender")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|sender| UserId::parse(sender).ok())
+        {
+            Some(sender) => room
+                .get_member_no_sync(&sender)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|member| member.display_name().map(ToOwned::to_owned)),
+            None => None,
+        };
+        Some((object, actor))
+    }
+
+    /// Servers to name in a link to a message: the user's own (it is in the room) and, for a
+    /// forward, the original sender's.
+    fn via(&self, object: Option<&serde_json::Map<String, serde_json::Value>>) -> Vec<String> {
+        let mut via: Vec<String> = self
+            .own
+            .iter()
+            .map(|own| own.server_name().to_string())
+            .collect();
+        if let Some(server) = object
+            .and_then(|object| object.get("sender"))
+            .and_then(serde_json::Value::as_str)
+            .and_then(|sender| UserId::parse(sender).ok())
+            .map(|sender| sender.server_name().to_string())
+            && !via.contains(&server)
+        {
+            via.push(server);
+        }
+        via
+    }
+
     /// The send handle of a message not sent yet.
     async fn local_echo(
         &self,
@@ -52,8 +156,11 @@ pub(super) struct MatrixTimeline {
     own: Option<OwnedUserId>,
     /// Replies whose quoted event we already asked the server for.
     fetched: Arc<Mutex<HashSet<OwnedEventId>>>,
-    /// Names of people with read receipts, looked up once.
+    /// Names of people on screen the items may lack (readers, reactors, senders the store
+    /// doesn't know yet), looked up once.
     names: Arc<tokio::sync::Mutex<Names>>,
+    /// Looks up people the store doesn't know.
+    people: Arc<People>,
     reads: Arc<super::reads::Reads>,
     /// The user's latest pin change here, shown until the sync brings it back.
     pins: super::pins::Local,
@@ -61,10 +168,67 @@ pub(super) struct MatrixTimeline {
     _subscription: Option<super::subscriptions::RoomSubscription>,
 }
 
-/// Looks up the display names and avatars of people whose read receipts or reactions are on
-/// `items`.
+fn has_name(profile: &TimelineDetails<Profile>) -> bool {
+    matches!(profile, TimelineDetails::Ready(profile) if profile.display_name.is_some())
+}
+
+/// People `event` shows whose names it may lack: its sender and the sender of the message it
+/// quotes or of its thread's latest reply (when the timeline has no name for them), whoever read
+/// it and whoever reacted.
+fn people_of(event: &EventTimelineItem) -> Vec<OwnedUserId> {
+    let mut people = Vec::new();
+    if !has_name(event.sender_profile()) {
+        people.push(event.sender().to_owned());
+    }
+    if let Some(reply) = event.content().in_reply_to()
+        && let TimelineDetails::Ready(quoted) = &reply.event
+        && !has_name(&quoted.sender_profile)
+    {
+        people.push(quoted.sender.clone());
+    }
+    if let Some(message) = event.content().as_msglike()
+        && let Some(summary) = &message.thread_summary
+        && let TimelineDetails::Ready(latest) = &summary.latest_event
+        && !has_name(&latest.sender_profile)
+    {
+        people.push(latest.sender.clone());
+    }
+    // Whom a private reply quotes.
+    if let Some(raw) = event.original_json()
+        && let Some(content) = convert::special_content(raw.json().get())
+        && let Some(sender) = content
+            .get(private_reply::KEY)
+            .and_then(|reference| reference.get("sender"))
+            .and_then(serde_json::Value::as_str)
+            .and_then(|sender| UserId::parse(sender).ok())
+    {
+        people.push(sender);
+    }
+    people.extend(event.read_receipts().keys().cloned());
+    people.extend(
+        event
+            .reactions()
+            .values()
+            .flat_map(|senders| senders.keys().cloned()),
+    );
+    // Who voted, for the poll's "View votes".
+    if let Some(message) = event.content().as_msglike()
+        && let matrix_sdk_ui::timeline::MsgLikeKind::Poll(poll) = &message.kind
+    {
+        let mut voters: Vec<OwnedUserId> = poll.results().votes.into_values().flatten().collect();
+        voters.sort();
+        voters.dedup();
+        people.extend(voters);
+    }
+    people
+}
+
+/// Looks up the names and avatars of the people on `items` (see [`people_of`]) in the store, or
+/// from an earlier lookup; those still without a name are looked up on the server in the
+/// background (see [`People::request`]), and come back through [`refresh`].
 async fn learn_names<'a>(
     room: &Room,
+    people: &Arc<People>,
     names: &tokio::sync::Mutex<Names>,
     items: impl IntoIterator<Item = &'a Arc<TimelineItem>>,
 ) {
@@ -73,29 +237,106 @@ async fn learn_names<'a>(
         let Some(event) = item.as_event() else {
             continue;
         };
-        let reactors = event
-            .reactions()
-            .values()
-            .flat_map(|senders| senders.keys());
-        for user in event.read_receipts().keys().chain(reactors) {
-            if names.contains_key(user) {
+        for user in people_of(event) {
+            if names.contains_key(&user) {
                 continue;
             }
-            let member = room.get_member_no_sync(user).await.ok().flatten();
-            names.insert(
-                user.clone(),
-                convert::Known {
-                    name: member
-                        .as_ref()
-                        .and_then(|m| m.display_name().map(ToOwned::to_owned))
-                        .unwrap_or_else(|| user.localpart().to_owned()),
-                    avatar: member
-                        .as_ref()
-                        .and_then(|m| m.avatar_url().map(ToString::to_string)),
-                },
-            );
+            let member = room.get_member_no_sync(&user).await.ok().flatten();
+            let mut known = convert::Known {
+                name: member
+                    .as_ref()
+                    .and_then(|m| m.display_name())
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(ToOwned::to_owned),
+                avatar: member
+                    .as_ref()
+                    .and_then(|m| m.avatar_url().map(ToString::to_string)),
+            };
+            if known.name.is_none() {
+                match people.cached(room.room_id(), &user) {
+                    Some(person) => {
+                        known.name = person.name;
+                        known.avatar = known.avatar.or(person.avatar);
+                    }
+                    None => people.request(room, &user),
+                }
+            }
+            names.insert(user, known);
         }
     }
+}
+
+/// Takes the names found in the background (`first` and any others waiting) into `names`, and
+/// returns the items of `items` that show any of those people, updated.
+async fn refresh(
+    first: Result<Learned, RecvError>,
+    learned: &mut broadcast::Receiver<Learned>,
+    room: &Room,
+    people: &People,
+    names: &tokio::sync::Mutex<Names>,
+    items: &Vector<Arc<TimelineItem>>,
+    own: Option<&UserId>,
+) -> Vec<TimelineDiff> {
+    let mut found = Vec::new();
+    let mut lagged = false;
+    let mut next = first;
+    loop {
+        match next {
+            Ok(learned) => found.push(learned),
+            Err(RecvError::Lagged(_)) => lagged = true,
+            Err(RecvError::Closed) => break,
+        }
+        next = match learned.try_recv() {
+            Ok(learned) => Ok(learned),
+            Err(TryRecvError::Lagged(n)) => Err(RecvError::Lagged(n)),
+            Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+        };
+    }
+    let mut names = names.lock().await;
+    let mut found: Vec<(OwnedUserId, Person)> = found
+        .into_iter()
+        .filter(|learned| learned.room_id == room.room_id())
+        .map(|learned| (learned.user_id, learned.person))
+        .collect();
+    if lagged {
+        // Some were missed: take whatever the lookups found since.
+        for (user, known) in names.iter() {
+            if known.name.is_none()
+                && let Some(person) = people.cached(room.room_id(), user)
+            {
+                found.push((user.clone(), person));
+            }
+        }
+    }
+    let mut changed = HashSet::new();
+    for (user, person) in found {
+        if let Some(known) = names.get_mut(&user)
+            && known.name.is_none()
+            && person.name.is_some()
+        {
+            known.name = person.name;
+            known.avatar = known.avatar.take().or(person.avatar);
+            changed.insert(user);
+        }
+    }
+    if changed.is_empty() {
+        return Vec::new();
+    }
+    let mut diffs = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| {
+            item.as_event()
+                .is_some_and(|event| people_of(event).iter().any(|user| changed.contains(user)))
+        })
+        .map(|(index, item)| TimelineDiff::Set {
+            index: u32::try_from(index).unwrap_or(u32::MAX),
+            item: convert::timeline_item(item, own, &names),
+        })
+        .collect::<Vec<_>>();
+    name_reply_chats(&room.client(), &mut diffs);
+    diffs
 }
 
 impl MatrixTimeline {
@@ -103,11 +344,13 @@ impl MatrixTimeline {
         timeline: Timeline,
         own: Option<OwnedUserId>,
         reads: Arc<super::reads::Reads>,
+        people: Arc<People>,
     ) -> Self {
         Self {
             timeline: Arc::new(timeline),
             own,
             reads,
+            people,
             fetched: Arc::default(),
             names: Arc::default(),
             pins: super::pins::local(),
@@ -154,6 +397,69 @@ fn fetch_quotes<'a>(
     }
 }
 
+/// What a timeline subscription follows after its first items: the timeline's changes, and
+/// names found in the background.
+struct Updates {
+    updates: BoxStream<'static, Vec<VectorDiff<Arc<TimelineItem>>>>,
+    learned: broadcast::Receiver<Learned>,
+    /// The items as the app has them, to update those showing someone whose name arrives.
+    items: Vector<Arc<TimelineItem>>,
+    timeline: Arc<Timeline>,
+    fetched: Arc<Mutex<HashSet<OwnedEventId>>>,
+    names: Arc<tokio::sync::Mutex<Names>>,
+    people: Arc<People>,
+    room: Room,
+    own: Option<OwnedUserId>,
+}
+
+impl Updates {
+    /// The next changes for the app; `None` when the timeline is gone.
+    async fn next(&mut self) -> Option<Vec<TimelineDiff>> {
+        loop {
+            tokio::select! {
+                diffs = self.updates.next() => {
+                    return Some(self.apply(diffs?).await);
+                }
+                first = self.learned.recv() => {
+                    let diffs = refresh(
+                        first,
+                        &mut self.learned,
+                        &self.room,
+                        &self.people,
+                        &self.names,
+                        &self.items,
+                        self.own.as_deref(),
+                    )
+                    .await;
+                    if !diffs.is_empty() {
+                        return Some(diffs);
+                    }
+                }
+            }
+        }
+    }
+
+    async fn apply(&mut self, diffs: Vec<VectorDiff<Arc<TimelineItem>>>) -> Vec<TimelineDiff> {
+        for diff in &diffs {
+            fetch_quotes(&self.timeline, &self.fetched, diff_items(diff));
+            diff.clone().apply(&mut self.items);
+        }
+        // Owned, so nothing borrowed through a fn item is held across the await.
+        let items: Vec<Arc<TimelineItem>> = diffs
+            .iter()
+            .flat_map(|diff| diff_items(diff).into_iter().cloned())
+            .collect();
+        learn_names(&self.room, &self.people, &self.names, items.iter()).await;
+        let names = self.names.lock().await;
+        let mut diffs: Vec<TimelineDiff> = diffs
+            .into_iter()
+            .map(|diff| convert::timeline_diff(diff, self.own.as_deref(), &names))
+            .collect();
+        name_reply_chats(&self.room.client(), &mut diffs);
+        diffs
+    }
+}
+
 fn diff_items(diff: &VectorDiff<Arc<TimelineItem>>) -> Vec<&Arc<TimelineItem>> {
     match diff {
         VectorDiff::Append { values } | VectorDiff::Reset { values } => values.iter().collect(),
@@ -169,49 +475,39 @@ fn diff_items(diff: &VectorDiff<Arc<TimelineItem>>) -> Vec<&Arc<TimelineItem>> {
 impl NetworkTimeline for MatrixTimeline {
     async fn subscribe(&self) -> BoxStream<'static, Vec<TimelineDiff>> {
         let (initial, updates) = self.timeline.subscribe().await;
+        // Before anyone is looked up, so no name found is missed.
+        let learned = self.people.learned();
         fetch_quotes(&self.timeline, &self.fetched, initial.iter());
         let room = self.timeline.room().clone();
-        learn_names(&room, &self.names, initial.iter()).await;
+        learn_names(&room, &self.people, &self.names, initial.iter()).await;
         let own = self.own.clone();
         let reset = {
             let names = self.names.lock().await;
-            TimelineDiff::Reset {
+            let mut reset = [TimelineDiff::Reset {
                 items: initial
                     .iter()
                     .map(|item| convert::timeline_item(item, own.as_deref(), &names))
                     .collect(),
-            }
+            }];
+            name_reply_chats(&room.client(), &mut reset);
+            let [reset] = reset;
+            reset
         };
-        let (timeline, fetched, names) = (
-            self.timeline.clone(),
-            self.fetched.clone(),
-            self.names.clone(),
-        );
+        let state = Updates {
+            updates: updates.boxed(),
+            learned,
+            items: initial,
+            timeline: self.timeline.clone(),
+            fetched: self.fetched.clone(),
+            names: self.names.clone(),
+            people: self.people.clone(),
+            room,
+            own,
+        };
         stream::once(future::ready(vec![reset]))
-            .chain(updates.then(move |diffs| {
-                let (timeline, fetched, names, room, own) = (
-                    timeline.clone(),
-                    fetched.clone(),
-                    names.clone(),
-                    room.clone(),
-                    own.clone(),
-                );
-                async move {
-                    for diff in &diffs {
-                        fetch_quotes(&timeline, &fetched, diff_items(diff));
-                    }
-                    // Owned, so nothing borrowed through a fn item is held across the await.
-                    let items: Vec<Arc<TimelineItem>> = diffs
-                        .iter()
-                        .flat_map(|diff| diff_items(diff).into_iter().cloned())
-                        .collect();
-                    learn_names(&room, &names, items.iter()).await;
-                    let names = names.lock().await;
-                    diffs
-                        .into_iter()
-                        .map(|diff| convert::timeline_diff(diff, own.as_deref(), &names))
-                        .collect()
-                }
+            .chain(stream::unfold(state, |mut state| async move {
+                let diffs = state.next().await?;
+                Some((diffs, state))
             }))
             .boxed()
     }
@@ -262,14 +558,49 @@ impl NetworkTimeline for MatrixTimeline {
         html: Option<String>,
         forwarded: bool,
     ) -> Result<(), CoreError> {
-        super::message_info::send_forwarded_text(&self.timeline, text, html, forwarded).await
+        self.send_forward(text, html, forwarded, None).await
+    }
+
+    async fn send_forward(
+        &self,
+        text: String,
+        html: Option<String>,
+        forwarded: bool,
+        source: Option<ForwardSource>,
+    ) -> Result<(), CoreError> {
+        let object = if !forwarded {
+            None
+        } else {
+            let found = match &source {
+                Some(source) => self.forward_object(source).await,
+                None => None,
+            };
+            Some(match found {
+                Some((mut object, actor)) => {
+                    // As the user sees it (edited, maybe).
+                    forward::show_text(&mut object, &text, html.as_deref());
+                    (object, actor)
+                }
+                // Not a Matrix message this account can read: the text as the original.
+                None => (forward::object_without_origin(&text, html.as_deref()), None),
+            })
+        };
+        let via = self.via(object.as_ref().map(|(object, _)| object));
+        let via: Vec<&str> = via.iter().map(String::as_str).collect();
+        super::message_info::send_forwarded_text(&self.timeline, text, html, object, &via).await
     }
 
     async fn message_info(
         &self,
         event_id: &str,
     ) -> Result<crate::api::chat_info::MessageInfo, CoreError> {
-        super::message_info::message_info(&self.timeline, self.own.as_deref(), event_id).await
+        super::message_info::message_info(
+            &self.timeline,
+            self.own.as_deref(),
+            &self.people,
+            event_id,
+        )
+        .await
     }
 
     async fn mark_as_read(&self) -> Result<(), CoreError> {
@@ -590,15 +921,38 @@ impl NetworkTimeline for MatrixTimeline {
             ),
             None => None,
         };
+        // A file forwarded from a Matrix message: MSC4553, with Extera's fallback as the caption.
+        // From elsewhere: Estuary's old mark (there is no original to embed).
+        let forward = match &upload.forward_source {
+            Some(source) if upload.forwarded => self.forward_object(source).await,
+            _ => None,
+        };
+        let (caption, extra_content) = match forward {
+            Some((object, _)) => {
+                let via = self.via(Some(&object));
+                let via: Vec<&str> = via.iter().map(String::as_str).collect();
+                let (plain, html) = forward::caption(&object, &via);
+                let mut extra = serde_json::Map::new();
+                extra.insert(forward::KEY.to_owned(), serde_json::Value::Object(object));
+                (
+                    Some(TextMessageEventContent::html(plain, html)),
+                    Some(extra),
+                )
+            }
+            None => (
+                upload
+                    .caption
+                    .filter(|c| !c.trim().is_empty())
+                    .map(TextMessageEventContent::markdown),
+                upload.forwarded.then(super::message_info::forwarded_marker),
+            ),
+        };
         let config = AttachmentConfig {
             info: Some(info),
             thumbnail,
-            caption: upload
-                .caption
-                .filter(|c| !c.trim().is_empty())
-                .map(TextMessageEventContent::markdown),
+            caption,
             in_reply_to,
-            extra_content: upload.forwarded.then(super::message_info::forwarded_marker),
+            extra_content,
             ..Default::default()
         };
         let mime = upload
@@ -679,6 +1033,67 @@ impl NetworkTimeline for MatrixTimeline {
             .use_send_queue()
             .await
             .map_err(|e| CoreError::network(format!("cannot share the contact: {e}")))
+    }
+
+    async fn send_private_reply(
+        &self,
+        body: String,
+        from_chat: String,
+        event_id: String,
+    ) -> Result<(), CoreError> {
+        use matrix_sdk::ruma::events::room::message::{MessageFormat, MessageType};
+
+        let room_id = matrix_sdk::ruma::RoomId::parse(&from_chat)
+            .map_err(|e| CoreError::invalid_argument(format!("bad room id: {e}")))?;
+        let target = EventId::parse(&event_id)
+            .map_err(|e| CoreError::invalid_argument(format!("bad event id: {e}")))?;
+        let from = self
+            .timeline
+            .room()
+            .client()
+            .get_room(&room_id)
+            .ok_or_else(|| CoreError::not_found("that chat"))?;
+        let original = from
+            .load_or_fetch_event(&target, None)
+            .await
+            .map_err(|e| CoreError::network(format!("cannot load the message: {e}")))?;
+        let sender: Option<OwnedUserId> = original.raw().get_field("sender").ok().flatten();
+        let excerpt = super::notify::message_of(&original).map_or_else(
+            || "a message".to_owned(),
+            |message| private_reply::excerpt(&message.body),
+        );
+        let original = private_reply::Original {
+            room_id: room_id.to_string(),
+            event_id: target.to_string(),
+            sender: sender.as_ref().map(ToString::to_string),
+        };
+        let answer = super::outgoing::content(self.timeline.room(), &body, &[]).await;
+        let (text, html) = match &answer.msgtype {
+            MessageType::Text(text) => (
+                text.body.clone(),
+                text.formatted
+                    .as_ref()
+                    .filter(|f| f.format == MessageFormat::Html)
+                    .map(|f| f.body.clone()),
+            ),
+            other => (other.body().to_owned(), None),
+        };
+        let via = self.via(None);
+        let mut via: Vec<&str> = via.iter().map(String::as_str).collect();
+        if let Some(sender) = &sender
+            && !via.contains(&sender.server_name().as_str())
+        {
+            via.push(sender.server_name().as_str());
+        }
+        let (plain, html) =
+            private_reply::compose(&text, html.as_deref(), &original, &excerpt, &via);
+        let mut content = RoomMessageEventContent::text_html(plain, html);
+        content.mentions = answer.mentions.clone();
+        self.timeline
+            .send_with_extra_content(content.into(), Some(private_reply::extra(&original)))
+            .await
+            .map(drop)
+            .map_err(|e| CoreError::network(format!("cannot send message: {e}")))
     }
 
     async fn toggle_reaction(&self, event_id: &str, key: &str) -> Result<(), CoreError> {

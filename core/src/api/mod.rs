@@ -1075,6 +1075,33 @@ impl EstuaryCore {
         }))
     }
 
+    /// Tells `listener` about every new reaction of someone else to one of the user's messages,
+    /// from every account (also accounts added later), to notify.
+    pub fn subscribe_incoming_reactions(
+        &self,
+        listener: Arc<dyn types::IncomingReactionListener>,
+    ) -> Arc<TaskHandle> {
+        let registry = self.shared.accounts.clone();
+        TaskHandle::new(runtime::handle().spawn(async move {
+            let mut list = registry.subscribe();
+            loop {
+                let networks = list.borrow_and_update().clone();
+                let mut reactions = futures_util::stream::select_all(
+                    networks.iter().map(|n| n.incoming_reactions()),
+                );
+                loop {
+                    tokio::select! {
+                        changed = list.changed() => {
+                            if changed.is_err() { return; }
+                            break;
+                        }
+                        Some(reaction) = reactions.next() => listener.on_reaction(reaction),
+                    }
+                }
+            }
+        }))
+    }
+
     /// The device switched networks (or came back online): reconnect every account now.
     pub async fn reconnect(&self) -> Result<(), CoreError> {
         let shared = self.shared.clone();

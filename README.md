@@ -314,21 +314,38 @@ own sessions.
   those in no other space of the user's.
 - **Messages:** threads (and a room's list of threads), mentions, forwarding and multi-select,
   drafts, pinned messages, retrying failed sends, edit history and (Matrix) view source, stars,
-  delete for me, reply privately (WhatsApp quotes natively; Matrix links the message), link
+  delete for me, reply privately (a reply bar in the person's chat and a quoted box with the group
+  and sender on both networks; WhatsApp quotes natively, Matrix sends a quote and link that other
+  clients show plus a `chat.estuary.private_reply` key Estuary reads), link
   previews (WhatsApp: the sender's; Matrix: the homeserver's, not in encrypted rooms unless
   allowed), search in a chat, a "new messages" divider, a gallery of media, docs and links,
-  matrix.to links opened in the app. "Forwarded" labels (WhatsApp's own flag; on Matrix a custom
-  key only Estuary reads), with a switch in the forward dialog. **Message info** shows who it was
-  delivered to (WhatsApp) and read by, with times. Messages of only a few emoji show large.
+  matrix.to links opened in the app. "Forwarded" labels (WhatsApp's own flag; on Matrix MSC4553,
+  as Extera sends it: the original message inside, with a "Forwarded from … view original message"
+  line for other clients that Estuary hides; tapping the label opens the original), with a switch
+  in the forward dialog. **Message info** shows who it was delivered to (WhatsApp) and read by,
+  with times. Messages of only a few emoji show large. Quotes (`>` in Markdown and WhatsApp,
+  Matrix `<blockquote>`) show indented with a bar. A message's touch area includes the room beside
+  it (swipe to reply, long-press, select), and long-pressing a photo or video acts on its message.
+  Polls show who voted for what ("View votes"); "Seen by", who reacted, message info and voters
+  open people's profiles. Scrolled up, a button jumps back to the newest message (with how many
+  came in meanwhile).
 - **Matrix references:** matrix.to links, `matrix:` links and written-out `@user:server` /
   `#room:server` show as pills with the person's or room's name and picture (looked up in the
-  background; a plain clickable reference if they can't be found). Typing `#` suggests the
+  background; a plain clickable reference if they can't be found). People the server hasn't sent
+  (lazy-loaded members, older senders) are looked up by name once per session, so senders,
+  readers and reactors show names instead of IDs, and notifications show IDs in the text as
+  `@Name`. WhatsApp mentions of people and groups show as pills the same way (names from the
+  phone's contacts, the address book or push names), and as `@Name` in previews and
+  notifications. Typing `#` suggests the
   account's rooms and spaces. Custom emoji from image packs show inline and can be sent from the
   emoji panel's Custom tab (searchable) or by typing `:`. People tagged with `@` are notified
-  through `m.mentions` but not linked: the text stays as typed (links confuse bots), and a message
-  without other formatting is sent as plain text.
+  through `m.mentions` and sent as their Matrix ID (`@alice:example.org`, like Element's plain
+  text), without a link (names and links confuse bots); a message without other formatting is sent
+  as plain text.
 - **Composer:** an emoji panel in the keyboard's place (emoji drawn with the phone's own font from
-  androidx emoji2's lists, Recent, search by name (Android's Unicode names; flags by country),
+  androidx emoji2's lists, Recent, search by name (Android's Unicode names, word endings ignored
+  so "smile" finds "smiling", a few everyday words like "lol" or "thanks"; flags by country; it
+  runs once typing pauses, off the main thread),
   skin tones by long-press and a default tone in Preferences;
   stickers: Matrix image packs, WhatsApp recent stickers; Matrix custom emoji); Bold, Italic,
   Strikethrough and Monospace in the menu over selected text; a formatting bar (Markdown /
@@ -340,10 +357,17 @@ own sessions.
 - **Media:** auto-download per kind (photos, videos, files: never / Wi-Fi only / always), HD by
   default or not, received media copied to the gallery once (optional), first-page previews of
   PDFs, WhatsApp round video notes and looping GIFs, view-once media (opened once where WhatsApp
-  delivers it to linked devices; else "open on your phone").
+  delivers it to linked devices; else "open on your phone"). The viewer swipes through the chat's
+  photos and videos (newer to the right), with sender and date.
 - **Chat list:** swipe a chat right or left for an action of your choice, like mail (read/unread,
   archive, pin, mute; Preferences › Chats); a crossed-out bell and a quiet count on muted chats; an
-  @ badge for unread mentions (WhatsApp counts them too: messages that mention you or answer you).
+  @ badge for unread mentions (WhatsApp counts them too: messages that mention you or answer you);
+  chats in a Matrix space or WhatsApp community show its picture on their avatar and its name next
+  to theirs, like WhatsApp (Preferences › Chats › Show spaces in the chat list); pulsing dots
+  while your last message is still sending; tapping a chat's picture opens its info.
+- **Opening a chat** with unread messages starts at the first of them, under the "new messages"
+  divider (Preferences › Chats › Open at first unread message; on by default). "Open as bubble"
+  is in the chat's info, under Notifications.
 - **Locked chats:** lock a chat from its long-press menu: it leaves the list and search for a
   "Locked chats" row, opens only after fingerprint, face or the screen lock (the app lock's
   prompt; unlocked until the app goes to the background), and notifies as "Locked chat · New
@@ -379,10 +403,12 @@ Notifications come from per-message events of the core (`subscribe_incoming`):
   others, including ones that become readable once their keys arrive, filtered by the account's
   push rules (muted rooms, mentions-only) and the user's read receipts (read on another device:
   no notification). Messages that arrived while the app wasn't running are notified on the next
-  start, back to the last one notified (at most a day).
+  start, back to the last one notified (at most a day). Reactions to your messages notify too
+  ("Reacted 👍 to: …"; Preferences › Notifications › Reactions: all chats, direct chats only by
+  default, or off).
 - **WhatsApp** reports live messages (also those delivered after reconnecting), except in chats
   muted on the phone (`mutes` table; on the first connect after updating, the chat settings are
-  downloaded once more so earlier mutes are known too).
+  downloaded once more so earlier mutes are known too), and live reactions to your messages.
 
 Chats can be muted from their long-press menu: Matrix stores it in the account's notification
 rules (other Matrix apps follow), WhatsApp syncs it to the phone. Settings › a Matrix account ›
@@ -656,8 +682,7 @@ Later:
   transcription and translation, proxy.
 - **Matrix:** rich-text composer, slash commands (`/me`, `/shrug`, `/invite`), account management
   (password, email and phone, deactivate), animated GIF/WebP, widgets.
-- **App-wide:** an option to show a chat with its space in the chat list (like WhatsApp groups
-  with their community), smoother emoji search in the composer, scheduled messages, app translations, per-chat notification sounds, home-screen
+- **App-wide:** scheduled messages, app translations, per-chat notification sounds, home-screen
   widgets, Android Auto, Wear OS, accessibility and tablet passes.
 
 ## Troubleshooting
@@ -671,7 +696,14 @@ Later:
 - **`failed to run custom build command for aws-lc-sys`** (or other random build-script failures):
   usually two builds ran at once (e.g. Android Studio and `./gradlew`). Let one finish, then rebuild.
 - **The C libraries recompile on every build**: you are mixing `cargo ndk` run by hand from Git
-  Bash with Gradle builds; build through Gradle only.
+  Bash with Gradle builds; build through Gradle only. (Gradle's Rust builds use their own
+  `target/android` directory, so `cargo check` / `clippy` / `test` by hand don't wait for them.)
+- **Rust checks are slow, with little CPU in use**: the core is one large crate, and stable Rust
+  type-checks a crate on one thread, so a full check takes a few minutes on one core; small edits
+  recheck in seconds. Run `cargo clippy` (it checks too) instead of check and clippy both, as
+  they keep separate caches. On Windows, exclude `target/`, `~/.cargo` and `~/.rustup` from
+  Defender's real-time scanning (admin PowerShell: `Add-MpPreference -ExclusionPath …`), or use a
+  Dev Drive. Host builds link with the toolchain's `rust-lld` (`.cargo/config.toml`).
 - **`UniFFI API checksum mismatch` or `UnsatisfiedLinkError` at runtime**: the bindings and the
   `.so` came from different builds. Run `./gradlew clean` and rebuild.
 - **TLS errors / `rustls-platform-verifier` version mismatch**: set `rustlsPlatformVerifier` in

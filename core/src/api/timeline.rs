@@ -196,8 +196,8 @@ impl ChatTimeline {
             .await
     }
 
-    /// Replies here (a direct chat) to message `event_id` of group `from_chat`: WhatsApp's
-    /// "Reply privately".
+    /// Replies here (a direct chat) to message `event_id` of group `from_chat`: "Reply
+    /// privately" (WhatsApp natively; Matrix in Estuary's format, see the Matrix network).
     pub async fn send_private_reply(
         &self,
         body: String,

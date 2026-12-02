@@ -99,9 +99,16 @@ object MatrixReferences {
  */
 data class PillSource(val link: MatrixLink, val anchorText: String?, val written: Boolean = false)
 
-/** A Matrix link shown as a reference: a small picture and [label]. */
+/** What a pill opens: a Matrix link, or a WhatsApp person or group a message mentions. */
+sealed interface PillLink {
+    data class Matrix(val link: MatrixLink) : PillLink
+
+    data class WhatsApp(val mention: WhatsAppMention) : PillLink
+}
+
+/** A reference shown as a pill: a small picture and [label]. */
 data class Pill(
-    val link: MatrixLink,
+    val link: PillLink,
     val label: String,
     val avatarName: String,
     val avatarId: String,
@@ -129,11 +136,11 @@ fun pillFor(source: PillSource, known: MatrixReference?, chat: ChatRef?, texts: 
     return when (val link = source.link) {
         is MatrixLink.User -> {
             val label = known?.name ?: ownText ?: link.userId
-            Pill(link, label, label, link.userId, known?.avatarUrl)
+            Pill(PillLink.Matrix(link), label, label, link.userId, known?.avatarUrl)
         }
         is MatrixLink.Room -> {
             val label = known?.name ?: ownText ?: link.target.takeIf { it.startsWith('#') } ?: texts.room
-            Pill(link, label, label, known?.roomId ?: link.target, known?.avatarUrl)
+            Pill(PillLink.Matrix(link), label, label, known?.roomId ?: link.target, known?.avatarUrl)
         }
         is MatrixLink.Event -> {
             val sameRoom = chat != null && (link.room == chat.id || known?.roomId == chat.id)
@@ -150,9 +157,9 @@ fun pillFor(source: PillSource, known: MatrixReference?, chat: ChatRef?, texts: 
             val label = if (excerpt != null) texts.withExcerpt.format(base, excerpt) else base
             val senderId = known?.senderId
             if (sameRoom && senderId != null) {
-                Pill(link, label, sender ?: label, senderId, known?.senderAvatarUrl)
+                Pill(PillLink.Matrix(link), label, sender ?: label, senderId, known?.senderAvatarUrl)
             } else {
-                Pill(link, label, roomName ?: label, known?.roomId ?: link.room, known?.avatarUrl)
+                Pill(PillLink.Matrix(link), label, roomName ?: label, known?.roomId ?: link.room, known?.avatarUrl)
             }
         }
     }

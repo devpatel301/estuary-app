@@ -6,19 +6,26 @@ import chat.estuary.core.ChatRef
 import chat.estuary.core.ChatSummary
 import chat.estuary.core.CoreHolder
 import chat.estuary.core.CoreState
+import chat.estuary.core.EstuaryCore
 import chat.estuary.core.IncomingMessage
+import chat.estuary.core.IncomingReaction
+import chat.estuary.core.IncomingReactionListener
 import chat.estuary.core.InboxQuery
 import chat.estuary.core.inboxFlow
 import chat.estuary.core.incomingMessages
 import chat.estuary.prefs.AppPrefs
 import chat.estuary.prefs.AppPrefsStore
+import chat.estuary.prefs.ReactionNotifications
 import androidx.core.graphics.drawable.IconCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -32,6 +39,10 @@ import kotlinx.coroutines.withContext
  * Each chat's notification lists its latest unread messages. It goes away when the chat is read,
  * here or on another device, and is not posted for a chat that is on screen. With
  * [AppPrefs.groupsMentionsOnly], group chats notify only for messages that mention the user.
+ *
+ * Reactions of others to the user's messages join the same notification ("Reacted 👍 to: …"), as
+ * [AppPrefs.reactionNotifications] says (all chats, direct chats only, or none). They don't make
+ * a chat unread, so a notification of only reactions stays until the chat is opened (or swiped).
  *
  * [SyncService]: chat.estuary.service.SyncService
  */
@@ -51,8 +62,11 @@ class MessageNotifier(
     private class Shown(
         var target: ChatTarget,
         val lines: ArrayDeque<NotificationLine>,
+        /** The messages notified (unread). */
         val ids: HashSet<String>,
         var chatIcon: IconCompat? = null,
+        /** The reactions notified (not counted as unread). */
+        val reactionIds: HashSet<String> = HashSet(),
     )
 
     /** Chats with a notification posted by us. */
@@ -67,6 +81,7 @@ class MessageNotifier(
                 val core = holder.get()
                 coroutineScope {
                     launch { core.incomingMessages().collect { onMessage(it) } }
+                    launch { core.incomingReactions().collect { onReaction(it) } }
                     launch { core.inboxFlow(InboxQuery(), limit = Int.MAX_VALUE).collect { onChats(it.chats) } }
                     launch { visibleChats.collect { chats -> chats.forEach { dismiss(it) } } }
                 }
@@ -109,12 +124,62 @@ class MessageNotifier(
         notifier.notifyMessages(target, entry.lines.toList(), unreadCount = entry.ids.size, chatIcon = entry.chatIcon)
     }
 
-    /** Drops notifications of chats that were read (anywhere) or are gone. */
+    private suspend fun onReaction(reaction: IncomingReaction) {
+        if (reaction.chat in visibleChats.value) return
+        when (prefs.current.reactionNotifications) {
+            ReactionNotifications.Off -> return
+            ReactionNotifications.DirectOnly -> if (!reaction.isDirect) return
+            ReactionNotifications.All -> Unit
+        }
+        val locked = isLocked(reaction.chat)
+        val lockedName = resources.getString(R.string.chat_lock_notification_name)
+        val target = if (locked) {
+            ChatTarget(reaction.chat, lockedName, isDirect = true)
+        } else {
+            ChatTarget(reaction.chat, reaction.chatName, reaction.isDirect)
+        }
+        val entry = shown.getOrPut(reaction.chat) { Shown(target, ArrayDeque(), HashSet()) }
+        entry.target = target
+        if (!entry.reactionIds.add(reaction.reactionId)) return
+        val account = reaction.chat.accountId
+        entry.chatIcon = if (locked) null else notifier.icons.icon(account, reaction.chatAvatar) ?: entry.chatIcon
+        entry.lines.addLast(
+            NotificationLine(
+                text = if (locked) resources.getString(R.string.chat_lock_notification_text) else reactionText(reaction),
+                timestampMs = reaction.timestampMs.toLong(),
+                senderName = if (locked) lockedName else reaction.senderName ?: reaction.senderId,
+                senderId = reaction.senderId,
+                senderIcon = if (locked || reaction.isDirect) null else notifier.icons.icon(account, reaction.senderAvatar),
+                hiddenText = if (locked) null else resources.getString(R.string.notification_reaction_hidden),
+            ),
+        )
+        while (entry.lines.size > MAX_LINES) entry.lines.removeFirst()
+        if (shown[reaction.chat] !== entry || reaction.chat in visibleChats.value) return
+        notifier.notifyMessages(target, entry.lines.toList(), unreadCount = entry.ids.size, chatIcon = entry.chatIcon)
+    }
+
+    /** "Reacted 👍 to: “start of the message”". */
+    private fun reactionText(reaction: IncomingReaction): String {
+        val key = reaction.key.take(MAX_KEY_CHARS)
+        val text = reaction.body?.let { resources.notificationText(it).toString() }
+            ?.replace('\n', ' ')
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: return resources.getString(R.string.notification_reaction_no_text, key)
+        val excerpt = if (text.length > MAX_EXCERPT_CHARS) text.take(MAX_EXCERPT_CHARS).trimEnd() + "…" else text
+        return resources.getString(R.string.notification_reaction, key, excerpt)
+    }
+
+    /**
+     * Drops notifications of chats that were read (anywhere) or are gone. One of only reactions
+     * stays: reactions don't make a chat unread.
+     */
     private fun onChats(chats: List<ChatSummary>) {
         val byRef = chats.associateBy { it.chat }
-        for (chat in shown.keys.toList()) {
+        for ((chat, entry) in shown.entries.toList()) {
             val summary = byRef[chat]
-            if (summary == null || (summary.unreadCount == 0u && !summary.isMarkedUnread)) dismiss(chat)
+            val read = summary != null && summary.unreadCount == 0u && !summary.isMarkedUnread
+            if (summary == null || (read && entry.ids.isNotEmpty())) dismiss(chat)
         }
     }
 
@@ -151,5 +216,17 @@ class MessageNotifier(
 
     private companion object {
         const val MAX_LINES = 8
+        const val MAX_EXCERPT_CHARS = 80
+        const val MAX_KEY_CHARS = 32
     }
+}
+
+/** New reactions of others to the user's messages, from every account. */
+private fun EstuaryCore.incomingReactions(): Flow<IncomingReaction> = callbackFlow {
+    val handle = subscribeIncomingReactions(object : IncomingReactionListener {
+        override fun onReaction(reaction: IncomingReaction) {
+            trySend(reaction)
+        }
+    })
+    awaitClose { handle.cancel(); handle.close() }
 }

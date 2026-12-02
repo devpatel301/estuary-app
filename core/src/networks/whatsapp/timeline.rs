@@ -16,8 +16,10 @@ use whatsapp_rust::Jid;
 
 use super::{
     WhatsAppNetwork,
-    convert::message_body,
-    messages::{MessageRow, MessageStore, ReactionRow, ReceiptRow, Status, StoredBody},
+    mentions::{self, MentionNames},
+    messages::{
+        MessageRow, MessageStore, PollVoteRow, ReactionRow, ReceiptRow, Status, StoredBody,
+    },
     person_label,
 };
 use crate::{
@@ -184,6 +186,12 @@ impl NetworkTimeline for WhatsAppTimeline {
                         } else {
                             store.poll_votes(&chat, polls).await.unwrap_or_default()
                         };
+                        // Who the messages (and the ones they quote) mention, to name them.
+                        let wanted = mentions::wanted(rows.iter().flat_map(|r| {
+                            std::iter::once(&r.body)
+                                .chain(r.reply_to.as_ref().and_then(|q| q.body.as_ref()))
+                        }));
+                        let names = mentions::names_for(&store, wanted).await;
                         let mut new_items = build_items(
                             &chat,
                             &rows,
@@ -191,9 +199,9 @@ impl NetworkTimeline for WhatsAppTimeline {
                             &receipts,
                             &reactions,
                             own.as_deref(),
+                            &names,
                         );
                         count_votes(&mut new_items, &votes, own.as_deref());
-                        show_mentions(&store, &mut new_items).await;
                         let diffs = if first {
                             vec![TimelineDiff::Reset {
                                 items: new_items.clone(),
@@ -468,6 +476,7 @@ impl NetworkTimeline for WhatsAppTimeline {
 }
 
 /// Timeline items for `rows` (oldest first): messages, with a date divider before each new day.
+/// `names`: who the messages mention.
 fn build_items(
     chat: &str,
     rows: &[MessageRow],
@@ -475,6 +484,7 @@ fn build_items(
     receipts: &[ReceiptRow],
     reactions: &[ReactionRow],
     own: Option<&str>,
+    names: &MentionNames,
 ) -> Vec<TimelineItem> {
     let mut reactions_of: HashMap<&str, Vec<ReactionGroup>> = HashMap::new();
     for reaction in reactions {
@@ -578,6 +588,7 @@ fn build_items(
                     is_group,
                     read_by.remove(row.id.as_str()).unwrap_or_default(),
                     reactions_of.remove(row.id.as_str()).unwrap_or_default(),
+                    names,
                 ),
             },
         });
@@ -585,75 +596,8 @@ fn build_items(
     items
 }
 
-/// "@919876543210" in texts as "@Name" (bold), for people we know.
-async fn show_mentions(store: &MessageStore, items: &mut [TimelineItem]) {
-    let numbers_in = |text: &str| -> Vec<String> {
-        text.match_indices('@')
-            .filter_map(|(at, _)| {
-                let digits: String = text[at + 1..]
-                    .chars()
-                    .take_while(char::is_ascii_digit)
-                    .collect();
-                (digits.len() >= 5).then_some(digits)
-            })
-            .collect()
-    };
-    let mut numbers: Vec<String> = Vec::new();
-    for item in items.iter() {
-        if let TimelineItemContent::Event { event } = &item.content
-            && let EventContent::Message {
-                body: MessageBody::Text { text, .. },
-            } = &event.content
-        {
-            numbers.extend(numbers_in(text));
-        }
-    }
-    if numbers.is_empty() {
-        return;
-    }
-    numbers.sort();
-    numbers.dedup();
-    let names: HashMap<String, String> = store
-        .names_by_number(numbers)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .collect();
-    if names.is_empty() {
-        return;
-    }
-    for item in items {
-        let TimelineItemContent::Event { event } = &mut item.content else {
-            continue;
-        };
-        let EventContent::Message {
-            body: MessageBody::Text { text, html },
-        } = &mut event.content
-        else {
-            continue;
-        };
-        let found: Vec<String> = numbers_in(text)
-            .into_iter()
-            .filter(|n| names.contains_key(n))
-            .collect();
-        if found.is_empty() {
-            continue;
-        }
-        let mut shown = html.take().unwrap_or_else(|| super::markup::escape(text));
-        for number in found {
-            let name = super::markup::escape(&names[&number]);
-            shown = shown.replace(&format!("@{number}"), &format!("<b>@{name}</b>"));
-        }
-        *html = Some(shown);
-    }
-}
-
 /// Fills in polls' vote counts (and the user's own choice).
-fn count_votes(
-    items: &mut [TimelineItem],
-    votes: &[(String, String, Vec<String>)],
-    own: Option<&str>,
-) {
+fn count_votes(items: &mut [TimelineItem], votes: &[PollVoteRow], own: Option<&str>) {
     if votes.is_empty() {
         return;
     }
@@ -673,12 +617,24 @@ fn count_votes(
             continue;
         };
         let mut voters = 0;
-        for (_, voter, options) in votes.iter().filter(|(p, _, o)| p == id && !o.is_empty()) {
+        for vote in votes
+            .iter()
+            .filter(|v| v.poll == id && !v.options.is_empty())
+        {
             voters += 1;
+            let reactor = Reactor {
+                user_id: vote.voter.clone(),
+                name: vote
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| person_label(vote.phone.as_deref(), &vote.voter)),
+                avatar_url: Some(vote.phone.clone().unwrap_or_else(|| vote.voter.clone())),
+            };
             for answer in &mut poll.answers {
-                if options.contains(&answer.id) {
+                if vote.options.contains(&answer.id) {
                     answer.votes += 1;
-                    answer.is_own_vote |= Some(voter.as_str()) == own;
+                    answer.is_own_vote |= Some(vote.voter.as_str()) == own;
+                    answer.voters.push(reactor.clone());
                 }
             }
         }
@@ -695,6 +651,7 @@ fn event(
     is_group: bool,
     read_by: Vec<ReadReceipt>,
     reactions: Vec<ReactionGroup>,
+    names: &MentionNames,
 ) -> TimelineEvent {
     let sent = matches!(row.status, Status::Sent | Status::Delivered | Status::Read);
     let shown = !matches!(row.body, StoredBody::Pending | StoredBody::Revoked);
@@ -711,13 +668,14 @@ fn event(
     };
     TimelineEvent {
         is_forwarded: row.forwarded > 0,
+        forwarded_from: None,
         event_id: Some(row.id.clone()),
         sender_id: row.sender.clone(),
         sender_name,
         is_own: row.from_me,
         timestamp_ms: millis(row.timestamp_ms),
         content: EventContent::Message {
-            body: message_body(&row.body, Some((chat, &row.id))),
+            body: mentions::shown_body(&row.body, Some((chat, &row.id)), names),
         },
         is_edited: row.edited,
         send_state: match row.status {
@@ -742,8 +700,9 @@ fn event(
             },
             is_own: reply.from_me,
             content: reply.body.as_ref().map(|body| EventContent::Message {
-                body: message_body(body, None),
+                body: mentions::shown_body(body, None, names),
             }),
+            from_chat: None,
         }),
         can_reply: !matches!(row.status, Status::Sending | Status::Failed)
             && !matches!(row.body, StoredBody::Pending | StoredBody::Revoked),
@@ -798,6 +757,7 @@ mod tests {
             body: StoredBody::Text {
                 text: id.into(),
                 preview: None,
+                mentions: Default::default(),
             },
             edited: false,
             status: Status::Received,
@@ -816,7 +776,15 @@ mod tests {
             row("b", 10 * DAY + 2000),
             row("c", 12 * DAY),
         ];
-        let items = build_items("g@g.us", &rows, true, &[], &[], None);
+        let items = build_items(
+            "g@g.us",
+            &rows,
+            true,
+            &[],
+            &[],
+            None,
+            &MentionNames::default(),
+        );
         let kinds: Vec<_> = items
             .iter()
             .map(|i| match &i.content {

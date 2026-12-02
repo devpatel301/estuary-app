@@ -12,15 +12,19 @@
 mod address;
 mod convert;
 mod extras;
+mod forward;
 mod index;
 pub(crate) mod keys;
 mod leave_space;
 pub(crate) mod login;
+mod mentions;
 mod message_info;
 mod notification_settings;
 mod notify;
 mod outgoing;
+mod people;
 mod pins;
+mod private_reply;
 pub(crate) mod qr_login;
 mod reads;
 pub(crate) mod references;
@@ -51,7 +55,7 @@ use matrix_sdk_ui::{
     room_list_service::{RoomListItem, RoomListService, filters},
     spaces::{SpaceFilter, SpaceService},
     sync_service::{self, SyncService},
-    timeline::{LatestEventValue, RoomExt},
+    timeline::{LatestEventValue, LatestEventValueLocalState, RoomExt},
 };
 use tokio::sync::{
     broadcast::{self, error::RecvError},
@@ -210,8 +214,12 @@ pub(crate) struct MatrixNetwork {
     verification_requests: broadcast::Sender<VerificationRequest>,
     /// New messages to notify.
     incoming: broadcast::Sender<crate::api::types::IncomingMessage>,
+    /// New reactions to the user's messages, to notify.
+    reactions: broadcast::Sender<crate::api::types::IncomingReaction>,
     /// Chats read here, shown as read before the server confirms.
     reads: Arc<reads::Reads>,
+    /// Names of people the store doesn't know, looked up on the server.
+    people: Arc<people::People>,
     account: watch::Receiver<Account>,
     /// Rooms with an open timeline, subscribed in sliding sync (for their pinned messages).
     subscriptions: Arc<subscriptions::RoomSubscriptions>,
@@ -262,7 +270,9 @@ impl MatrixNetwork {
         let (spaces_tx, spaces) = watch::channel(None);
         let (account_tx, account) = watch::channel(describe_account(&client, &handle));
         let (incoming, _) = broadcast::channel(64);
+        let (reactions, _) = broadcast::channel(32);
         let reads = Arc::new(reads::Reads::default());
+        let people = people::People::new();
         let tasks = vec![
             runtime::spawn_guarded(mirror_spaces(space_service.clone(), spaces_tx)),
             runtime::spawn_guarded(mirror_room_list(
@@ -270,6 +280,7 @@ impl MatrixNetwork {
                 handle.id().clone(),
                 chats_tx,
                 reads.clone(),
+                people.clone(),
             )),
             runtime::spawn_guarded({
                 let (reads, client) = (reads.clone(), client.clone());
@@ -284,7 +295,9 @@ impl MatrixNetwork {
                 client.clone(),
                 handle.id().clone(),
                 index.clone(),
+                people.clone(),
                 incoming.clone(),
+                reactions.clone(),
             )),
             runtime::spawn_guarded(supervise_sync(sync_service.clone(), account_tx)),
             runtime::spawn_guarded(watch_session(client.clone(), handle.clone(), keys)),
@@ -304,7 +317,9 @@ impl MatrixNetwork {
             index,
             verification_requests,
             incoming,
+            reactions,
             reads,
+            people,
             account,
             _tasks: tasks,
         }))
@@ -351,6 +366,10 @@ impl Network for MatrixNetwork {
 
     fn incoming(&self) -> BoxStream<'static, crate::api::types::IncomingMessage> {
         crate::util::broadcast_stream(self.incoming.subscribe())
+    }
+
+    fn incoming_reactions(&self) -> BoxStream<'static, crate::api::types::IncomingReaction> {
+        crate::util::broadcast_stream(self.reactions.subscribe())
     }
 
     async fn load_media(&self, source: &str) -> Result<Vec<u8>, CoreError> {
@@ -659,6 +678,7 @@ impl Network for MatrixNetwork {
                 timeline,
                 self.client.user_id().map(ToOwned::to_owned),
                 self.reads.clone(),
+                self.people.clone(),
             )
             .holding(subscription),
         ))
@@ -685,6 +705,7 @@ impl Network for MatrixNetwork {
                 timeline,
                 self.client.user_id().map(ToOwned::to_owned),
                 self.reads.clone(),
+                self.people.clone(),
             )
             .holding(subscription),
         ))
@@ -971,9 +992,10 @@ async fn mirror_room_list(
     account_id: Arc<str>,
     tx: watch::Sender<Option<Vec<ChatSummary>>>,
     reads: Arc<reads::Reads>,
+    people: Arc<people::People>,
 ) {
     loop {
-        if let Err(e) = mirror_room_list_once(&service, &account_id, &tx, &reads).await {
+        if let Err(e) = mirror_room_list_once(&service, &account_id, &tx, &reads, &people).await {
             warn!("room list stopped: {e}");
         }
         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -985,7 +1007,9 @@ async fn mirror_room_list_once(
     account_id: &Arc<str>,
     tx: &watch::Sender<Option<Vec<ChatSummary>>>,
     reads: &reads::Reads,
+    people: &Arc<people::People>,
 ) -> Result<(), CoreError> {
+    let mut learned = people.learned();
     let list = service
         .all_rooms()
         .await
@@ -1009,11 +1033,27 @@ async fn mirror_room_list_once(
             diffs = entries.next() => {
                 let Some(diffs) = diffs else { break };
                 for diff in diffs {
-                    apply_room_diff(&mut rows, account_id, diff).await;
+                    apply_room_diff(&mut rows, account_id, people, diff).await;
                 }
             }
             // Read here: show it at once.
             () = reads.changed.notified() => {}
+            // The name of someone the store doesn't know: the sender of a chat's latest message?
+            // (`people` keeps the channel open.)
+            learned = learned.recv() => {
+                let Ok(learned) = learned else { continue };
+                let Some(index) = rows
+                    .iter()
+                    .position(|row| row.chat.id == learned.room_id.as_str())
+                else {
+                    continue;
+                };
+                let Ok(room) = service.room(&learned.room_id) else { continue };
+                if latest_sender(&room).await.as_deref() != Some(&*learned.user_id) {
+                    continue;
+                }
+                rows[index] = listed_chat(&room, account_id, Some(people)).await;
+            }
         }
         let mut shown = rows.clone();
         reads.apply(&mut shown);
@@ -1025,17 +1065,22 @@ async fn mirror_room_list_once(
 async fn apply_room_diff(
     rows: &mut Vec<ChatSummary>,
     account_id: &Arc<str>,
+    people: &Arc<people::People>,
     diff: VectorDiff<RoomListItem>,
 ) {
     match diff {
         VectorDiff::Append { values } => {
             for item in &values {
-                rows.push(chat_summary(item, account_id).await);
+                rows.push(listed_chat(item, account_id, Some(people)).await);
             }
         }
         VectorDiff::Clear => rows.clear(),
-        VectorDiff::PushFront { value } => rows.insert(0, chat_summary(&value, account_id).await),
-        VectorDiff::PushBack { value } => rows.push(chat_summary(&value, account_id).await),
+        VectorDiff::PushFront { value } => {
+            rows.insert(0, listed_chat(&value, account_id, Some(people)).await)
+        }
+        VectorDiff::PushBack { value } => {
+            rows.push(listed_chat(&value, account_id, Some(people)).await)
+        }
         VectorDiff::PopFront => {
             if !rows.is_empty() {
                 rows.remove(0);
@@ -1045,11 +1090,11 @@ async fn apply_room_diff(
             rows.pop();
         }
         VectorDiff::Insert { index, value } => {
-            let summary = chat_summary(&value, account_id).await;
+            let summary = listed_chat(&value, account_id, Some(people)).await;
             rows.insert(index.min(rows.len()), summary);
         }
         VectorDiff::Set { index, value } => {
-            let summary = chat_summary(&value, account_id).await;
+            let summary = listed_chat(&value, account_id, Some(people)).await;
             if let Some(row) = rows.get_mut(index) {
                 *row = summary;
             }
@@ -1063,7 +1108,7 @@ async fn apply_room_diff(
         VectorDiff::Reset { values } => {
             rows.clear();
             for item in &values {
-                rows.push(chat_summary(item, account_id).await);
+                rows.push(listed_chat(item, account_id, Some(people)).await);
             }
         }
     }
@@ -1074,11 +1119,22 @@ fn count(n: u64) -> u32 {
 }
 
 async fn chat_summary(room: &Room, account_id: &Arc<str>) -> ChatSummary {
+    listed_chat(room, account_id, None).await
+}
+
+/// `room` as a chat summary. `people` names the sender of its latest message when the store
+/// doesn't know them (looking them up in the background; the room list shows the name when it
+/// arrives).
+async fn listed_chat(
+    room: &Room,
+    account_id: &Arc<str>,
+    people: Option<&Arc<people::People>>,
+) -> ChatSummary {
     let name = room
         .cached_display_name()
         .map(|name| name.to_string())
         .unwrap_or_else(|| room.room_id().to_string());
-    let (preview, last_activity_ms) = latest_preview(room).await;
+    let (preview, last_activity_ms) = latest_preview(room, people).await;
     ChatSummary {
         chat: ChatRef {
             account_id: account_id.to_string(),
@@ -1125,7 +1181,18 @@ async fn invite_details(room: &Room) -> Option<ChatInvite> {
     })
 }
 
-async fn latest_preview(room: &Room) -> (Option<ChatPreview>, Option<u64>) {
+/// The sender of `room`'s latest message (not one being sent).
+async fn latest_sender(room: &Room) -> Option<matrix_sdk::ruma::OwnedUserId> {
+    match RoomExt::latest_event(room).await {
+        LatestEventValue::Remote { sender, .. } => Some(sender),
+        _ => None,
+    }
+}
+
+async fn latest_preview(
+    room: &Room,
+    people: Option<&Arc<people::People>>,
+) -> (Option<ChatPreview>, Option<u64>) {
     match RoomExt::latest_event(room).await {
         LatestEventValue::Remote {
             timestamp,
@@ -1137,9 +1204,20 @@ async fn latest_preview(room: &Room) -> (Option<ChatPreview>, Option<u64>) {
         } => (
             Some(ChatPreview {
                 sender_name: convert::display_name(&profile)
+                    .or_else(|| {
+                        let people = people.filter(|_| !is_own)?;
+                        match people.cached(room.room_id(), &sender) {
+                            Some(person) => person.name,
+                            None => {
+                                people.request(room, &sender);
+                                None
+                            }
+                        }
+                    })
                     .or_else(|| Some(sender.localpart().to_owned())),
                 is_own,
-                content: convert::event_content(&content),
+                content: shown_preview(room, convert::event_content(&content)),
+                is_sending: false,
             }),
             Some(convert::millis(timestamp)),
         ),
@@ -1147,12 +1225,22 @@ async fn latest_preview(room: &Room) -> (Option<ChatPreview>, Option<u64>) {
             timestamp,
             profile,
             content,
+            state,
             ..
         } => (
             Some(ChatPreview {
                 sender_name: convert::display_name(&profile),
                 is_own: true,
-                content: convert::event_content(&content),
+                content: match convert::event_content(&content) {
+                    // Being sent: Estuary's own fallbacks off (its extra content isn't here).
+                    crate::api::types::EventContent::Message { body } => {
+                        crate::api::types::EventContent::Message {
+                            body: convert::shown_without_content(body).body,
+                        }
+                    }
+                    state => state,
+                },
+                is_sending: matches!(state, LatestEventValueLocalState::IsSending),
             }),
             Some(convert::millis(timestamp)),
         ),
@@ -1160,6 +1248,29 @@ async fn latest_preview(room: &Room) -> (Option<ChatPreview>, Option<u64>) {
             (None, Some(convert::millis(timestamp)))
         }
         LatestEventValue::None => (None, None),
+    }
+}
+
+/// What the chat list shows of `room`'s latest message (`content`): a forward's original, a
+/// private reply's answer, without the fallbacks for other clients.
+fn shown_preview(
+    room: &Room,
+    content: crate::api::types::EventContent,
+) -> crate::api::types::EventContent {
+    use crate::api::types::EventContent;
+    use matrix_sdk_base::latest_event::LatestEventValue as Stored;
+    let EventContent::Message { body } = content else {
+        return content;
+    };
+    let special = match (**room).latest_event() {
+        Stored::Remote(event) => convert::special_content(event.raw().json().get()),
+        _ => None,
+    };
+    EventContent::Message {
+        body: match special {
+            Some(special) => convert::shown(&special, body, false).body,
+            None => body,
+        },
     }
 }
 

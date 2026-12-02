@@ -374,6 +374,7 @@ fun ReactionChips(reactions: List<ReactionGroup>, accountId: String, onToggle: (
                     }
                 }
                 DropdownMenu(expanded = showWho, onDismissRequest = { showWho = false }) {
+                    val openPerson = LocalOpenPerson.current
                     reaction.reactors.forEach { reactor ->
                         DropdownMenuItem(
                             leadingIcon = {
@@ -381,7 +382,11 @@ fun ReactionChips(reactions: List<ReactionGroup>, accountId: String, onToggle: (
                             },
                             text = { Text(reactor.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             trailingIcon = { Text(reaction.key, fontSize = 18.sp) },
-                            onClick = { showWho = false },
+                            // Their profile (Message, Mention, …).
+                            onClick = {
+                                showWho = false
+                                openPerson?.open(reactor.userId, reactor.name, reactor.avatarUrl)
+                            },
                         )
                     }
                 }

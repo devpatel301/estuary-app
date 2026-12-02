@@ -77,6 +77,10 @@ pub struct ChatPreview {
     pub sender_name: Option<String>,
     pub is_own: bool,
     pub content: EventContent,
+    /// The user's message, still being sent (the chat list shows it with dots).
+    #[serde(default)]
+    #[uniffi(default = false)]
+    pub is_sending: bool,
 }
 
 /// A signed-in account. There can be several per network.
@@ -220,6 +224,28 @@ pub struct TimelineEvent {
     pub link_preview: Option<LinkPreview>,
     /// The sender forwarded it from another chat (shown as "Forwarded").
     pub is_forwarded: bool,
+    /// Where a forwarded message came from, when the sender said (Matrix, MSC4553): tapping
+    /// "Forwarded" opens it there.
+    #[uniffi(default = None)]
+    pub forwarded_from: Option<ForwardOrigin>,
+}
+
+/// The original of a forwarded message: its chat (a Matrix room id) and event id.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ForwardOrigin {
+    pub chat_id: String,
+    pub event_id: String,
+    /// Who sent the original (a Matrix user id), if known.
+    #[uniffi(default = None)]
+    pub sender_id: Option<String>,
+}
+
+/// A message to forward, as the forwarding chat knows it (see
+/// [`crate::api::ChatTimeline::forward_text`] and [`MediaUpload::forward_source`]).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ForwardSource {
+    pub chat: ChatRef,
+    pub event_id: String,
 }
 
 /// A thread's summary on its first message.
@@ -551,8 +577,8 @@ pub struct ReactionGroup {
     pub is_own: bool,
 }
 
-/// Someone who reacted.
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+/// Someone who reacted (or voted in a poll).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, uniffi::Record)]
 pub struct Reactor {
     pub user_id: String,
     pub name: String,
@@ -589,6 +615,20 @@ pub struct ReplyPreview {
     pub is_own: bool,
     /// `None` while the quoted message hasn't been loaded (or can't be).
     pub content: Option<EventContent>,
+    /// A private reply: the other chat the quoted message is in (tapping the quote opens it
+    /// there). `None` for a reply to a message of this chat.
+    #[uniffi(default = None)]
+    pub from_chat: Option<ReplyChat>,
+}
+
+/// The chat a privately answered message is in.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ReplyChat {
+    /// Its id (a Matrix room id, or a WhatsApp group JID).
+    pub id: String,
+    /// Its name, if the user is in it.
+    #[uniffi(default = None)]
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, uniffi::Enum)]
@@ -898,6 +938,10 @@ pub struct MediaUpload {
     /// natively; on Matrix only Estuary does).
     #[uniffi(default = false)]
     pub forwarded: bool,
+    /// With `forwarded`: the message the file is forwarded from. Matrix then says where it
+    /// came from (MSC4553), when the original is a Matrix message this account can read.
+    #[uniffi(default = None)]
+    pub forward_source: Option<ForwardSource>,
     /// WhatsApp: a photo or video the recipient can open only once.
     #[uniffi(default = false)]
     pub view_once: bool,
@@ -926,6 +970,9 @@ pub struct PollAnswer {
     pub votes: u32,
     /// The user picked it.
     pub is_own_vote: bool,
+    /// Who picked it (empty while the votes are hidden), for "who voted".
+    #[serde(default)]
+    pub voters: Vec<Reactor>,
 }
 
 /// What the app needs to show and fetch a message's file. `source` and `thumbnail` are opaque:
@@ -1332,6 +1379,37 @@ pub struct IncomingMessage {
 #[uniffi::export(foreign)]
 pub trait IncomingMessageListener: Send + Sync {
     fn on_message(&self, message: IncomingMessage);
+}
+
+/// Someone else just reacted to one of the user's messages (never history, never the user's own
+/// reactions; muted chats left out).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct IncomingReaction {
+    pub chat: ChatRef,
+    pub chat_name: String,
+    /// The chat's picture (an `avatar_url` for `load_avatar`); for a direct chat without one, the
+    /// other person's.
+    pub chat_avatar: Option<String>,
+    pub is_direct: bool,
+    /// Unique per reaction (Matrix: the reaction's event id).
+    pub reaction_id: String,
+    /// The user's message reacted to.
+    pub event_id: String,
+    pub sender_id: String,
+    pub sender_name: Option<String>,
+    /// The sender's picture (an `avatar_url` for `load_avatar`).
+    pub sender_avatar: Option<String>,
+    /// The reaction: an emoji (on Matrix it can be any text).
+    pub key: String,
+    /// The message reacted to, for an excerpt (`None` if it isn't known).
+    pub body: Option<MessageBody>,
+    pub timestamp_ms: u64,
+}
+
+/// Told about every [`IncomingReaction`] of every account.
+#[uniffi::export(foreign)]
+pub trait IncomingReactionListener: Send + Sync {
+    fn on_reaction(&self, reaction: IncomingReaction);
 }
 
 /// Told when another session of a Matrix account asks to verify this device.

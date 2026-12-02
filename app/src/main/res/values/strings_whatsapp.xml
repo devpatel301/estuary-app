@@ -17,4 +17,7 @@
     <string name="wa_default_timer">Default message timer</string>
     <string name="wa_default_timer_hint">New one-to-one chats start with disappearing messages</string>
     <string name="privacy_default_timer">Default message timer</string>
+
+    <!-- Tapping a mentioned group (in a community's announcements) the user hasn't joined. -->
+    <string name="wa_mention_not_in_group">You aren\'t in this group. Join it from the community.</string>
 </resources>

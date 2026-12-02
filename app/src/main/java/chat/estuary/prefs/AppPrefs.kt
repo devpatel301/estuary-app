@@ -21,6 +21,18 @@ enum class AutoDownload {
     Always,
 }
 
+/** Which reactions to the user's messages notify. */
+enum class ReactionNotifications {
+    /** In every chat. */
+    All,
+
+    /** In direct (one-to-one) chats only. */
+    DirectOnly,
+
+    /** Never. */
+    Off,
+}
+
 /** The tab the app opens on. */
 enum class StartTab { Chats, Spaces }
 
@@ -58,6 +70,8 @@ data class AppPrefs(
     val largeEmoji: Boolean = true,
     /** A switch in the forward dialog: mark forwarded messages as forwarded (default on). */
     val markForwarded: Boolean = true,
+    /** Opening a chat with unread messages starts at the first unread one (else at the newest). */
+    val jumpToUnread: Boolean = true,
 
     // --- Media ---
     val autoDownloadPhotos: AutoDownload = AutoDownload.Always,
@@ -73,6 +87,8 @@ data class AppPrefs(
     val hideNotificationText: Boolean = false,
     /** Group chats notify only for messages that mention the user (or reply to them). */
     val groupsMentionsOnly: Boolean = false,
+    /** Someone reacting to the user's message notifies ("Alice reacted 👍 to …"). */
+    val reactionNotifications: ReactionNotifications = ReactionNotifications.DirectOnly,
 
     // --- Privacy ---
     /** No screenshots or screen recording, and a blank preview in recent apps. */
@@ -96,6 +112,8 @@ data class AppPrefs(
     val swipeRight: SwipeAction = SwipeAction.ReadUnread,
     /** Swiping a chat to the left (towards the start). */
     val swipeLeft: SwipeAction = SwipeAction.Archive,
+    /** Chats in a space (Matrix) or community (WhatsApp) show it in the chat list, like WhatsApp. */
+    val showChatSpace: Boolean = true,
     /**
      * The chat background: `null` for none, `#RRGGBB` for a solid color, else the absolute path of
      * a picture in the app's storage (`filesDir/wallpaper/…`). Read it with [wallpaperColor] and
@@ -145,6 +163,7 @@ class AppPrefsStore(context: Context) {
             showRoomEvents = bool("show_room_events", defaults.showRoomEvents),
             largeEmoji = bool("large_emoji", defaults.largeEmoji),
             markForwarded = bool("mark_forwarded", defaults.markForwarded),
+            jumpToUnread = bool("jump_to_unread", defaults.jumpToUnread),
             autoDownloadPhotos = auto("auto_photos", defaults.autoDownloadPhotos),
             autoDownloadVideos = auto("auto_videos", defaults.autoDownloadVideos),
             autoDownloadFiles = auto("auto_files", defaults.autoDownloadFiles),
@@ -152,6 +171,9 @@ class AppPrefsStore(context: Context) {
             saveToGallery = bool("save_to_gallery", defaults.saveToGallery),
             hideNotificationText = bool("hide_notification_text", defaults.hideNotificationText),
             groupsMentionsOnly = bool("groups_mentions_only", defaults.groupsMentionsOnly),
+            reactionNotifications = stored.getString("reaction_notifications", null)
+                ?.let { name -> ReactionNotifications.entries.firstOrNull { it.name == name } }
+                ?: defaults.reactionNotifications,
             blockScreenshots = bool("block_screenshots", defaults.blockScreenshots),
             incognitoKeyboard = bool("incognito_keyboard", defaults.incognitoKeyboard),
             appLock = bool("app_lock", defaults.appLock),
@@ -164,6 +186,7 @@ class AppPrefsStore(context: Context) {
                 ?.let { name -> SwipeAction.entries.firstOrNull { it.name == name } } ?: defaults.swipeRight,
             swipeLeft = stored.getString("swipe_left", null)
                 ?.let { name -> SwipeAction.entries.firstOrNull { it.name == name } } ?: defaults.swipeLeft,
+            showChatSpace = bool("show_chat_space", defaults.showChatSpace),
             wallpaper = stored.getString("wallpaper", null),
             wallpaperDim = stored.getFloat("wallpaper_dim", defaults.wallpaperDim),
         )
@@ -175,6 +198,7 @@ class AppPrefsStore(context: Context) {
         putBoolean("show_room_events", p.showRoomEvents)
         putBoolean("large_emoji", p.largeEmoji)
         putBoolean("mark_forwarded", p.markForwarded)
+        putBoolean("jump_to_unread", p.jumpToUnread)
         putString("auto_photos", p.autoDownloadPhotos.name)
         putString("auto_videos", p.autoDownloadVideos.name)
         putString("auto_files", p.autoDownloadFiles.name)
@@ -182,6 +206,7 @@ class AppPrefsStore(context: Context) {
         putBoolean("save_to_gallery", p.saveToGallery)
         putBoolean("hide_notification_text", p.hideNotificationText)
         putBoolean("groups_mentions_only", p.groupsMentionsOnly)
+        putString("reaction_notifications", p.reactionNotifications.name)
         putBoolean("block_screenshots", p.blockScreenshots)
         putBoolean("incognito_keyboard", p.incognitoKeyboard)
         putBoolean("app_lock", p.appLock)
@@ -191,6 +216,7 @@ class AppPrefsStore(context: Context) {
         putString("start_tab", p.startTab.name)
         putString("swipe_right", p.swipeRight.name)
         putString("swipe_left", p.swipeLeft.name)
+        putBoolean("show_chat_space", p.showChatSpace)
         if (p.wallpaper == null) remove("wallpaper") else putString("wallpaper", p.wallpaper)
         putFloat("wallpaper_dim", p.wallpaperDim)
     }

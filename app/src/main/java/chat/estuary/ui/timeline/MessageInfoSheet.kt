@@ -1,5 +1,6 @@
 package chat.estuary.ui.timeline
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -63,6 +64,14 @@ fun MessageInfoSheet(
         }
     }
     val colors = MaterialTheme.colorScheme
+    // A person in the lists opens their profile (the sheet closes first).
+    val openPerson = LocalOpenPerson.current
+    val onPerson: ((ReadReceipt) -> Unit)? = openPerson?.let { open ->
+        { receipt ->
+            onDismiss()
+            open.open(receipt.userId, receipt.name, receipt.avatarUrl)
+        }
+    }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         LazyColumn(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
             item(key = "title") {
@@ -108,13 +117,13 @@ fun MessageInfoSheet(
                         HorizontalDivider(Modifier.padding(top = 8.dp))
                         SectionTitle(stringResource(R.string.message_info_read_by))
                     }
-                    people("read", shown.readBy, accountId)
+                    people("read", shown.readBy, accountId, onPerson)
                     if (shown.tracksDelivery) {
                         item(key = "delivered-header") {
                             HorizontalDivider(Modifier.padding(top = 8.dp))
                             SectionTitle(stringResource(R.string.message_info_delivered_to))
                         }
-                        people("delivered", shown.deliveredTo, accountId)
+                        people("delivered", shown.deliveredTo, accountId, onPerson)
                     } else if (readsOnlyNote) {
                         item(key = "note") {
                             Text(
@@ -136,6 +145,7 @@ private fun LazyListScope.people(
     section: String,
     receipts: List<ReadReceipt>,
     accountId: String,
+    onPerson: ((ReadReceipt) -> Unit)?,
 ) {
     if (receipts.isEmpty()) {
         item(key = "$section-none") {
@@ -152,7 +162,10 @@ private fun LazyListScope.people(
         val name = receipt.name ?: receipt.userId
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = onPerson != null) { onPerson?.invoke(receipt) }
+                .padding(horizontal = 24.dp, vertical = 8.dp),
         ) {
             InitialsAvatar(name, receipt.userId, size = 40.dp, avatarUrl = receipt.avatarUrl, accountId = accountId)
             Spacer(Modifier.width(16.dp))

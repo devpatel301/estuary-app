@@ -6,9 +6,11 @@
 pub(crate) fn to_html(text: &str) -> Option<String> {
     let has_markup =
         text.contains(['*', '_', '~', '`']) || text.lines().any(|l| l.starts_with("> "));
-    if !has_markup {
-        return None;
-    }
+    has_markup.then(|| render(text))
+}
+
+/// `text` as HTML, formatted or not (lines joined with `<br>`).
+pub(crate) fn render(text: &str) -> String {
     let mut html = String::with_capacity(text.len() + 32);
     let mut in_quote = false;
     // Lines of an open ``` block.
@@ -67,7 +69,7 @@ pub(crate) fn to_html(text: &str) -> Option<String> {
     if in_quote {
         html.push_str("</blockquote>");
     }
-    Some(html)
+    html
 }
 
 fn flush_block(lines: Vec<String>, html: &mut String) {

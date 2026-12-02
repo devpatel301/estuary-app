@@ -2,7 +2,6 @@ package chat.estuary.ui.media
 
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -118,7 +117,7 @@ private fun Picture(media: MediaInfo, accountId: String, sticker: Boolean, recei
             .aspectRatio(media.aspect())
             .clip(RoundedCornerShape(12.dp))
             .background(if (sticker) Color.Transparent else MaterialTheme.colorScheme.surfaceVariant)
-            .clickable { if (full?.file != null) onClick() else full?.start() },
+            .mediaClickable { if (full?.file != null) onClick() else full?.start() },
     ) {
         if (file != null) {
             AsyncImage(
@@ -164,7 +163,7 @@ private fun VideoThumbnail(media: MediaInfo, accountId: String, received: Boolea
             .aspectRatio(media.aspect())
             .clip(RoundedCornerShape(12.dp))
             .background(Color.Black)
-            .clickable(onClick = onClick),
+            .mediaClickable(onClick = onClick),
     ) {
         thumbnail?.file?.let {
             AsyncImage(model = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
@@ -317,7 +316,7 @@ private fun FileRow(media: MediaInfo, accountId: String, kind: MediaKind) {
             .widthIn(min = 200.dp, max = 300.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(content.copy(alpha = 0.08f))
-            .clickable {
+            .mediaClickable {
                 val file = handle?.file
                 if (file != null) context.openFile(file, media.mimetype) else {
                     openWhenReady = true

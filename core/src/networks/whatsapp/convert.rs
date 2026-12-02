@@ -8,7 +8,9 @@ use whatsapp_rust::{
     wacore_binary::JidExt,
 };
 
-use super::messages::{StoredBody, StoredContact, StoredLinkPreview, StoredMedia, StoredMediaInfo};
+use super::messages::{
+    StoredBody, StoredContact, StoredLinkPreview, StoredMedia, StoredMediaInfo, StoredMentions,
+};
 use crate::api::types::{MediaInfo, MediaKind, MessageBody, PollAnswer, PollInfo};
 
 /// Separates the parts of a WhatsApp media source: `[t␟]chat␟id`.
@@ -258,22 +260,38 @@ fn link_preview(base: &wa::Message) -> Option<StoredLinkPreview> {
 /// (reactions, poll votes, key shares, …).
 pub(crate) fn body(message: &wa::Message) -> Option<StoredBody> {
     let base = message.get_base_message();
+    // A message mentioning a group comes wrapped (for clients that can't show that).
+    if let Some(inner) = base
+        .group_mentioned_message
+        .as_option()
+        .and_then(|wrapper| wrapper.message.as_option())
+    {
+        return body(inner);
+    }
     if message.is_view_once()
         && let Some(body) = super::view_once::body(base)
     {
         return Some(body);
     }
+    let mentions = super::mentions::stored(super::rich::context_info(base));
     if let Some(text) = base.text_content() {
         return Some(StoredBody::Text {
             text: text.to_owned(),
             preview: link_preview(base),
+            mentions,
         });
     }
     let info = media_info(message);
     let media = |kind, caption: Option<&String>| {
+        let caption = caption.filter(|c| !c.is_empty()).cloned();
         Some(StoredBody::Media {
             kind,
-            caption: caption.filter(|c| !c.is_empty()).cloned(),
+            mentions: if caption.is_some() {
+                mentions.clone()
+            } else {
+                StoredMentions::default()
+            },
+            caption,
             info: info.clone(),
         })
     };
@@ -372,6 +390,7 @@ pub(crate) fn body(message: &wa::Message) -> Option<StoredBody> {
         return Some(StoredBody::Text {
             text,
             preview: None,
+            mentions,
         });
     }
     // Known kinds we can't show yet get a placeholder. Everything else (reactions, poll votes,
@@ -407,6 +426,7 @@ pub(crate) fn message_body(body: &StoredBody, at: Option<(&str, &str)>) -> Messa
             kind,
             caption,
             info,
+            ..
         } => MessageBody::Media {
             media: at
                 .filter(|_| !matches!(kind, StoredMedia::Location | StoredMedia::Contact))
@@ -456,6 +476,7 @@ pub(crate) fn message_body(body: &StoredBody, at: Option<(&str, &str)>) -> Messa
                         text: o.clone(),
                         votes: 0,
                         is_own_vote: false,
+                        voters: Vec::new(),
                     })
                     .collect(),
                 // 0 means "any number" on WhatsApp.
@@ -596,7 +617,8 @@ mod tests {
             incoming(&text),
             Incoming::New(StoredBody::Text {
                 text: "hi".into(),
-                preview: None
+                preview: None,
+                mentions: Default::default(),
             })
         );
 
@@ -653,6 +675,7 @@ mod tests {
                 kind: StoredMedia::Video,
                 caption: None,
                 info: media_info(&note),
+                mentions: Default::default(),
             },
             Some(("chat", "id")),
         ) else {

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Screen readers: what tapping "Forwarded" above a forwarded message does -->
+    <string name="forwarded_open_original">Open the original message</string>
+    <!-- The quote of a private reply ("Reply privately"): who wrote the quoted message and in which group; %1$s: the sender, %2$s: the group -->
+    <string name="private_reply_from_chat">%1$s · %2$s</string>
+</resources>

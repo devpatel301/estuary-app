@@ -4,7 +4,6 @@ import android.graphics.Matrix
 import android.net.Uri
 import android.view.TextureView
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -171,7 +170,7 @@ fun RoundVideo(media: MediaInfo, accountId: String) {
             .size(220.dp)
             .clip(CircleShape)
             .background(Color.Black)
-            .clickable {
+            .mediaClickable {
                 if (file == null) {
                     video?.start()
                 } else {
@@ -251,7 +250,7 @@ fun GifVideo(media: MediaInfo, accountId: String, received: Boolean, aspect: Flo
             .aspectRatio(aspect)
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
-            .clickable { if (file != null) onOpen() else video?.start() },
+            .mediaClickable { if (file != null) onOpen() else video?.start() },
     ) {
         thumbnail?.file?.let {
             AsyncImage(model = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())

@@ -923,6 +923,7 @@ mod tests {
             preview: Some(ChatPreview {
                 sender_name: Some("Zoë".to_owned()),
                 is_own: false,
+                is_sending: false,
                 content: EventContent::Message {
                     body: MessageBody::Text {
                         text: format!("hello from {id}"),

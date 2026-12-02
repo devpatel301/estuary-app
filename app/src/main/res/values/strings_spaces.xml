@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Chat list: the space (Matrix) or community (WhatsApp) a chat is in, as screen readers read it -->
+    <string name="chat_list_in_space">In space %1$s</string>
+    <string name="chat_list_in_community">In community %1$s</string>
+</resources>

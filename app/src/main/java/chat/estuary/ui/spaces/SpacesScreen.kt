@@ -130,6 +130,8 @@ fun SpaceScreen(
     modifier: Modifier = Modifier,
     /** The space's info and settings (members, rooms, permissions, …). */
     onOpenInfo: () -> Unit = {},
+    /** A chat's info, from tapping its avatar. */
+    onOpenChatInfo: ((ChatRef) -> Unit)? = null,
 ) {
     val viewModel = coreViewModel(key = "space:${space.accountId}:${space.id}") { SpaceViewModel(it, space) }
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -211,7 +213,12 @@ fun SpaceScreen(
                     if (chats.isNotEmpty()) {
                         item(key = "header:chats") { SectionHeader(stringResource(R.string.space_your_chats)) }
                         items(chats, key = { "chat:${it.chat.id}" }) { chat ->
-                            ChatRow(chat, selected = chat.chat == selectedChat, onClick = { onOpenChat(chat) })
+                            ChatRow(
+                                chat,
+                                selected = chat.chat == selectedChat,
+                                onClick = { onOpenChat(chat) },
+                                onAvatarClick = onOpenChatInfo?.let { open -> { open(chat.chat) } },
+                            )
                         }
                     }
                     if (state.notJoined.isNotEmpty()) {

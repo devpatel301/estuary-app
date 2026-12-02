@@ -179,6 +179,7 @@ impl WhatsAppNetwork {
                         kind: StoredMedia::Sticker,
                         caption: None,
                         info: Some(info),
+                        mentions: Default::default(),
                     },
                     media: Some(message.encode_to_vec()),
                     status: Status::Sending,

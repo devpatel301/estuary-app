@@ -60,8 +60,8 @@ use whatsapp_rust_sqlite_storage::SqliteStore;
 
 use self::{
     convert::{
-        Incoming, Quote, incoming, is_supported_chat, media_reference, message_body, phone_label,
-        quote, quote_text,
+        Incoming, Quote, incoming, is_supported_chat, media_reference, phone_label, quote,
+        quote_text,
     },
     http::ReqwestHttpClient,
     messages::{ChatRow, GroupInfo, MessageStore, NewMessage, Status, StoredBody, StoredReply},
@@ -227,6 +227,8 @@ pub(crate) struct WhatsAppNetwork {
     history: mpsc::UnboundedSender<Arc<Event>>,
     /// New messages to notify.
     incoming: tokio::sync::broadcast::Sender<crate::api::types::IncomingMessage>,
+    /// New reactions to the user's messages, to notify.
+    reactions: tokio::sync::broadcast::Sender<crate::api::types::IncomingReaction>,
     /// Who is typing where.
     typing: tokio::sync::broadcast::Sender<Typing>,
     /// Open chat screens: we show as online while there is one, like WhatsApp Web.
@@ -289,6 +291,7 @@ impl WhatsAppNetwork {
             named_groups: StdMutex::new(HashSet::new()),
             history: history_tx,
             incoming: tokio::sync::broadcast::channel(64).0,
+            reactions: tokio::sync::broadcast::channel(32).0,
             typing: tokio::sync::broadcast::channel(32).0,
             open_chats: std::sync::atomic::AtomicUsize::new(0),
             tasks: StdMutex::new(Vec::new()),
@@ -1021,6 +1024,7 @@ impl WhatsAppNetwork {
                         .set_contact(&sender, None, push_name.clone())
                         .await?;
                 }
+                self.learn_mentioned(&body).await;
                 let reply_to = match quote {
                     Some(quote) => Some(self.stored_reply(quote).await),
                     None => None,
@@ -1138,6 +1142,8 @@ impl WhatsAppNetwork {
                 } else {
                     chat.clone()
                 };
+                let notify = (!source.is_from_me && !emoji.is_empty())
+                    .then(|| (sender.clone(), emoji.clone()));
                 self.store
                     .set_reaction(
                         &chat,
@@ -1147,6 +1153,18 @@ impl WhatsAppNetwork {
                         info.timestamp.timestamp_millis(),
                     )
                     .await?;
+                if let Some((sender, emoji)) = notify {
+                    let push_name = Some(info.push_name.clone()).filter(|n| !n.is_empty());
+                    self.notify_reaction(
+                        &chat,
+                        is_group,
+                        info,
+                        (sender, push_name),
+                        &target,
+                        emoji,
+                    )
+                    .await;
+                }
             }
             Incoming::Timer { seconds, at_ms } => {
                 let at_ms = if at_ms > 0 {
@@ -1187,6 +1205,73 @@ impl WhatsAppNetwork {
         Ok(true)
     }
 
+    /// Who and where a notification is from: `None` if it shouldn't be shown (history: older
+    /// than a day or from before the device was linked; a muted chat; nobody listening).
+    async fn notified_parties(
+        &self,
+        chat: &str,
+        is_group: bool,
+        timestamp_ms: i64,
+        (sender, sender_name): (&str, Option<String>),
+        listening: bool,
+    ) -> Option<Parties> {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        // Offline messages are delivered on reconnect; anything older is history.
+        // Not what arrived before the device was linked (the backlog right after linking).
+        let linked_at = self
+            .store
+            .meta(META_LINKED_AT)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(0);
+        if timestamp_ms < now_ms - 24 * 60 * 60 * 1000 || timestamp_ms < linked_at || !listening {
+            return None;
+        }
+        match self.store.is_muted(chat, now_ms).await {
+            Ok(false) => {}
+            Ok(true) => return None,
+            Err(e) => warn!("cannot read a WhatsApp mute: {e}"),
+        }
+        let known = self.chats.borrow().as_ref().and_then(|chats| {
+            chats
+                .iter()
+                .find(|c| c.chat.id == chat)
+                .map(|c| (c.name.clone(), c.avatar_url.clone()))
+        });
+        // The name the app shows (address book first), else the push name the message came with.
+        let sender_name = self
+            .store
+            .contact_name(sender)
+            .await
+            .ok()
+            .flatten()
+            .or(sender_name);
+        let sender_avatar = match self.store.phone_of(sender).await {
+            Ok(Some(digits)) => format!("{digits}@s.whatsapp.net"),
+            _ => sender.to_owned(),
+        };
+        let (known_name, known_avatar) = known.unzip();
+        let chat_name = known_name
+            .or_else(|| (!is_group).then(|| sender_name.clone()).flatten())
+            .unwrap_or_else(|| person_label(None, chat));
+        let chat_avatar = known_avatar
+            .flatten()
+            .or_else(|| (!is_group).then(|| sender_avatar.clone()));
+        Some(Parties {
+            chat: ChatRef {
+                account_id: self.handle.id().to_string(),
+                network: NetworkKind::WhatsApp,
+                id: chat.to_owned(),
+            },
+            chat_name,
+            chat_avatar,
+            sender_name: sender_name.or_else(|| Some(person_label(None, sender))),
+            sender_avatar,
+        })
+    }
+
     /// Reports a new incoming message for a notification, unless the chat is muted.
     /// `is_mention`: it mentions the user or replies to them.
     async fn notify(
@@ -1199,69 +1284,86 @@ impl WhatsAppNetwork {
         is_mention: bool,
     ) {
         let timestamp_ms = info.timestamp.timestamp_millis();
-        let now_ms = chrono::Utc::now().timestamp_millis();
-        // Offline messages are delivered on reconnect; anything older is history.
-        // Not what arrived before the device was linked (the backlog right after linking).
-        let linked_at = self
-            .store
-            .meta(META_LINKED_AT)
+        let listening = self.incoming.receiver_count() > 0;
+        let Some(parties) = self
+            .notified_parties(
+                chat,
+                is_group,
+                timestamp_ms,
+                (&sender, sender_name),
+                listening,
+            )
             .await
-            .ok()
-            .flatten()
-            .and_then(|v| v.parse::<i64>().ok())
-            .unwrap_or(0);
-        if timestamp_ms < now_ms - 24 * 60 * 60 * 1000
-            || timestamp_ms < linked_at
-            || self.incoming.receiver_count() == 0
-        {
+        else {
             return;
-        }
-        match self.store.is_muted(chat, now_ms).await {
-            Ok(false) => {}
-            Ok(true) => return,
-            Err(e) => warn!("cannot read a WhatsApp mute: {e}"),
-        }
-        let known = self.chats.borrow().as_ref().and_then(|chats| {
-            chats
-                .iter()
-                .find(|c| c.chat.id == chat)
-                .map(|c| (c.name.clone(), c.avatar_url.clone()))
-        });
-        // The name the app shows (address book first), else the push name the message came with.
-        let sender_name = self
-            .store
-            .contact_name(&sender)
-            .await
-            .ok()
-            .flatten()
-            .or(sender_name);
-        let sender_avatar = match self.store.phone_of(&sender).await {
-            Ok(Some(digits)) => format!("{digits}@s.whatsapp.net"),
-            _ => sender.clone(),
         };
-        let (known_name, known_avatar) = known.unzip();
-        let chat_name = known_name
-            .or_else(|| (!is_group).then(|| sender_name.clone()).flatten())
-            .unwrap_or_else(|| person_label(None, chat));
-        let chat_avatar = known_avatar
-            .flatten()
-            .or_else(|| (!is_group).then(|| sender_avatar.clone()));
+        // "@Name" for the people and groups it mentions.
+        let names = mentions::names_for(&self.store, mentions::wanted([body])).await;
+        let shown = mentions::shown_body(body, Some((chat, &info.id)), &names);
         let _ = self.incoming.send(crate::api::types::IncomingMessage {
-            chat: ChatRef {
-                account_id: self.handle.id().to_string(),
-                network: NetworkKind::WhatsApp,
-                id: chat.to_owned(),
-            },
-            chat_name,
-            chat_avatar,
+            chat: parties.chat,
+            chat_name: parties.chat_name,
+            chat_avatar: parties.chat_avatar,
             is_direct: !is_group,
             event_id: info.id.clone(),
-            sender_id: sender.clone(),
-            sender_name: sender_name.or_else(|| Some(person_label(None, &sender))),
-            sender_avatar: Some(sender_avatar),
-            body: convert::message_body(body, Some((chat, &info.id))),
+            sender_id: sender,
+            sender_name: parties.sender_name,
+            sender_avatar: Some(parties.sender_avatar),
+            body: shown,
             timestamp_ms: u64::try_from(timestamp_ms).unwrap_or_default(),
             is_mention,
+        });
+    }
+
+    /// Reports someone's new reaction `emoji` to message `target` for a notification, if
+    /// `target` is the user's and the chat isn't muted.
+    async fn notify_reaction(
+        &self,
+        chat: &str,
+        is_group: bool,
+        info: &MessageInfo,
+        (sender, sender_name): (String, Option<String>),
+        target: &str,
+        emoji: String,
+    ) {
+        let timestamp_ms = info.timestamp.timestamp_millis();
+        if self.reactions.receiver_count() == 0 {
+            return;
+        }
+        let quoted = match self.store.quoted(chat, target).await {
+            Ok(Some(quoted)) if quoted.from_me => quoted,
+            Ok(_) => return,
+            Err(e) => {
+                warn!("cannot read a reacted WhatsApp message: {e}");
+                return;
+            }
+        };
+        let Some(parties) = self
+            .notified_parties(chat, is_group, timestamp_ms, (&sender, sender_name), true)
+            .await
+        else {
+            return;
+        };
+        let body = match &quoted.body {
+            StoredBody::Pending | StoredBody::Revoked => None,
+            body => {
+                let names = mentions::names_for(&self.store, mentions::wanted([body])).await;
+                Some(mentions::shown_body(body, Some((chat, target)), &names))
+            }
+        };
+        let _ = self.reactions.send(crate::api::types::IncomingReaction {
+            chat: parties.chat,
+            chat_name: parties.chat_name,
+            chat_avatar: parties.chat_avatar,
+            is_direct: !is_group,
+            reaction_id: format!("{target}/{sender}/{}", info.id),
+            event_id: target.to_owned(),
+            sender_id: sender,
+            sender_name: parties.sender_name,
+            sender_avatar: Some(parties.sender_avatar),
+            key: emoji,
+            body,
+            timestamp_ms: u64::try_from(timestamp_ms).unwrap_or_default(),
         });
     }
 
@@ -1547,6 +1649,10 @@ impl WhatsAppNetwork {
                     body: StoredBody::Text {
                         text: text.clone(),
                         preview: None,
+                        mentions: messages::StoredMentions {
+                            people: mentioned.clone(),
+                            groups: Vec::new(),
+                        },
                     },
                     media: None,
                     status: Status::Sending,
@@ -1843,6 +1949,7 @@ impl WhatsAppNetwork {
         let body = StoredBody::Text {
             text,
             preview: None,
+            mentions: Default::default(),
         };
         self.send_built_reply(chat, message, body, Some(reply))
             .await
@@ -2014,6 +2121,7 @@ impl WhatsAppNetwork {
                             kind,
                             caption: caption.clone(),
                             info: Some(info.clone()),
+                            mentions: Default::default(),
                         },
                     ),
                     media: None,
@@ -2221,10 +2329,16 @@ impl WhatsAppNetwork {
                 Some((_, _, sender)) => self.store.contact_name(sender).await.ok().flatten(),
                 None => None,
             };
+            let names = match &found {
+                Some((body, ..)) => {
+                    mentions::names_for(&self.store, mentions::wanted([body])).await
+                }
+                None => mentions::MentionNames::default(),
+            };
             pinned.push(crate::api::types::PinnedMessage {
                 body: found
                     .as_ref()
-                    .map(|(body, ..)| convert::message_body(body, Some((chat, &id)))),
+                    .map(|(body, ..)| mentions::shown_body(body, Some((chat, &id)), &names)),
                 timestamp_ms: found
                     .as_ref()
                     .and_then(|(_, ts, _)| u64::try_from(*ts).ok()),
@@ -2248,14 +2362,17 @@ impl WhatsAppNetwork {
         // Version i was replaced at edits[i].1, so version i+1 dates from then.
         let mut times = vec![sent_ms];
         times.extend(earlier.iter().map(|(_, at)| *at));
-        let bodies = earlier
+        let bodies: Vec<StoredBody> = earlier
             .into_iter()
             .map(|(body, _)| body)
-            .chain(std::iter::once(current));
+            .chain(std::iter::once(current))
+            .collect();
+        let names = mentions::names_for(&self.store, mentions::wanted(&bodies)).await;
         Ok(bodies
+            .iter()
             .zip(times)
             .map(|(body, at)| crate::api::types::EditVersion {
-                body: convert::message_body(&body, None),
+                body: mentions::shown_body(body, None, &names),
                 timestamp_ms: u64::try_from(at).unwrap_or_default(),
             })
             .collect())
@@ -2274,6 +2391,23 @@ impl WhatsAppNetwork {
             .await?
             .ok_or_else(|| CoreError::not_found("that message"))?;
         let message = match body {
+            StoredBody::Text { text, mentions, .. } if !mentions.is_empty() => {
+                wa::Message::text_with_context(
+                    text,
+                    wa::ContextInfo {
+                        mentioned_jid: mentions.people,
+                        group_mentions: mentions
+                            .groups
+                            .into_iter()
+                            .map(|group| wa::GroupMention {
+                                group_jid: Some(group.jid),
+                                group_subject: group.subject,
+                            })
+                            .collect(),
+                        ..Default::default()
+                    },
+                )
+            }
             StoredBody::Text { text, .. } => wa::Message::text(text),
             _ => {
                 let blob = self.store.media_blob(chat, id).await?.ok_or_else(|| {
@@ -2432,6 +2566,7 @@ impl WhatsAppNetwork {
                 StoredBody::Text {
                     text,
                     preview: None,
+                    mentions: Default::default(),
                 },
             )
             .await
@@ -2562,6 +2697,10 @@ impl Network for WhatsAppNetwork {
 
     fn incoming(&self) -> BoxStream<'static, crate::api::types::IncomingMessage> {
         crate::util::broadcast_stream(self.incoming.subscribe())
+    }
+
+    fn incoming_reactions(&self) -> BoxStream<'static, crate::api::types::IncomingReaction> {
+        crate::util::broadcast_stream(self.reactions.subscribe())
     }
 
     async fn load_media(&self, source: &str) -> Result<Vec<u8>, CoreError> {
@@ -3111,6 +3250,15 @@ fn http_client() -> &'static reqwest::Client {
     })
 }
 
+/// Who and where a notification is from (see `notified_parties`).
+struct Parties {
+    chat: ChatRef,
+    chat_name: String,
+    chat_avatar: Option<String>,
+    sender_name: Option<String>,
+    sender_avatar: String,
+}
+
 /// Messages asked from the phone per on-demand history request.
 const HISTORY_PAGE: i32 = 50;
 
@@ -3123,6 +3271,15 @@ pub(super) fn person_label(phone: Option<&str>, id: &str) -> String {
 }
 
 pub(crate) fn chat_summary(account_id: &Arc<str>, row: ChatRow) -> ChatSummary {
+    chat_summary_named(account_id, row, &mentions::MentionNames::default())
+}
+
+/// [`chat_summary`], with the preview's mentions shown by name (`names`).
+fn chat_summary_named(
+    account_id: &Arc<str>,
+    row: ChatRow,
+    names: &mentions::MentionNames,
+) -> ChatSummary {
     let id = row.jid.clone();
     let name = row
         .name
@@ -3137,8 +3294,9 @@ pub(crate) fn chat_summary(account_id: &Arc<str>, row: ChatRow) -> ChatSummary {
         }),
         is_own: message.from_me,
         content: EventContent::Message {
-            body: message_body(&message.body, Some((&row.jid, &message.id))),
+            body: mentions::shown_body(&message.body, Some((&row.jid, &message.id)), names),
         },
+        is_sending: message.from_me && message.status == Status::Sending,
     });
     ChatSummary {
         chat: ChatRef {
@@ -3217,9 +3375,15 @@ async fn mirror_chats(
         // All chats: the inbox index pages them for the UI.
         match store.chats(usize::MAX).await {
             Ok(rows) => {
+                // Previews show mentions by name too.
+                let wanted = mentions::wanted(
+                    rows.iter()
+                        .filter_map(|row| row.latest.as_ref().map(|m| &m.body)),
+                );
+                let names = mentions::names_for(&store, wanted).await;
                 tx.send_replace(Some(
                     rows.into_iter()
-                        .map(|row| chat_summary(&account_id, row))
+                        .map(|row| chat_summary_named(&account_id, row, &names))
                         .collect(),
                 ));
             }

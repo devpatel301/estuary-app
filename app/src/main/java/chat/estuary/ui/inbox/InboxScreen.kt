@@ -112,8 +112,15 @@ fun ChatsTab(
     onSetLowPriority: (ChatSummary, Boolean) -> Unit = { _, _ -> },
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     onClearAccount: () -> Unit = {},
+    /** A chat's info, from tapping its avatar. */
+    onOpenChatInfo: ((ChatRef) -> Unit)? = null,
 ) {
     val filteredAccount = state.accounts.firstOrNull { it.id == state.account }
+    val app = androidx.compose.ui.platform.LocalContext.current.applicationContext as EstuaryApplication
+    val appPrefs by app.prefs.prefs.collectAsState()
+    // The space or community of each chat (Settings › Preferences › Chats). The list is never
+    // filtered to one space (that's the space's own screen, whose rows don't show it).
+    val chatSpaces = rememberChatSpaces(enabled = appPrefs.showChatSpace)
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
     var optionsFor by remember { mutableStateOf<ChatSummary?>(null) }
     optionsFor?.let { chat ->
@@ -165,7 +172,6 @@ fun ChatsTab(
                 else -> {
                     val (invites, everyJoined) = remember(chats) { chats.partition { it.invite != null } }
                     // Locked chats go under their own row, shown once unlocked.
-                    val app = androidx.compose.ui.platform.LocalContext.current.applicationContext as EstuaryApplication
                     val lockedKeys by app.chatLock.chats.collectAsState()
                     val chatsUnlocked by app.chatLock.unlocked.collectAsState()
                     val (lockedChats, joined) = remember(everyJoined, lockedKeys) {
@@ -176,7 +182,6 @@ fun ChatsTab(
                     val auth = rememberChatLockAuth()
                     val openTitle = stringResource(R.string.chat_lock_prompt_open)
                     // Swiping a chat, like mail (Settings › Preferences › Chats).
-                    val appPrefs by app.prefs.prefs.collectAsState()
                     val swipe = { chat: ChatSummary, action: SwipeAction ->
                         runSwipeAction(app, chat, action, onSetFavourite, onSetLowPriority)
                     }
@@ -222,6 +227,8 @@ fun ChatsTab(
                                             selected = chat.chat == selectedChat,
                                             onClick = { onOpenChat(chat) },
                                             onLongClick = { optionsFor = chat },
+                                            space = chatSpaces.spaceOf(chat),
+                                            onAvatarClick = onOpenChatInfo?.let { open -> { open(chat.chat) } },
                                         )
                                     }
                                 }
@@ -234,6 +241,8 @@ fun ChatsTab(
                                     selected = chat.chat == selectedChat,
                                     onClick = { onOpenChat(chat) },
                                     onLongClick = { optionsFor = chat },
+                                    space = chatSpaces.spaceOf(chat),
+                                    onAvatarClick = onOpenChatInfo?.let { open -> { open(chat.chat) } },
                                 )
                             }
                         }

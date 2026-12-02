@@ -94,4 +94,12 @@
     <string name="prefs_wallpaper_preview_theirs">Look at this view!</string>
     <string name="prefs_wallpaper_preview_mine">Wow, lovely 😍</string>
     <string name="prefs_wallpaper_failed">Couldn\'t use that picture</string>
+    <string name="prefs_jump_to_unread">Open at first unread message</string>
+    <string name="prefs_jump_to_unread_summary">Chats with new messages open where you left off, instead of at the newest message</string>
+    <string name="prefs_show_chat_space">Show spaces in the chat list</string>
+    <string name="prefs_reaction_notifications">Reactions</string>
+    <string name="prefs_reactions_all">Notify in all chats</string>
+    <string name="prefs_reactions_direct">Notify in direct chats only</string>
+    <string name="prefs_reactions_off">Don\'t notify</string>
+    <string name="prefs_show_chat_space_summary">Chats in a Matrix space or WhatsApp community show which one, like WhatsApp</string>
 </resources>

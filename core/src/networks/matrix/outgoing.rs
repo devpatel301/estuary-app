@@ -1,16 +1,17 @@
 //! The text of messages sent to Matrix. What the user typed (Markdown) becomes the HTML body, with
 //! the references the app passes along as [`Mention`]s:
 //!
-//! - people (`@…` user IDs): listed in `m.mentions` (which notifies them) but not linked: the text
-//!   stays as typed, because bots read messages and links in place of names confuse them;
+//! - people (`@…` user IDs): listed in `m.mentions` (which notifies them) and written as their
+//!   user ID (`@alice:example.org`) in place of the name picked, without a link: bots read the
+//!   text, and names or links confuse them (clients show the ID with the person's name);
 //! - rooms (`#alias:server` or `!id`, picked with "#"): linked, by alias when the room has one,
 //!   else by ID with servers that can find it. Not mentions;
 //! - custom emoji from image packs (`mxc://` URLs, `text` being the `:shortcode:`): shown as
 //!   `<img data-mx-emoticon>` wherever the shortcode appears.
 //!
 //! Room addresses written out by hand (`#rust:matrix.org`) are linked too when they exist. The
-//! plain body keeps the text as typed (with room addresses in place of room names), like other
-//! clients send it.
+//! plain body keeps the text as typed, with user IDs in place of people's names and room addresses
+//! in place of room names.
 
 use std::{collections::HashSet, ops::Range, time::Duration};
 
@@ -49,7 +50,7 @@ const MARK_BASE: u32 = 0xE100;
 /// What a piece of a message stands for.
 #[derive(Debug, Clone, PartialEq)]
 enum Piece {
-    /// A person mentioned: linked, and in `m.mentions`.
+    /// A person mentioned: written as their user ID, and in `m.mentions`.
     User(OwnedUserId),
     /// A link to a room; `plain` stands for it in the plain body.
     Room { link: String, plain: String },
@@ -390,7 +391,7 @@ fn render(body: &str, mut spans: Vec<Span>) -> Composed {
         match &span.piece {
             Piece::Room { plain: text, .. } => plain.push_str(text),
             Piece::User(user) => {
-                plain.push_str(&span.text);
+                plain.push_str(user.as_str());
                 if !users.contains(user) {
                     users.push(user.clone());
                 }
@@ -439,8 +440,8 @@ fn mark(index: usize) -> String {
 /// The HTML of a reference.
 fn snippet(span: &Span) -> String {
     match &span.piece {
-        // The name as typed, without a link (they're mentioned through `m.mentions`).
-        Piece::User(_) => escape(&span.text),
+        // Their user ID, without a link (they're mentioned through `m.mentions`).
+        Piece::User(user) => escape(user.as_str()),
         Piece::Room { link, plain } => {
             format!(r#"<a href="{}">{}</a>"#, escape(link), escape(plain))
         }
@@ -649,7 +650,7 @@ mod tests {
     }
 
     #[test]
-    fn people_are_mentioned_without_links() {
+    fn people_are_mentioned_by_id_without_links() {
         let composed = compose(
             "@Alice <b> and @Al, hi **all**",
             &[
@@ -657,14 +658,17 @@ mod tests {
                 reference("@Alice <b>", user("@alice:example.org")),
             ],
         );
-        assert_eq!(composed.plain, "@Alice <b> and @Al, hi **all**");
+        assert_eq!(
+            composed.plain,
+            "@alice:example.org and @al:example.org, hi **all**"
+        );
         assert_eq!(
             composed.html.as_deref(),
-            Some("@Alice &lt;b&gt; and @Al, hi <strong>all</strong>")
+            Some("@alice:example.org and @al:example.org, hi <strong>all</strong>")
         );
         // Without other formatting, a plain-text message (no HTML at all).
         let plain = compose("hi @Al", &[reference("@Al", user("@al:example.org"))]);
-        assert_eq!(plain.plain, "hi @Al");
+        assert_eq!(plain.plain, "hi @al:example.org");
         assert_eq!(plain.html, None);
         assert_eq!(plain.users, vec![user_id!("@al:example.org").to_owned()]);
         assert_eq!(

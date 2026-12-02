@@ -1,0 +1,8 @@
+# Host builds on Windows (cargo check / clippy / test): link with the LLD that ships with the
+# Rust toolchain instead of MSVC's link.exe, which is much slower on the big test binaries.
+# Android builds use the NDK's linker and aren't affected.
+[target.aarch64-pc-windows-msvc]
+linker = "rust-lld"
+
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"

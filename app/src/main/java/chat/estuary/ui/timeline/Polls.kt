@@ -1,5 +1,12 @@
 package chat.estuary.ui.timeline
 
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.ui.text.style.TextOverflow
+import chat.estuary.core.PollAnswer
+import chat.estuary.ui.common.InitialsAvatar
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -54,6 +61,7 @@ fun PollContent(body: MessageBody.Poll, onVote: (List<String>) -> Unit, onEnd: (
     val poll = body.poll
     val content = LocalContentColor.current
     var confirmEnd by remember { mutableStateOf(false) }
+    var showVotes by remember { mutableStateOf(false) }
     Column(Modifier.widthIn(min = 240.dp, max = 320.dp)) {
         Text(body.question, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         if (poll == null) return@Column
@@ -121,7 +129,14 @@ fun PollContent(body: MessageBody.Poll, onVote: (List<String>) -> Unit, onEnd: (
                 TextButton(onClick = { confirmEnd = true }) { Text(stringResource(R.string.poll_end)) }
             }
         }
+        // Who voted for what, like WhatsApp's "View votes" (once results may be seen).
+        if (results && poll.answers.any { it.voters.isNotEmpty() }) {
+            TextButton(onClick = { showVotes = true }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                Text(stringResource(R.string.poll_view_votes))
+            }
+        }
     }
+    if (showVotes && poll != null) PollVotesSheet(body.question, poll.answers, onDismiss = { showVotes = false })
     if (confirmEnd) {
         AlertDialog(
             onDismissRequest = { confirmEnd = false },
@@ -135,6 +150,62 @@ fun PollContent(body: MessageBody.Poll, onVote: (List<String>) -> Unit, onEnd: (
             },
             dismissButton = { TextButton(onClick = { confirmEnd = false }) { Text(stringResource(R.string.action_cancel)) } },
         )
+    }
+}
+
+/** Each answer with the people who picked it; a person opens their profile. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PollVotesSheet(question: String, answers: List<PollAnswer>, onDismiss: () -> Unit) {
+    val accountId = LocalBubbleExtras.current?.chat?.accountId
+    val openPerson = LocalOpenPerson.current
+    val colors = MaterialTheme.colorScheme
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        LazyColumn(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+            item(key = "question") {
+                Text(
+                    question,
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                )
+            }
+            answers.forEachIndexed { index, answer ->
+                item(key = "answer-$index") {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 4.dp),
+                    ) {
+                        Text(
+                            answer.text,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.primary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            pluralStringResource(R.plurals.poll_votes, answer.votes.toInt(), answer.votes.toInt()),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                }
+                items(answer.voters, key = { "voter-$index-${it.userId}" }) { voter ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = openPerson != null) {
+                                onDismiss()
+                                openPerson?.open(voter.userId, voter.name, voter.avatarUrl)
+                            }
+                            .padding(horizontal = 24.dp, vertical = 8.dp),
+                    ) {
+                        InitialsAvatar(voter.name, voter.userId, size = 40.dp, avatarUrl = voter.avatarUrl, accountId = accountId)
+                        Spacer(Modifier.width(16.dp))
+                        Text(voter.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
     }
 }
 

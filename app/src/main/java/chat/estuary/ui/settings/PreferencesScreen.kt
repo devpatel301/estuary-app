@@ -72,6 +72,7 @@ import chat.estuary.prefs.AppPrefs
 import chat.estuary.prefs.AppPrefsStore
 import chat.estuary.prefs.AutoDownload
 import chat.estuary.prefs.StartTab
+import chat.estuary.prefs.ReactionNotifications
 import chat.estuary.privacy.LocalLockPrompt
 import chat.estuary.ui.emoji.EmojiPrefs
 import chat.estuary.ui.emoji.SKIN_TONES
@@ -127,6 +128,14 @@ fun PreferencesScreen(onBack: () -> Unit) {
                     checked = prefs.groupsMentionsOnly,
                     onChange = { on -> store.update { it.copy(groupsMentionsOnly = on) } },
                 )
+                ChoiceRow(
+                    title = stringResource(R.string.prefs_reaction_notifications),
+                    summary = stringResource(reactionNotificationsLabel(prefs.reactionNotifications)),
+                    options = ReactionNotifications.entries,
+                    selected = prefs.reactionNotifications,
+                    label = { stringResource(reactionNotificationsLabel(it)) },
+                    onSelect = { choice -> store.update { it.copy(reactionNotifications = choice) } },
+                )
             }
 
             SectionTitle(stringResource(R.string.prefs_section_privacy))
@@ -180,6 +189,12 @@ fun PreferencesScreen(onBack: () -> Unit) {
     }
 }
 
+private fun reactionNotificationsLabel(choice: ReactionNotifications) = when (choice) {
+    ReactionNotifications.All -> R.string.prefs_reactions_all
+    ReactionNotifications.DirectOnly -> R.string.prefs_reactions_direct
+    ReactionNotifications.Off -> R.string.prefs_reactions_off
+}
+
 @Composable
 private fun ChatRows(prefs: AppPrefs, store: AppPrefsStore) {
     SwitchRow(
@@ -211,6 +226,18 @@ private fun ChatRows(prefs: AppPrefs, store: AppPrefsStore) {
         summary = stringResource(R.string.prefs_mark_forwarded_summary),
         checked = prefs.markForwarded,
         onChange = { on -> store.update { it.copy(markForwarded = on) } },
+    )
+    SwitchRow(
+        title = stringResource(R.string.prefs_jump_to_unread),
+        summary = stringResource(R.string.prefs_jump_to_unread_summary),
+        checked = prefs.jumpToUnread,
+        onChange = { on -> store.update { it.copy(jumpToUnread = on) } },
+    )
+    SwitchRow(
+        title = stringResource(R.string.prefs_show_chat_space),
+        summary = stringResource(R.string.prefs_show_chat_space_summary),
+        checked = prefs.showChatSpace,
+        onChange = { on -> store.update { it.copy(showChatSpace = on) } },
     )
     // Swiping chats in the list, like mail.
     ChoiceRow(

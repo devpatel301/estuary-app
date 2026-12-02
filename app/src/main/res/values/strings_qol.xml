@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Media viewer, under the sender's name: when the photo or video was sent, as "<date>, <time>",
+         e.g. "Today, 14:05" or "28 November 2026, 09:30". -->
+    <string name="viewer_sent_at">%1$s, %2$s</string>
+</resources>

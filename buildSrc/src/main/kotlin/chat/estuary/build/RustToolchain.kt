@@ -82,8 +82,13 @@ fun Project.rustWorkspaceSources(): FileTree = fileTree(rootDir) {
  * Runs cargo with its own directory first on PATH, so cargo subcommands (`cargo ndk`) and the
  * rustup proxies (`rustc`) resolve even when the Gradle daemon was started without them on PATH.
  */
-internal fun ExecSpec.useCargo(cargo: String) {
+internal fun ExecSpec.useCargo(cargo: String, workspace: File) {
     val cargoFile = File(cargo)
+    // Gradle's builds get a target directory of their own: cargo locks its target directory for
+    // one build at a time, so `cargo check` / `clippy` / `test` by hand never wait for an APK
+    // build (or the other way round). They build for different targets anyway, so little is
+    // compiled twice.
+    environment("CARGO_TARGET_DIR", workspace.resolve("target/android").absolutePath)
     if (cargoFile.isAbsolute && !cargoFile.isFile) {
         throw GradleException(
             "cargo not found at $cargo. Install Rust with rustup, or set estuary.cargo in " +

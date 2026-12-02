@@ -1,6 +1,5 @@
-//! Details of single messages: Estuary's "forwarded" mark (Matrix has no standard one, so it is a
-//! custom content key only Estuary shows) and "Message info" (who read a message, from the read
-//! receipts on it and on later messages).
+//! Details of single messages: sending forwards (MSC4553, see `forward`) and "Message info"
+//! (who read a message, from the read receipts on it and on later messages).
 
 use std::collections::HashSet;
 
@@ -8,63 +7,63 @@ use matrix_sdk::ruma::{
     EventId, MilliSecondsSinceUnixEpoch, OwnedUserId, UserId,
     events::{Mentions, room::message::RoomMessageEventContent},
 };
-use matrix_sdk_ui::timeline::{EventTimelineItem, Timeline};
+use matrix_sdk_ui::timeline::Timeline;
+use serde_json::{Map, Value};
 
-use super::convert;
+use super::{convert, forward};
 use crate::{
     api::{chat_info::MessageInfo, types::ReadReceipt},
     error::CoreError,
 };
 
-/// The content key of forwarded messages (`true`).
-const FORWARDED_KEY: &str = "chat.estuary.forwarded";
-
-/// Extra content that marks a message as forwarded.
-pub(super) fn forwarded_marker() -> serde_json::Map<String, serde_json::Value> {
-    let mut extra = serde_json::Map::new();
-    extra.insert(FORWARDED_KEY.to_owned(), serde_json::Value::Bool(true));
+/// Extra content with Estuary's mark from before MSC4553, for a file forwarded from another
+/// network (there is no Matrix original to embed).
+pub(super) fn forwarded_marker() -> Map<String, Value> {
+    let mut extra = Map::new();
+    extra.insert(forward::ESTUARY_KEY.to_owned(), Value::Bool(true));
     extra
 }
 
-/// Whether `event` was marked as forwarded (by Estuary). A local echo isn't, until it is sent.
-pub(super) fn is_forwarded(event: &EventTimelineItem) -> bool {
-    #[derive(serde::Deserialize)]
-    struct Event {
-        #[serde(default)]
-        content: Content,
-    }
-    #[derive(Default, serde::Deserialize)]
-    struct Content {
-        #[serde(rename = "chat.estuary.forwarded", default)]
-        forwarded: bool,
-    }
-    let Some(raw) = event.original_json() else {
-        return false;
-    };
-    let json = raw.json().get();
-    // Most events don't have it: skip parsing them.
-    json.contains(FORWARDED_KEY)
-        && serde_json::from_str::<Event>(json).is_ok_and(|event| event.content.forwarded)
-}
-
-/// Sends `text` (with `html` formatting, if any) copied from another chat, marked as forwarded
-/// if `forwarded`. It mentions nobody, so nobody named in it is notified.
+/// Sends `text` (with `html` formatting, if any) copied from another chat. With `forwarded`
+/// (an MSC4553 object, see `forward::object`), it is sent as a forward: the original's content
+/// with Extera's fallback for other clients (`actor`: the original sender's name, for an emote;
+/// `via`: servers for the link to the original). It mentions nobody, so nobody named in it is
+/// notified.
 pub(super) async fn send_forwarded_text(
     timeline: &Timeline,
     text: String,
     html: Option<String>,
-    forwarded: bool,
+    forwarded: Option<(Map<String, Value>, Option<String>)>,
+    via: &[&str],
 ) -> Result<(), CoreError> {
+    let sent = |e| CoreError::network(format!("cannot send message: {e}"));
+    if let Some((object, actor)) = forwarded {
+        // A text original, or the text itself as the original (e.g. not a text message).
+        let (object, top) = match forward::text_content(&object, actor.as_deref(), via) {
+            Some(top) => (object, top),
+            None => {
+                let object = forward::object_without_origin(&text, html.as_deref());
+                let top = forward::text_content(&object, None, via)
+                    .ok_or_else(|| CoreError::invalid_argument("message is empty"))?;
+                (object, top)
+            }
+        };
+        let content: RoomMessageEventContent = serde_json::from_value(Value::Object(top))
+            .map_err(|e| CoreError::invalid_argument(format!("cannot forward it: {e}")))?;
+        let mut extra = Map::new();
+        extra.insert(forward::KEY.to_owned(), Value::Object(object));
+        return timeline
+            .send_with_extra_content(content.into(), Some(extra))
+            .await
+            .map(drop)
+            .map_err(sent);
+    }
     let mut content = match html {
         Some(html) => RoomMessageEventContent::text_html(text, html),
         None => RoomMessageEventContent::text_plain(text),
     };
     content.mentions = Some(Mentions::new());
-    timeline
-        .send_with_extra_content(content.into(), forwarded.then(forwarded_marker))
-        .await
-        .map(drop)
-        .map_err(|e| CoreError::network(format!("cannot send message: {e}")))
+    timeline.send(content.into()).await.map(drop).map_err(sent)
 }
 
 /// When message `event_id` was sent and edited, and who read it: everyone whose read receipt is
@@ -73,6 +72,7 @@ pub(super) async fn send_forwarded_text(
 pub(super) async fn message_info(
     timeline: &Timeline,
     own: Option<&UserId>,
+    people: &super::people::People,
     event_id: &str,
 ) -> Result<MessageInfo, CoreError> {
     let id = EventId::parse(event_id)
@@ -104,17 +104,23 @@ pub(super) async fn message_info(
     let mut read_by = Vec::with_capacity(readers.len());
     for (user, ts) in readers {
         let member = room.get_member_no_sync(&user).await.ok().flatten();
+        let mut name = member
+            .as_ref()
+            .and_then(|m| m.display_name().map(ToOwned::to_owned));
+        let mut avatar_url = member
+            .as_ref()
+            .and_then(|m| m.avatar_url().map(ToString::to_string));
+        // Someone the store doesn't know: what the timeline looked up (makes no request).
+        if name.is_none()
+            && let Some(person) = people.cached(room.room_id(), &user)
+        {
+            name = person.name;
+            avatar_url = avatar_url.or(person.avatar);
+        }
         read_by.push(ReadReceipt {
             user_id: user.to_string(),
-            name: Some(
-                member
-                    .as_ref()
-                    .and_then(|m| m.display_name().map(ToOwned::to_owned))
-                    .unwrap_or_else(|| user.localpart().to_owned()),
-            ),
-            avatar_url: member
-                .as_ref()
-                .and_then(|m| m.avatar_url().map(ToString::to_string)),
+            name: Some(name.unwrap_or_else(|| user.localpart().to_owned())),
+            avatar_url,
             timestamp_ms: ts.map(convert::millis),
         });
     }

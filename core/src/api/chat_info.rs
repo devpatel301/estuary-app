@@ -1,7 +1,10 @@
 //! Details of single messages for the chat screen: "Message info" (when a message was sent and
 //! edited, who it reached and who read it) and forwarding messages marked as forwarded.
 
-use super::{ChatTimeline, types::ReadReceipt};
+use super::{
+    ChatTimeline,
+    types::{ForwardSource, ReadReceipt},
+};
 use crate::{error::CoreError, runtime};
 
 /// What "Message info" shows about one message ([`ChatTimeline::message_info`]).
@@ -33,21 +36,24 @@ impl ChatTimeline {
 
     /// Sends a copy of a text message from another chat: `text`, with its formatting as `html`
     /// if it has any (the message's `html`; used where the network supports it). With
-    /// `mark_forwarded`, it says "Forwarded": WhatsApp shows it natively, on Matrix only Estuary
-    /// does (a custom content key). Files are forwarded with `send_media` and
-    /// `MediaUpload::forwarded`.
+    /// `mark_forwarded`, it says "Forwarded": WhatsApp natively; on Matrix as MSC4553 (as
+    /// Extera does), with the original (`source`: the message forwarded) when it is a Matrix
+    /// message this account can read, so clients can show where it came from. Files are
+    /// forwarded with `send_media` and `MediaUpload::forwarded` / `forward_source`.
+    #[uniffi::method(default(source = None))]
     pub async fn forward_text(
         &self,
         text: String,
         html: Option<String>,
         mark_forwarded: bool,
+        source: Option<ForwardSource>,
     ) -> Result<(), CoreError> {
         if text.trim().is_empty() {
             return Err(CoreError::invalid_argument("message is empty"));
         }
         let html = html.filter(|h| !h.trim().is_empty());
         let inner = self.inner.clone();
-        runtime::run(async move { inner.send_forwarded_text(text, html, mark_forwarded).await })
+        runtime::run(async move { inner.send_forward(text, html, mark_forwarded, source).await })
             .await
     }
 }

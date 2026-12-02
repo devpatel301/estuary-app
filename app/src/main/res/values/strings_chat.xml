@@ -17,4 +17,12 @@
     <string name="message_info_reads_only">Matrix only says who has read a message, not who received it.</string>
     <!-- A receipt without a time (recorded before Estuary kept them). -->
     <string name="message_info_no_time">Time unknown</string>
+    <string name="ci_bubble_hint">Keep this chat floating over other apps</string>
+    <string name="preview_sending">Sending</string>
+    <string name="timeline_jump_latest">Jump to the latest message</string>
+    <string name="poll_view_votes">View votes</string>
+    <plurals name="poll_votes">
+        <item quantity="one">%d vote</item>
+        <item quantity="other">%d votes</item>
+    </plurals>
 </resources>

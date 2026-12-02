@@ -70,7 +70,7 @@ abstract class CargoNdkBuildTask @Inject constructor(
         outDir.mkdirs()
 
         execOperations.exec {
-            useCargo(cargoExecutable.get())
+            useCargo(cargoExecutable.get(), workspaceDir.get().asFile)
             workingDir = workspaceDir.get().asFile
             environment("ANDROID_NDK_HOME", ndkPath.get())
             args("ndk")

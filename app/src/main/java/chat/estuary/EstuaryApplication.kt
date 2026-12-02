@@ -52,8 +52,14 @@ class EstuaryApplication : Application() {
     lateinit var appLock: AppLock
         private set
 
-    /** Chats that open only after unlocking (and leave the chat list and search). */
-    val chatLock: ChatLock by lazy { ChatLock(this) }
+    /**
+     * Chats that open only after unlocking (and leave the chat list and search). Created in
+     * [onCreate], on the main thread: it watches [androidx.lifecycle.ProcessLifecycleOwner], and the
+     * first notification (on a background thread, with no screen open) once created it there and
+     * crashed the app.
+     */
+    lateinit var chatLock: ChatLock
+        private set
 
     /** Names from the phone's contacts for WhatsApp people. */
     val phonebook: PhonebookSync by lazy { PhonebookSync(this) }
@@ -110,7 +116,7 @@ class EstuaryApplication : Application() {
 
     private val privateReplies = java.util.concurrent.ConcurrentHashMap<ChatRef, PrivateReply>()
 
-    /** "Reply privately" (WhatsApp): the group message to quote once the direct chat opens. */
+    /** "Reply privately" (both networks): the group message to quote once the direct chat opens. */
     fun putPrivateReply(chat: ChatRef, reply: PrivateReply) {
         privateReplies[chat] = reply
     }
@@ -131,6 +137,7 @@ class EstuaryApplication : Application() {
         notifier.createChannels()
         // Watches the process from the start: the app opens locked when the lock is on.
         appLock = AppLock(this, prefs)
+        chatLock = ChatLock(this)
         phonebook.start(appScope)
         CorePrefsSync(core, prefs).start(appScope)
         // Keep the connections open whenever there is an account (e.g. right after the first

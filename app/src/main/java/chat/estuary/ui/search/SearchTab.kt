@@ -37,6 +37,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -65,6 +66,7 @@ import chat.estuary.core.CoreException
 import chat.estuary.core.CoreHolder
 import chat.estuary.core.InboxQuery
 import chat.estuary.core.MessageSearchHit
+import chat.estuary.core.SpaceSummary
 import chat.estuary.core.inboxFlow
 import chat.estuary.core.userMessage
 import chat.estuary.ui.common.InitialsAvatar
@@ -74,6 +76,8 @@ import chat.estuary.ui.common.formatChatTimestamp
 import chat.estuary.ui.inbox.ChatRow
 import chat.estuary.ui.inbox.EmptyState
 import chat.estuary.ui.inbox.SectionHeader
+import chat.estuary.ui.inbox.rememberChatSpaces
+import chat.estuary.ui.inbox.spaceOf
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
@@ -184,6 +188,8 @@ fun SearchTab(
     onOpenChat: (ChatSummary) -> Unit,
     bottomClearance: Dp,
     modifier: Modifier = Modifier,
+    /** A chat's info, from tapping its avatar. */
+    onOpenChatInfo: ((ChatRef) -> Unit)? = null,
 ) {
     val viewModel = coreViewModel { SearchViewModel(it) }
     val query by viewModel.query.collectAsStateWithLifecycle()
@@ -223,6 +229,8 @@ fun SearchTab(
         val lockedKeys by app.chatLock.chats.collectAsState()
         val chatsUnlocked by app.chatLock.unlocked.collectAsState()
         val showChat = { chat: ChatRef -> chatsUnlocked || ChatLock.key(chat) !in lockedKeys }
+        val appPrefs by app.prefs.prefs.collectAsState()
+        val chatSpaces = rememberChatSpaces(enabled = appPrefs.showChatSpace)
         when {
             query.isBlank() -> EmptyState(
                 title = stringResource(R.string.search_hint_title),
@@ -240,7 +248,9 @@ fun SearchTab(
                 chats = chats.filter { showChat(it.chat) },
                 messages = messages.copy(hits = messages.hits.filter { showChat(it.chat.chat) }),
                 selectedChat = selectedChat,
+                spaceOf = { chatSpaces.spaceOf(it) },
                 onOpenChat = onOpenChat,
+                onOpenChatInfo = onOpenChatInfo,
                 onLoadMore = viewModel::loadMoreMessages,
                 bottomClearance = bottomClearance,
             )
@@ -253,11 +263,24 @@ private fun SearchResults(
     chats: List<ChatSummary>,
     messages: MessageResults,
     selectedChat: ChatRef?,
+    spaceOf: (ChatSummary) -> SpaceSummary?,
     onOpenChat: (ChatSummary) -> Unit,
+    onOpenChatInfo: ((ChatRef) -> Unit)?,
     onLoadMore: () -> Unit,
     bottomClearance: Dp,
 ) {
     val listState = rememberLazyListState()
+    // A list keeps its first visible row in place when rows are added above it, so chats arriving
+    // after the messages (or moving as new messages come in) would push the top out of sight. At
+    // the top it stays at the top, and a new search starts there. (Runs before the list measures
+    // the new rows.)
+    val shownQuery = remember { arrayOf(messages.query) }
+    SideEffect {
+        val newSearch = shownQuery[0] != messages.query
+        shownQuery[0] = messages.query
+        val atTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+        if (newSearch || atTop) listState.requestScrollToItem(0)
+    }
     LoadMoreEffect(
         listState,
         enabled = messages.nextBeforeMs != null && !messages.loading,
@@ -273,7 +296,13 @@ private fun SearchResults(
         if (chats.isNotEmpty()) {
             item(key = "header:chats") { SectionHeader(stringResource(R.string.inbox_title)) }
             items(chats, key = { "chat:${it.chat.accountId}:${it.chat.id}" }) { chat ->
-                ChatRow(chat, selected = chat.chat == selectedChat, onClick = { onOpenChat(chat) })
+                ChatRow(
+                    chat,
+                    selected = chat.chat == selectedChat,
+                    onClick = { onOpenChat(chat) },
+                    space = spaceOf(chat),
+                    onAvatarClick = onOpenChatInfo?.let { open -> { open(chat.chat) } },
+                )
             }
         }
         item(key = "header:messages") { SectionHeader(stringResource(R.string.search_messages)) }

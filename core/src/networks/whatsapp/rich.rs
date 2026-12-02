@@ -7,10 +7,18 @@
 //! Also: where a message's context (reply, mentions, timer) is.
 
 use chrono::{DateTime, Local, TimeZone};
-use whatsapp_rust::prelude::wa;
+use whatsapp_rust::prelude::{MessageExt, wa};
 
 /// The context of `base` (an unwrapped message): replies, mentions and timers live there.
 pub(crate) fn context_info(base: &wa::Message) -> Option<&wa::ContextInfo> {
+    // A message mentioning a group comes wrapped.
+    if let Some(inner) = base
+        .group_mentioned_message
+        .as_option()
+        .and_then(|wrapper| wrapper.message.as_option())
+    {
+        return context_info(inner.get_base_message());
+    }
     macro_rules! first {
         ($($field:ident),+ $(,)?) => {
             $(

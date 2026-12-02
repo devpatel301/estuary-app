@@ -171,6 +171,12 @@ class NavViewModel(private val startRoute: Route) : ViewModel() {
         }
     }
 
+    /** A chat's info straight from a chat list (its avatar), in place of an open chat like [openChat]. */
+    fun openChatInfo(chat: ChatRef) {
+        while (backStack.size > 1 && !backStack.last().isChatList) backStack.removeAt(backStack.lastIndex)
+        backStack.add(Route.ChatInfo(chat))
+    }
+
     fun push(route: Route) {
         backStack.add(route)
     }
@@ -268,6 +274,7 @@ fun MainNavigation(modifier: Modifier = Modifier) {
                     onCreateRoom = { nav.push(Route.CreateRoom(it)) },
                     onScanQr = { nav.push(Route.ScanQr) },
                     onRoomDirectory = { nav.push(Route.RoomDirectory) },
+                    onOpenChatInfo = nav::openChatInfo,
                 )
             }
             entry<Route.Space>(
@@ -281,6 +288,7 @@ fun MainNavigation(modifier: Modifier = Modifier) {
                     onOpenSpace = { space, name -> nav.push(Route.Space(space, name)) },
                     onBack = nav::pop,
                     onOpenInfo = { nav.push(Route.ChatInfo(route.space)) },
+                    onOpenChatInfo = nav::openChatInfo,
                 )
             }
             entry<Route.SpaceRooms> { route ->
@@ -354,7 +362,10 @@ fun MainNavigation(modifier: Modifier = Modifier) {
                         override fun back() = nav.pop()
                         override fun left() {
                             nav.pop()
-                            nav.pop()
+                            // And the chat or space it was opened from (not a chat list, where
+                            // it opens from a chat's avatar).
+                            val from = nav.backStack.last()
+                            if ((from is Route.Chat && from.chat == route.chat) || (from is Route.Space && from.space == route.chat)) nav.pop()
                         }
                     },
                 )

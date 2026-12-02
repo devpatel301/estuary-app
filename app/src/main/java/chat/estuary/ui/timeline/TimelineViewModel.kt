@@ -157,6 +157,9 @@ class TimelineViewModel(
         }
     }
 
+    /** How many messages were unread when the chat opened (0 in a thread). */
+    suspend fun unreadWhenOpened(): Int = unreadAtOpen.await()
+
     /** The message the divider goes above, fixed once found. */
     @Volatile private var dividerBefore: String? = null
     @Volatile private var dividerFound = false

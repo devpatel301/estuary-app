@@ -219,6 +219,32 @@ pub(crate) struct StoredContact {
     pub(crate) vcard: String,
 }
 
+/// Who a message's text mentions, as WhatsApp sent it (see `mentions`). Messages stored before
+/// 0.2.x have none: their mentions are found in the text.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct StoredMentions {
+    /// People, by JID (phone number or LID, no device): `@<its user part>` in the text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) people: Vec<String>,
+    /// Groups (community announcements mention the community's groups).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) groups: Vec<StoredGroupMention>,
+}
+
+impl StoredMentions {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.people.is_empty() && self.groups.is_empty()
+    }
+}
+
+/// A group a message mentions, with the subject the sender's phone gave it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct StoredGroupMention {
+    pub(crate) jid: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) subject: Option<String>,
+}
+
 /// Message content as stored. Kept independent of both the wire format and the UniFFI types.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -227,6 +253,8 @@ pub(crate) enum StoredBody {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         preview: Option<StoredLinkPreview>,
+        #[serde(default, skip_serializing_if = "StoredMentions::is_empty")]
+        mentions: StoredMentions,
     },
     Media {
         kind: StoredMedia,
@@ -234,6 +262,9 @@ pub(crate) enum StoredBody {
         /// File details, when the message had them.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         info: Option<StoredMediaInfo>,
+        /// Who the caption mentions.
+        #[serde(default, skip_serializing_if = "StoredMentions::is_empty")]
+        mentions: StoredMentions,
     },
     Poll {
         question: String,
@@ -490,6 +521,19 @@ pub(crate) struct MessageRow {
     pub(crate) forwarded: u32,
 }
 
+/// One person's vote in a poll.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PollVoteRow {
+    pub(crate) poll: String,
+    pub(crate) voter: String,
+    /// The answers picked (empty: the vote was taken back).
+    pub(crate) options: Vec<String>,
+    /// Phone-contact, address-book or push name.
+    pub(crate) name: Option<String>,
+    /// The voter's phone-number JID, if known.
+    pub(crate) phone: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ChatRow {
     pub(crate) jid: String,
@@ -508,6 +552,15 @@ pub(crate) struct ChatRow {
     /// Muted until then (-1: for good), if muted at all.
     pub(crate) muted_until_ms: Option<i64>,
     pub(crate) latest: Option<MessageRow>,
+}
+
+/// What [`MessageStore::mention_lookup`] found.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct MentionRows {
+    /// `(JID asked about, name, phone-number JID)`.
+    pub(crate) people: Vec<(String, Option<String>, Option<String>)>,
+    /// `(group JID, subject)`.
+    pub(crate) groups: Vec<(String, Option<String>)>,
 }
 
 /// A message found by [`MessageStore::search`].
@@ -1560,27 +1613,34 @@ impl MessageStore {
         Ok(())
     }
 
-    /// The votes in polls `polls` of `chat`: (poll, voter, answer names).
+    /// The votes in polls `polls` of `chat`, with who voted.
     pub(crate) async fn poll_votes(
         &self,
         chat: &str,
         polls: Vec<String>,
-    ) -> Result<Vec<(String, String, Vec<String>)>, CoreError> {
+    ) -> Result<Vec<PollVoteRow>, CoreError> {
         let chat = chat.to_owned();
         let polls = serde_json::to_string(&polls).map_err(|e| CoreError::storage(e.to_string()))?;
         self.db
             .call(move |conn| {
                 let mut stmt = conn.prepare_cached(
-                    "SELECT poll, voter, options FROM poll_votes
-                     WHERE chat = ?1 AND poll IN (SELECT value FROM json_each(?2))",
+                    "SELECT v.poll, v.voter, v.options,
+                            COALESCE(k.phonebook_name, k.full_name, k.push_name),
+                            (SELECT i.wire FROM identities i
+                             WHERE i.id = v.voter AND i.wire LIKE '%@s.whatsapp.net' LIMIT 1)
+                     FROM poll_votes v LEFT JOIN contacts k ON k.jid = v.voter
+                     WHERE v.chat = ?1 AND v.poll IN (SELECT value FROM json_each(?2))
+                     ORDER BY v.timestamp_ms",
                 )?;
                 stmt.query_map(params![chat, polls], |r| {
                     let options: String = r.get(2)?;
-                    Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        serde_json::from_str(&options).unwrap_or_default(),
-                    ))
+                    Ok(PollVoteRow {
+                        poll: r.get(0)?,
+                        voter: r.get(1)?,
+                        options: serde_json::from_str(&options).unwrap_or_default(),
+                        name: r.get(3)?,
+                        phone: r.get(4)?,
+                    })
                 })?
                 .collect()
             })
@@ -1689,22 +1749,50 @@ impl MessageStore {
         Ok(())
     }
 
-    /// Names of people by the number part of their JID (for showing mentions).
-    pub(crate) async fn names_by_number(
+    /// What is known about people and groups that messages mention (see `mentions`): of the
+    /// JIDs in `people` (phone number or LID forms), the ones we know of (as one of our
+    /// identities or a number in the phone's contacts) with their name and phone-number JID;
+    /// of the JIDs in `groups`, the ones that are our group chats, with their subject.
+    pub(crate) async fn mention_lookup(
         &self,
-        numbers: Vec<String>,
-    ) -> Result<Vec<(String, String)>, CoreError> {
-        let numbers =
-            serde_json::to_string(&numbers).map_err(|e| CoreError::storage(e.to_string()))?;
+        people: Vec<String>,
+        groups: Vec<String>,
+    ) -> Result<MentionRows, CoreError> {
+        let to_json = |list: &Vec<String>| {
+            serde_json::to_string(list).map_err(|e| CoreError::storage(e.to_string()))
+        };
+        let (people, groups) = (to_json(&people)?, to_json(&groups)?);
         self.db
             .call(move |conn| {
-                let mut stmt = conn.prepare_cached(
-                    "SELECT substr(i.wire, 1, instr(i.wire, '@') - 1), COALESCE(k.phonebook_name, k.full_name, k.push_name)
-                     FROM identities i JOIN contacts k ON k.jid = i.id
-                     WHERE substr(i.wire, 1, instr(i.wire, '@') - 1) IN (SELECT value FROM json_each(?1))
-                       AND COALESCE(k.phonebook_name, k.full_name, k.push_name) IS NOT NULL",
-                )?;
-                stmt.query_map([numbers], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+                let found_people = {
+                    let mut stmt = conn.prepare_cached(
+                        "SELECT w.value,
+                                COALESCE(k.phonebook_name, k.full_name, k.push_name, b.name),
+                                COALESCE((SELECT p.wire FROM identities p
+                                          WHERE p.id = i.id AND p.wire LIKE '%@s.whatsapp.net'
+                                          LIMIT 1),
+                                         CASE WHEN w.value LIKE '%@s.whatsapp.net' THEN w.value END)
+                         FROM json_each(?1) w
+                         LEFT JOIN identities i ON i.wire = w.value
+                         LEFT JOIN contacts k ON k.jid = i.id
+                         LEFT JOIN phonebook b ON b.wire = w.value
+                         WHERE i.id IS NOT NULL OR b.name IS NOT NULL",
+                    )?;
+                    stmt.query_map([people], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                        .collect::<rusqlite::Result<Vec<_>>>()?
+                };
+                let found_groups = {
+                    let mut stmt = conn.prepare_cached(
+                        "SELECT jid, name FROM chats
+                         WHERE is_group AND jid IN (SELECT value FROM json_each(?1))",
+                    )?;
+                    stmt.query_map([groups], |r| Ok((r.get(0)?, r.get(1)?)))?
+                        .collect::<rusqlite::Result<Vec<_>>>()?
+                };
+                Ok(MentionRows {
+                    people: found_people,
+                    groups: found_groups,
+                })
             })
             .await
     }
@@ -2726,6 +2814,7 @@ mod tests {
             body: StoredBody::Text {
                 text: id.into(),
                 preview: None,
+                mentions: Default::default(),
             },
             media: None,
             status: if from_me {
@@ -2784,7 +2873,8 @@ mod tests {
             chats[0].latest.as_ref().unwrap().body,
             StoredBody::Text {
                 text: "b".into(),
-                preview: None
+                preview: None,
+                mentions: Default::default(),
             }
         );
 
@@ -2899,6 +2989,7 @@ mod tests {
         cafe.body = StoredBody::Text {
             text: "Café olé".into(),
             preview: None,
+            mentions: Default::default(),
         };
         store.insert(cafe, true).await.unwrap();
         assert_eq!(found(&store, "cafe").await, ["old"]);
@@ -2907,6 +2998,7 @@ mod tests {
         text.body = StoredBody::Text {
             text: "See you at the station".into(),
             preview: None,
+            mentions: Default::default(),
         };
         store.insert(text, true).await.unwrap();
         let mut photo = message(PN, "b", 20, false);
@@ -2914,6 +3006,7 @@ mod tests {
             kind: StoredMedia::Image,
             caption: Some("station photo".into()),
             info: None,
+            mentions: Default::default(),
         };
         store.insert(photo, true).await.unwrap();
 
@@ -2941,6 +3034,7 @@ mod tests {
                     StoredBody::Text {
                         text: "at the airport".into(),
                         preview: None,
+                        mentions: Default::default(),
                     }
                 )
                 .await
@@ -2958,6 +3052,7 @@ mod tests {
         lid_message.body = StoredBody::Text {
             text: "airport pickup".into(),
             preview: None,
+            mentions: Default::default(),
         };
         store.insert(lid_message, true).await.unwrap();
         store.resolve(vec![PN.into(), LID.into()]).await.unwrap();
@@ -3207,6 +3302,7 @@ mod tests {
                 StoredBody::Text {
                     text: "changed".into(),
                     preview: None,
+                    mentions: Default::default(),
                 },
             )
             .await
@@ -3270,6 +3366,7 @@ mod tests {
                 StoredBody::Text {
                     text: "b2".into(),
                     preview: None,
+                    mentions: Default::default(),
                 },
             )
             .await
@@ -3332,5 +3429,64 @@ mod tests {
         assert_eq!(store.media_blob(PN, "v").await.unwrap(), None);
         let (body, ..) = store.message_body(PN, "v").await.unwrap().unwrap();
         assert!(matches!(body, StoredBody::ViewOnce { opened: true, .. }));
+    }
+
+    #[tokio::test]
+    async fn looks_up_mentioned_people_and_groups() {
+        let store = store("mention-lookup").await;
+        // Known by LID and number, named by push name.
+        let id = store.resolve(vec![PN.into(), LID.into()]).await.unwrap();
+        store
+            .set_contact(&id, None, Some("ali".into()))
+            .await
+            .unwrap();
+        // Only in the phone's contacts.
+        let carol = "15550000002@s.whatsapp.net";
+        store
+            .set_phonebook(vec![(carol.to_owned(), "Carol".to_owned())])
+            .await
+            .unwrap();
+        // Known by LID only, without a name.
+        let nameless = "100000099999999@lid";
+        store.resolve(vec![nameless.into()]).await.unwrap();
+        store
+            .add_group("120363000000000001@g.us", "Team", None)
+            .await
+            .unwrap();
+        let mut found = store
+            .mention_lookup(
+                vec![
+                    LID.into(),
+                    carol.into(),
+                    nameless.into(),
+                    "15559999999@s.whatsapp.net".into(),
+                ],
+                vec![
+                    "120363000000000001@g.us".into(),
+                    "120363000000000002@g.us".into(),
+                ],
+            )
+            .await
+            .unwrap();
+        found.people.sort();
+        assert_eq!(
+            found.people,
+            [
+                (LID.to_owned(), Some("ali".to_owned()), Some(PN.to_owned())),
+                (nameless.to_owned(), None, None),
+                (
+                    carol.to_owned(),
+                    Some("Carol".to_owned()),
+                    Some(carol.to_owned())
+                ),
+            ]
+        );
+        assert_eq!(
+            found.groups,
+            [(
+                "120363000000000001@g.us".to_owned(),
+                Some("Team".to_owned())
+            )]
+        );
     }
 }

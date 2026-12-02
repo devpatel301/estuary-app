@@ -28,6 +28,8 @@ data class NotificationLine(
     val senderId: String,
     /** The sender's picture; initials when `null`. */
     val senderIcon: IconCompat? = null,
+    /** What shows instead of [text] when message text is hidden; "New message" when `null`. */
+    val hiddenText: CharSequence? = null,
 )
 
 /** What happened when the user asked to open a chat as a bubble. */
@@ -141,7 +143,7 @@ class ChatNotifier(private val context: Context) {
         // here, as it is posted, so the setting applies to every update at once.
         val hideText = (context.applicationContext as EstuaryApplication).prefs.current.hideNotificationText
         val hidden = context.getString(R.string.prefs_notification_hidden_text)
-        val shown = if (hideText) lines.map { it.copy(text = hidden) } else lines
+        val shown = if (hideText) lines.map { it.copy(text = it.hiddenText ?: hidden) } else lines
 
         val me = Person.Builder()
             .setName(context.getString(R.string.notification_you))

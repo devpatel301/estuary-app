@@ -76,9 +76,7 @@ import chat.estuary.core.userMessage
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.launch
 import chat.estuary.notifications.ChatTarget
-import chat.estuary.share.SharePayload
 import chat.estuary.ui.search.snippetText
-import chat.estuary.ui.share.deliverToChat
 
 // --- Link previews -------------------------------------------------------------------------------
 
@@ -361,26 +359,16 @@ class BubbleExtras(val chat: ChatRef, val starred: Set<String>, val onSender: (T
 val LocalBubbleExtras = androidx.compose.runtime.compositionLocalOf<BubbleExtras?> { null }
 
 /**
- * "Reply privately" to a group message: opens the direct chat with its sender. WhatsApp quotes it
- * natively; Matrix has no cross-room replies, so the composer starts with a link to the message
- * (shown as a reference by Matrix clients) and its text quoted, to type below.
+ * "Reply privately" to a group message: opens the direct chat with its sender, whose composer
+ * then quotes it (the reply bar). WhatsApp sends it as a native private reply; Matrix, which has
+ * no cross-room replies, with a quote of it (shown by Estuary as the same box) and a link to it.
  */
 fun replyPrivately(app: EstuaryApplication, chat: ChatRef, event: TimelineEvent) {
-    val eventId = event.eventId ?: return
+    if (event.eventId == null) return
     app.appScope.launch {
         try {
             val direct = app.core.get().openDirectChat(chat.accountId, event.senderId)
-            if (chat.network == NetworkKind.MATRIX) {
-                val text = messagePermalink(chat.id, eventId, serverOf(event.senderId)) + "\n" +
-                    shortQuote(event.plainText().orEmpty()) + "\n\n"
-                deliverToChat(
-                    app,
-                    direct.chat,
-                    SharePayload(text, emptyList(), null),
-                )
-            } else {
-                app.putPrivateReply(direct.chat, PrivateReply(chat, event))
-            }
+            app.putPrivateReply(direct.chat, PrivateReply(chat, event))
             app.requestOpenChat(ChatTarget(direct.chat, direct.name, direct.isDirect))
         } catch (e: CoreException) {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
@@ -389,25 +377,6 @@ fun replyPrivately(app: EstuaryApplication, chat: ChatRef, event: TimelineEvent)
         }
     }
 }
-
-/**
- * The start of a message as a Markdown quote for a private reply: its first lines (at most
- * [QUOTE_LINES] and about [QUOTE_CHARS] characters), with "…" if there is more.
- */
-private fun shortQuote(text: String): String {
-    val lines = text.trim().lines().map(String::trimEnd).filter(String::isNotBlank)
-    var quoted = lines.take(QUOTE_LINES).joinToString("\n")
-    var cut = lines.size > QUOTE_LINES
-    if (quoted.length > QUOTE_CHARS) {
-        quoted = quoted.take(QUOTE_CHARS).substringBeforeLast(' ').ifBlank { quoted.take(QUOTE_CHARS) }.trimEnd()
-        cut = true
-    }
-    if (cut) quoted += "…"
-    return quoted.lines().joinToString("\n") { "> $it" }
-}
-
-private const val QUOTE_LINES = 3
-private const val QUOTE_CHARS = 280
 
 /** Opens (joining if needed) a Matrix room from a link, at message [eventId] if given. */
 fun openMatrixRoom(app: EstuaryApplication, accountId: String, target: String, eventId: String?) {

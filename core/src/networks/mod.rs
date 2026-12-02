@@ -16,8 +16,9 @@ use tokio::sync::watch;
 use crate::{
     api::types::{
         Account, ChatChange, ChatDetails, ChatMember, ChatSummary, DirectoryPage, EditVersion,
-        IncomingMessage, MediaUpload, Member, MemberAction, Mention, NetworkKind, NewRoom,
-        OwnProfile, PersonResult, PinnedMessage, SpaceChildren, TimelineDiff,
+        ForwardSource, IncomingMessage, IncomingReaction, MediaUpload, Member, MemberAction,
+        Mention, NetworkKind, NewRoom, OwnProfile, PersonResult, PinnedMessage, SpaceChildren,
+        TimelineDiff,
     },
     error::CoreError,
     search::{MessageMatch, MessageQuery},
@@ -303,6 +304,12 @@ pub(crate) trait Network: Send + Sync {
         futures_util::stream::empty().boxed()
     }
 
+    /// New reactions of others to the user's messages, to notify as they arrive (never history,
+    /// nothing from muted chats).
+    fn incoming_reactions(&self) -> BoxStream<'static, IncomingReaction> {
+        futures_util::stream::empty().boxed()
+    }
+
     /// The device's network changed: reconnect now instead of waiting for a timeout or backoff.
     async fn reconnect(&self) {}
 
@@ -460,6 +467,18 @@ pub(crate) trait NetworkTimeline: Send + Sync {
         self.send_text(text, Vec::new()).await
     }
 
+    /// Like [`Self::send_forwarded_text`], knowing the message forwarded (`source`), so the
+    /// network can say where it came from (Matrix: MSC4553, for a Matrix original).
+    async fn send_forward(
+        &self,
+        text: String,
+        html: Option<String>,
+        forwarded: bool,
+        _source: Option<ForwardSource>,
+    ) -> Result<(), CoreError> {
+        self.send_forwarded_text(text, html, forwarded).await
+    }
+
     /// When message `event_id` was sent and edited, and who received and read it.
     async fn message_info(
         &self,
@@ -483,7 +502,7 @@ pub(crate) trait NetworkTimeline: Send + Sync {
         Err(CoreError::unsupported("contacts can't be shared here"))
     }
 
-    /// Replies here to message `event_id` of (group) chat `from_chat` (WhatsApp private reply).
+    /// Replies here to message `event_id` of (group) chat `from_chat` ("Reply privately").
     async fn send_private_reply(
         &self,
         _body: String,

@@ -92,6 +92,7 @@ pub(crate) fn sent(view_once: bool, body: StoredBody) -> StoredBody {
             kind: kind @ (StoredMedia::Image | StoredMedia::Video),
             caption,
             info,
+            ..
         } if view_once => StoredBody::ViewOnce {
             kind: Some(kind),
             caption,
@@ -156,6 +157,7 @@ pub(crate) fn message_body(body: &StoredBody, at: Option<(&str, &str)>) -> Messa
                 kind: *kind,
                 caption: caption.clone(),
                 info: info.clone(),
+                mentions: Default::default(),
             };
             let mut shown = convert::message_body(&media, at);
             if let MessageBody::Media {

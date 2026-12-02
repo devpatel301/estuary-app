@@ -3,6 +3,10 @@ package chat.estuary.ui.chatinfo
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.provider.Settings
+import chat.estuary.EstuaryApplication
+import chat.estuary.notifications.BubbleResult
+import chat.estuary.notifications.ChatTarget
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -105,6 +109,8 @@ interface ChatInfoNavigation {
     fun back()
     /** After leaving: back to the chat list. */
     fun left()
+    /** The chat now floats as a bubble: close it here too. */
+    fun bubbled() = left()
 }
 
 @Composable
@@ -130,6 +136,7 @@ fun ChatInfoScreen(chat: ChatRef, nav: ChatInfoNavigation, modifier: Modifier = 
     var choosing by remember { mutableStateOf<Choice?>(null) }
     var confirm by remember { mutableStateOf<Confirm?>(null) }
     var leavingSpace by remember { mutableStateOf(false) }
+    val bubbleHint = stringResource(R.string.bubble_needs_approval)
     val pickAvatar = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) viewModel.changeAvatar(context, uri)
     }
@@ -211,6 +218,26 @@ fun ChatInfoScreen(chat: ChatRef, nav: ChatInfoNavigation, modifier: Modifier = 
                             stringResource(R.string.ci_notifications),
                             notificationLabel(details.notifications),
                         ) { choosing = Choice.Notifications }
+                        // The chat as a floating bubble (Android conversation bubbles).
+                        InfoRow(
+                            painterIcon = R.drawable.ic_open_bubble,
+                            title = stringResource(R.string.timeline_open_bubble),
+                            subtitle = stringResource(R.string.ci_bubble_hint),
+                        ) {
+                            scope.launch {
+                                val app = context.applicationContext as EstuaryApplication
+                                val target = ChatTarget(chat, details.name, details.isDirect)
+                                val icon = app.notifier.icons.icon(chat.accountId, details.avatarUrl)
+                                when (app.notifier.openBubble(target, emptyList(), icon)) {
+                                    BubbleResult.Shown -> nav.bubbled()
+                                    BubbleResult.NeedsConversationApproval -> snackbar.showSnackbar(bubbleHint)
+                                    BubbleResult.Blocked -> context.startActivity(
+                                        Intent(Settings.ACTION_APP_NOTIFICATION_BUBBLE_SETTINGS)
+                                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

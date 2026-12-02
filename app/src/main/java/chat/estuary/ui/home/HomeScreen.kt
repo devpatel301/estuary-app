@@ -67,6 +67,8 @@ fun HomeScreen(
     onScanQr: () -> Unit,
     onRoomDirectory: () -> Unit,
     modifier: Modifier = Modifier,
+    /** A chat's info, from tapping its avatar in a list. */
+    onOpenChatInfo: ((ChatRef) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val inbox = coreViewModel { InboxViewModel(it) }
@@ -141,6 +143,7 @@ fun HomeScreen(
                 onSetFavourite = inbox::setFavourite,
                 onSetLowPriority = inbox::setLowPriority,
                 snackbarHostState = snackbar,
+                onOpenChatInfo = onOpenChatInfo,
             )
             HomeTab.Spaces -> SpacesTab(
                 onOpenSpace = onOpenSpace,
@@ -153,6 +156,7 @@ fun HomeScreen(
                 selectedChat = selectedChat,
                 onOpenChat = onOpenChat,
                 bottomClearance = FloatingTabBarClearance,
+                onOpenChatInfo = onOpenChatInfo,
             )
         }
         FloatingTabBar(
