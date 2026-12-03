@@ -59,6 +59,7 @@ buildSrc/               Gradle task classes that run cargo-ndk and uniffi-bindge
                         this version's release notes
 changelog/              release notes, one file per version (0.3.0.md, …): the forge release's
                         text, the update's notes on the server and the app's "what's new"
+ci/                     the release build's image (Dockerfile, dependency pre-fetch, build-image.sh)
 server/                 Estuary's server (estuary.devs.surf): update checks, APK downloads and the
                         anonymous usage numbers; Express + TypeScript (see server/README.md)
 app/src/main/java/chat/estuary/
@@ -153,7 +154,25 @@ The publish step uses HTTPS with a token; CI needs no SSH. The build stops if:
 
 - the tag doesn't match `versionName`;
 - `changelog/<version>.md` is missing;
+- the build image doesn't have the NDK, Rust and Gradle versions the repository pins;
 - the APK isn't signed with the release certificate.
+
+**The build image.** The build step runs in `code.iiit.ac.in/estuary/estuary-build:<date>`
+(`ci/Dockerfile`, in the Estuary organisation's container registry). It holds the JDK, the
+Android SDK and NDK, Rust with the Android targets, cargo-ndk and Gradle, plus the crates and
+Gradle libraries the repository needed when it was built. A release therefore downloads almost
+nothing once the runner has pulled the image; only the build itself takes time. To make a new
+one, when a pinned version changes or many dependencies did:
+
+```sh
+docker login code.iiit.ac.in   # once: username + a Forgejo token with write:package
+ci/build-image.sh              # builds for linux/amd64, pushes, updates the image line
+git add .woodpecker/release.yaml && git commit -m "CI image <date>"
+```
+
+Image names must be lowercase, so the path is `estuary/…`; Forgejo maps it to the Estuary
+organisation. If the runner can't pull it, add `code.iiit.ac.in` under the Woodpecker
+repository's settings › Registries, with a token that has read:package.
 
 It needs these secrets, allowed for the `tag` event only:
 

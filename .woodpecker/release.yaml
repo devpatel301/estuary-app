@@ -15,7 +15,12 @@
 #   estuary_server_token      UPLOAD_TOKEN from the server's /etc/estuary-server.env
 #
 # The runner needs about 8 GB of memory and 20 GB of disk: the Rust core is built with fat LTO,
-# which takes a while (expect 30–60 minutes without caches).
+# which takes a while (30–60 minutes). The build image (ci/Dockerfile) brings the toolchains and
+# most dependencies, so a release downloads almost nothing once the runner has the image.
+#
+# The image is in the forge's container registry. If the runner can't pull it ("unauthorized"),
+# add the registry in Woodpecker's repository settings › Registries: code.iiit.ac.in, your
+# username, and a Forgejo token with read:package.
 
 when:
   - event: tag
@@ -23,16 +28,10 @@ when:
 
 steps:
   - name: build
-    image: eclipse-temurin:25-jdk-noble
+    # JDK, Android SDK and NDK, Rust, cargo-ndk and Gradle, and the crates and Gradle libraries as
+    # of when it was built. ci/build-image.sh makes and pushes it, and updates this line.
+    image: code.iiit.ac.in/estuary/estuary-build:2026.12.04
     environment:
-      ANDROID_HOME: /opt/android-sdk
-      # Matches gradle/libs.versions.toml (ndk) and the README's prerequisites.
-      ANDROID_NDK_VERSION: 27.1.12297006
-      # Platforms have minor versions now: the package is "platforms;android-37.0".
-      ANDROID_PLATFORM: android-37.0
-      ANDROID_BUILD_TOOLS: 37.0.0
-      CMDLINE_TOOLS_BUILD: "14742923"
-      CARGO_NDK_VERSION: 4.1.2
       # The release key's certificate; a build signed with anything else is refused.
       EXPECTED_CERT_SHA256: dc32f0cb19a767af7dcdbd868034bff61a3a7a2943564f9987a689129807678d
       KEYSTORE_BASE64:
@@ -56,24 +55,16 @@ steps:
           echo "changelog/$$VERSION.md is missing: write what's new before tagging" >&2
           exit 1
         fi
-      # Tools for the Rust build scripts and the SDK.
-      - apt-get update -qq
-      - apt-get install -y -qq --no-install-recommends ca-certificates curl unzip git build-essential cmake perl pkg-config python3
-      # Android SDK: command-line tools, then the platform, build tools and the NDK.
-      - mkdir -p "$$ANDROID_HOME/cmdline-tools"
-      # About 170 MB; progress is printed so a slow download doesn't look stuck.
-      - curl -fL --retry 3 --progress-bar -o /tmp/cmdline-tools.zip "https://dl.google.com/android/repository/commandlinetools-linux-$${CMDLINE_TOOLS_BUILD}_latest.zip"
-      - unzip -q /tmp/cmdline-tools.zip -d "$$ANDROID_HOME/cmdline-tools"
-      - mv "$$ANDROID_HOME/cmdline-tools/cmdline-tools" "$$ANDROID_HOME/cmdline-tools/latest"
-      - export PATH="$$ANDROID_HOME/cmdline-tools/latest/bin:$$PATH"
-      - yes | sdkmanager --licenses > /dev/null
-      # The NDK alone is about 650 MB.
-      - sdkmanager --install "platform-tools" "platforms;$${ANDROID_PLATFORM}" "build-tools;$${ANDROID_BUILD_TOOLS}" "ndk;$${ANDROID_NDK_VERSION}"
-      # Rust: rustup installs the toolchain pinned in rust-toolchain.toml (with the Android targets).
-      - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
-      - . "$$HOME/.cargo/env"
-      - rustup toolchain install
-      - cargo install cargo-ndk --version "$$CARGO_NDK_VERSION" --locked
+      # The image must have the NDK, Rust and Gradle the repository pins; else rebuild it.
+      - . /etc/estuary-image
+      - |
+        NDK="$$(sed -n 's/^ndk = "\(.*\)"/\1/p' gradle/libs.versions.toml)"
+        RUST="$$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+        GRADLE_VERSION="$$(sed -n 's#^distributionUrl=.*/gradle-\(.*\)-bin\.zip#\1#p' gradle/wrapper/gradle-wrapper.properties)"
+        if [ "$$NDK" != "$$IMAGE_NDK" ] || [ "$$RUST" != "$$IMAGE_RUST" ] || [ "$$GRADLE_VERSION" != "$$IMAGE_GRADLE" ]; then
+          echo "The build image has NDK $$IMAGE_NDK, Rust $$IMAGE_RUST, Gradle $$IMAGE_GRADLE; the repository wants $$NDK, $$RUST, $$GRADLE_VERSION. Run ci/build-image.sh." >&2
+          exit 1
+        fi
       # Signing: the key and keystore.properties exist only for this build (both are git-ignored).
       - mkdir -p keys
       - printf '%s' "$$KEYSTORE_BASE64" | base64 -d > keys/estuary-release.jks
@@ -84,14 +75,14 @@ steps:
         keyAlias=$$KEY_ALIAS
         keyPassword=$$KEY_PASSWORD
         EOF
-      - chmod +x ./gradlew
-      - ./gradlew :app:assembleRelease --no-daemon --console=plain
+      # The image's Gradle (the wrapper's version), so nothing is downloaded for it.
+      - gradle :app:assembleRelease --no-daemon --console=plain
       - rm -f keystore.properties keys/estuary-release.jks
       # Check the APK is signed with the release key, then name it after the version.
       - APK=app/build/outputs/apk/release/app-release.apk
       - BUILD_TOOLS="$$(ls -d "$$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
       - |
-        CERT="$("$BUILD_TOOLS/apksigner" verify --print-certs "$APK" | sed -n 's/.*certificate SHA-256 digest: //p' | head -n 1)"
+        CERT="$$("$$BUILD_TOOLS/apksigner" verify --print-certs "$$APK" | sed -n 's/.*certificate SHA-256 digest: //p' | head -n 1)"
       - |
         if [ "$$CERT" != "$$EXPECTED_CERT_SHA256" ]; then
           echo "The APK isn't signed with the release key (certificate $$CERT)" >&2
