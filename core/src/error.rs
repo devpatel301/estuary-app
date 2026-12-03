@@ -1,88 +1,64 @@
 //! Errors that cross the FFI boundary.
+//!
+//! [`CoreError`] is defined in estuary-base, so every crate returns the same type; this module
+//! exports it to Kotlin (as the sealed exception class `CoreException`) together with its
+//! `Display` text.
 
-/// Every fallible core call returns this. In Kotlin it becomes the sealed exception class
-/// `CoreException`, with one subclass per variant.
+pub use estuary_base::error::CoreError;
+
+// `CoreError`'s UniFFI conversions (see `estuary_ffi`).
+estuary_base::__uniffi_remote_CoreError!();
+
+/// Exports `CoreError`'s `Display`, so the Kotlin exception's `toString()` uses the `#[error]`
+/// text.
 ///
-/// Variants carry plain strings rather than source errors because the source types (I/O errors,
-/// SDK errors, …) cannot cross the FFI. Add context when converting, so the message is useful.
-///
-/// `export(Display)` makes the Kotlin exception's `toString()` use the `#[error]` text below.
-#[derive(Debug, thiserror::Error, uniffi::Error)]
-#[uniffi::export(Display)]
-pub enum CoreError {
-    /// The caller passed an argument the core cannot work with.
-    #[error("invalid argument: {reason}")]
-    InvalidArgument { reason: String },
+/// `#[uniffi::export(Display)]` adds an inherent method to the type it is on, which Rust only
+/// allows in the crate that defines the type. So it is put on this stand-in instead: it has the
+/// same name and crosses the FFI exactly like `CoreError` (its conversions delegate to
+/// `CoreError`'s), so for UniFFI it is the same type.
+mod display {
+    use std::fmt;
 
-    /// Reading or writing the core's on-disk state failed.
-    #[error("storage error: {reason}")]
-    Storage { reason: String },
+    use uniffi::{FfiConverter, MetadataBuffer};
 
-    /// A background task panicked or was cancelled before it produced a result.
-    #[error("background task failed: {reason}")]
-    Task { reason: String },
+    type Remote = estuary_base::error::CoreError;
 
-    /// The server could not be reached or returned an unexpected error.
-    #[error("network error: {reason}")]
-    Network { reason: String },
+    #[uniffi::export(Display)]
+    pub(super) struct CoreError(pub(super) Remote);
 
-    /// Credentials were rejected, the sign-in flow failed, or the session was revoked.
-    #[error("authentication failed: {reason}")]
-    Authentication { reason: String },
-
-    /// The server lacks something Estuary requires (e.g. native sliding sync).
-    #[error("unsupported: {reason}")]
-    Unsupported { reason: String },
-
-    /// The requested chat or object does not exist (any more).
-    #[error("not found: {reason}")]
-    NotFound { reason: String },
-
-    /// The operation needs a signed-in account on that network.
-    #[error("not signed in: {reason}")]
-    NotSignedIn { reason: String },
-}
-
-impl CoreError {
-    pub(crate) fn invalid_argument(reason: impl Into<String>) -> Self {
-        Self::InvalidArgument {
-            reason: reason.into(),
+    impl fmt::Display for CoreError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt::Display::fmt(&self.0, f)
         }
     }
 
-    pub(crate) fn storage(reason: impl Into<String>) -> Self {
-        Self::Storage {
-            reason: reason.into(),
+    // SAFETY: the same FFI representation as `CoreError`: every conversion is `CoreError`'s.
+    unsafe impl FfiConverter<crate::UniFfiTag> for CoreError {
+        uniffi::ffi_converter_rust_buffer_lift_and_lower!(crate::UniFfiTag);
+
+        fn write(obj: Self, buf: &mut Vec<u8>) {
+            <Remote as FfiConverter<crate::UniFfiTag>>::write(obj.0, buf);
         }
+
+        fn try_read(buf: &mut &[u8]) -> uniffi::Result<Self> {
+            <Remote as FfiConverter<crate::UniFfiTag>>::try_read(buf).map(Self)
+        }
+
+        const TYPE_ID_META: MetadataBuffer =
+            <Remote as FfiConverter<crate::UniFfiTag>>::TYPE_ID_META;
     }
 
-    pub(crate) fn network(reason: impl Into<String>) -> Self {
-        Self::Network {
-            reason: reason.into(),
-        }
-    }
+    uniffi::derive_ffi_traits!(local CoreError);
 
-    pub(crate) fn authentication(reason: impl Into<String>) -> Self {
-        Self::Authentication {
-            reason: reason.into(),
-        }
-    }
+    #[cfg(test)]
+    mod tests {
+        use super::{CoreError, Remote};
 
-    pub(crate) fn unsupported(reason: impl Into<String>) -> Self {
-        Self::Unsupported {
-            reason: reason.into(),
-        }
-    }
-
-    pub(crate) fn not_found(reason: impl Into<String>) -> Self {
-        Self::NotFound {
-            reason: reason.into(),
-        }
-    }
-
-    pub(crate) fn not_signed_in(reason: impl Into<String>) -> Self {
-        Self::NotSignedIn {
-            reason: reason.into(),
+        #[test]
+        fn exported_display_is_the_error_text() {
+            let error = Remote::not_found("chat !a:b");
+            let expected = error.to_string();
+            assert_eq!(CoreError(error).uniffi_trait_display(), expected);
         }
     }
 }

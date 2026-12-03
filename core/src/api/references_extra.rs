@@ -1,19 +1,9 @@
 //! References to rooms in the composer (Matrix): the rooms and spaces "#" suggests.
 
+pub use estuary_base::api::references_extra::MatrixRoomSuggestion;
+
 use super::EstuaryCore;
 use crate::{error::CoreError, runtime};
-
-/// A room or space of a Matrix account, suggested when the user types "#".
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct MatrixRoomSuggestion {
-    pub room_id: String,
-    pub name: String,
-    /// The room's main address (`#name:server`), if it has one: links use it rather than the ID.
-    pub canonical_alias: Option<String>,
-    /// For `load_avatar`.
-    pub avatar_url: Option<String>,
-    pub is_space: bool,
-}
 
 #[uniffi::export]
 impl EstuaryCore {

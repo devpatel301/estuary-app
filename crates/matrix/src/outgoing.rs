@@ -1,0 +1,775 @@
+//! The text of messages sent to Matrix. What the user typed (Markdown) becomes the HTML body, with
+//! the references the app passes along as [`Mention`]s:
+//!
+//! - people (`@…` user IDs): listed in `m.mentions` (which notifies them) and written as their
+//!   user ID (`@alice:example.org`) in place of the name picked, without a link: bots read the
+//!   text, and names or links confuse them (clients show the ID with the person's name);
+//! - rooms (`#alias:server` or `!id`, picked with "#"): linked, by alias when the room has one,
+//!   else by ID with servers that can find it. Not mentions;
+//! - custom emoji from image packs (`mxc://` URLs, `text` being the `:shortcode:`): shown as
+//!   `<img data-mx-emoticon>` wherever the shortcode appears.
+//!
+//! Room addresses written out by hand (`#rust:matrix.org`) are linked too when they exist. The
+//! plain body keeps the text as typed, with user IDs in place of people's names and room addresses
+//! in place of room names.
+
+use std::{collections::HashSet, ops::Range, time::Duration};
+
+use futures_util::future::join_all;
+use matrix_sdk::{
+    Client, Room,
+    ruma::{
+        OwnedRoomAliasId, OwnedUserId, RoomAliasId, RoomId, UserId,
+        events::{
+            Mentions,
+            room::message::{
+                FormattedBody, MessageFormat, MessageType, RoomMessageEventContentWithoutRelation,
+            },
+        },
+        html::{Html, NodeRef},
+    },
+};
+
+use estuary_base::api::types::Mention;
+
+/// How long sending waits for the server to confirm a room address written out by hand.
+const ALIAS_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// At most this many hand-written room addresses are looked up per message.
+const MAX_TYPED_ALIASES: usize = 8;
+
+/// At most this many references are linked per message.
+const MAX_SPANS: usize = 1000;
+
+/// Marks a reference's place while the Markdown becomes HTML (private-use characters, which
+/// Markdown leaves alone). The reference's number is a third one in between.
+const MARK_OPEN: char = '\u{E000}';
+const MARK_CLOSE: char = '\u{E001}';
+const MARK_BASE: u32 = 0xE100;
+
+/// What a piece of a message stands for.
+#[derive(Debug, Clone, PartialEq)]
+enum Piece {
+    /// A person mentioned: written as their user ID, and in `m.mentions`.
+    User(OwnedUserId),
+    /// A link to a room; `plain` stands for it in the plain body.
+    Room { link: String, plain: String },
+    /// A custom emoji (its `mxc://` URL).
+    Emoji(String),
+}
+
+/// A reference from the app: the text standing for it in the message, and what it is.
+#[derive(Debug, Clone, PartialEq)]
+struct Reference {
+    text: String,
+    piece: Piece,
+}
+
+/// A reference found in the message, at bytes `start..end`.
+#[derive(Debug, Clone, PartialEq)]
+struct Span {
+    start: usize,
+    end: usize,
+    text: String,
+    piece: Piece,
+}
+
+/// The message to send for `body` (Markdown) with `mentions` (see the module docs), in `room`.
+pub(super) async fn content(
+    room: &Room,
+    body: &str,
+    mentions: &[Mention],
+) -> RoomMessageEventContentWithoutRelation {
+    let mut references = Vec::new();
+    for mention in mentions {
+        if let Some(reference) = reference(room, mention).await {
+            references.push(reference);
+        }
+    }
+    let code = code_ranges(body);
+    let mut spans = locate(body, &references, &code);
+    let typed = typed_aliases(body, &spans, &code);
+    if !typed.is_empty() {
+        spans.extend(existing_rooms(&room.client(), typed).await);
+    }
+    let composed = render(body, spans);
+    let mut content = match composed.html {
+        Some(html) => RoomMessageEventContentWithoutRelation::text_html(composed.plain, html),
+        None => RoomMessageEventContentWithoutRelation::text_plain(composed.plain),
+    };
+    content.mentions =
+        (!composed.users.is_empty()).then(|| Mentions::with_user_ids(composed.users));
+    content
+}
+
+/// What `mention` stands for; `None` if it's not something Matrix can link.
+async fn reference(room: &Room, mention: &Mention) -> Option<Reference> {
+    let id = mention.user_id.trim();
+    let text = mention.text.clone();
+    if text.trim().is_empty() {
+        return None;
+    }
+    let piece = if id.starts_with("mxc://") {
+        Piece::Emoji(id.to_owned())
+    } else if let Ok(user) = UserId::parse(id) {
+        Piece::User(user)
+    } else if let Ok(alias) = RoomAliasId::parse(id) {
+        Piece::Room {
+            link: matrix_to(alias.as_str()),
+            plain: alias.to_string(),
+        }
+    } else if let Ok(room_id) = RoomId::parse(id) {
+        Piece::Room {
+            link: room_link(room, &room_id).await,
+            plain: text.clone(),
+        }
+    } else {
+        return None;
+    };
+    Some(Reference { text, piece })
+}
+
+/// A link to the room `room_id` (seen from `room`'s account): by its alias if it has one, else
+/// by ID with servers that can find it (the user's own when none are known).
+async fn room_link(room: &Room, room_id: &RoomId) -> String {
+    let client = room.client();
+    if let Some(target) = client.get_room(room_id) {
+        if let Some(alias) = target.canonical_alias() {
+            return matrix_to(alias.as_str());
+        }
+        if let Ok(link) = target.matrix_to_permalink().await
+            && !link.via().is_empty()
+        {
+            return link.to_string();
+        }
+    }
+    let own = client.user_id().map(|user| user.server_name().to_owned());
+    room_id.matrix_to_uri_via(own).to_string()
+}
+
+/// The hand-written room addresses in `found` that exist: rooms the account knows, or that its
+/// server resolves (in time). As links.
+async fn existing_rooms(
+    client: &Client,
+    found: Vec<(Range<usize>, OwnedRoomAliasId)>,
+) -> Vec<Span> {
+    let mut unique: Vec<OwnedRoomAliasId> = Vec::new();
+    for (_, alias) in &found {
+        if !unique.contains(alias) && unique.len() < MAX_TYPED_ALIASES {
+            unique.push(alias.clone());
+        }
+    }
+    let checks = unique.into_iter().map(|alias| async move {
+        let known = super::references::room_with_alias(client, &alias).is_some()
+            || matches!(
+                tokio::time::timeout(ALIAS_TIMEOUT, client.resolve_room_alias(&alias)).await,
+                Ok(Ok(_))
+            );
+        known.then_some(alias)
+    });
+    let existing: HashSet<OwnedRoomAliasId> =
+        join_all(checks).await.into_iter().flatten().collect();
+    found
+        .into_iter()
+        .filter(|(_, alias)| existing.contains(alias))
+        .map(|(range, alias)| Span {
+            start: range.start,
+            end: range.end,
+            text: alias.to_string(),
+            piece: Piece::Room {
+                link: matrix_to(alias.as_str()),
+                plain: alias.to_string(),
+            },
+        })
+        .collect()
+}
+
+/// Where `references` are in `body`: people and rooms at the first place their text appears (one
+/// place per reference), emoji everywhere. Never in code. Longer texts first, so "@Al" doesn't
+/// take the start of "@Alice".
+fn locate(body: &str, references: &[Reference], code: &[Range<usize>]) -> Vec<Span> {
+    let mut ordered: Vec<&Reference> = references.iter().collect();
+    ordered.sort_by_key(|reference| std::cmp::Reverse(reference.text.len()));
+    let mut spans: Vec<Span> = Vec::new();
+    for reference in ordered {
+        let everywhere = matches!(reference.piece, Piece::Emoji(_));
+        for (start, _) in body.match_indices(reference.text.as_str()) {
+            let range = start..start + reference.text.len();
+            if spans.len() >= MAX_SPANS {
+                return spans;
+            }
+            if code.iter().any(|c| overlaps(c, &range))
+                || spans.iter().any(|s| overlaps(&(s.start..s.end), &range))
+            {
+                continue;
+            }
+            spans.push(Span {
+                start: range.start,
+                end: range.end,
+                text: reference.text.clone(),
+                piece: reference.piece.clone(),
+            });
+            if !everywhere {
+                break;
+            }
+        }
+    }
+    spans
+}
+
+fn overlaps(a: &Range<usize>, b: &Range<usize>) -> bool {
+    a.start < b.end && b.start < a.end
+}
+
+/// Room addresses written out in `body` (`#name:server.tld`, after a space, an opening
+/// parenthesis or brace, or a quote), outside code and the references already found.
+fn typed_aliases(
+    body: &str,
+    taken: &[Span],
+    code: &[Range<usize>],
+) -> Vec<(Range<usize>, OwnedRoomAliasId)> {
+    let bytes = body.as_bytes();
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'#' {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let starts_word = body[..start]
+            .chars()
+            .next_back()
+            // Not after "[": that's the text of a Markdown link, which can't hold another link.
+            .is_none_or(|c| c.is_whitespace() || "({\"'".contains(c));
+        let mut colon = start + 1;
+        while colon < bytes.len() && is_alias_char(bytes[colon]) {
+            colon += 1;
+        }
+        if !starts_word || colon == start + 1 || bytes.get(colon) != Some(&b':') {
+            i = colon.max(start + 1);
+            continue;
+        }
+        let host_start = colon + 1;
+        let mut end = host_start;
+        while end < bytes.len()
+            && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'.' | b'-'))
+        {
+            end += 1;
+        }
+        // Not the full stop of a sentence.
+        while end > host_start && matches!(bytes[end - 1], b'.' | b'-') {
+            end -= 1;
+        }
+        let host = &body[host_start..end];
+        let mut stop = end;
+        if bytes.get(stop) == Some(&b':') {
+            let digits = bytes[stop + 1..]
+                .iter()
+                .take_while(|b| b.is_ascii_digit())
+                .count();
+            if digits > 0 {
+                stop += 1 + digits;
+            }
+        }
+        let range = start..stop;
+        if (host.contains('.') || host == "localhost")
+            && let Ok(alias) = RoomAliasId::parse(&body[range.clone()])
+            && !code.iter().any(|c| overlaps(c, &range))
+            && !taken.iter().any(|s| overlaps(&(s.start..s.end), &range))
+        {
+            found.push((range, alias));
+        }
+        i = stop.max(start + 1);
+    }
+    found
+}
+
+fn is_alias_char(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'=' | b'-' | b'/' | b'+')
+}
+
+/// Byte ranges of code in Markdown `text` (fenced blocks and inline code spans), where nothing
+/// is linked.
+fn code_ranges(text: &str) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut outside = Vec::new();
+    // The open fence: its character, its length, where the block starts.
+    let mut fence: Option<(u8, usize, usize)> = None;
+    let mut rest_start = 0;
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim_start_matches(' ');
+        let indent = line.len() - trimmed.len();
+        let marker = trimmed.bytes().next().filter(|b| matches!(b, b'`' | b'~'));
+        let run = marker.map_or(0, |m| trimmed.bytes().take_while(|b| *b == m).count());
+        match (fence, marker) {
+            (None, Some(m)) if indent <= 3 && run >= 3 => {
+                fence = Some((m, run, offset));
+                outside.push(rest_start..offset);
+            }
+            (Some((open, len, start)), Some(m))
+                if indent <= 3 && m == open && run >= len && trimmed[run..].trim().is_empty() =>
+            {
+                ranges.push(start..offset + line.len());
+                fence = None;
+                rest_start = offset + line.len();
+            }
+            _ => {}
+        }
+        offset += line.len();
+    }
+    match fence {
+        Some((_, _, start)) => ranges.push(start..text.len()),
+        None => outside.push(rest_start..text.len()),
+    }
+    for part in outside {
+        inline_code(text.as_bytes(), part, &mut ranges);
+    }
+    ranges
+}
+
+/// Adds the inline code spans of `bytes[part]` (between backtick runs of the same length).
+fn inline_code(bytes: &[u8], part: Range<usize>, ranges: &mut Vec<Range<usize>>) {
+    let run_end = |mut at: usize| {
+        while at < part.end && bytes[at] == b'`' {
+            at += 1;
+        }
+        at
+    };
+    let mut i = part.start;
+    while i < part.end {
+        if bytes[i] != b'`' {
+            i += 1;
+            continue;
+        }
+        let open = i;
+        i = run_end(i);
+        let len = i - open;
+        let mut j = i;
+        while j < part.end {
+            if bytes[j] != b'`' {
+                j += 1;
+                continue;
+            }
+            let close = j;
+            j = run_end(j);
+            if j - close == len {
+                ranges.push(open..j);
+                i = j;
+                break;
+            }
+        }
+    }
+}
+
+/// The message's plain and HTML bodies and the people it mentions.
+#[derive(Debug, PartialEq)]
+struct Composed {
+    plain: String,
+    html: Option<String>,
+    users: Vec<OwnedUserId>,
+}
+
+fn render(body: &str, mut spans: Vec<Span>) -> Composed {
+    if spans.is_empty() || body.contains([MARK_OPEN, MARK_CLOSE]) {
+        return Composed {
+            plain: body.to_owned(),
+            html: FormattedBody::markdown(body).map(|formatted| formatted.body),
+            users: Vec::new(),
+        };
+    }
+    spans.sort_by_key(|span| span.start);
+    let mut source = String::with_capacity(body.len());
+    let mut plain = String::with_capacity(body.len());
+    let mut users: Vec<OwnedUserId> = Vec::new();
+    let mut at = 0;
+    for (index, span) in spans.iter().enumerate() {
+        source.push_str(&body[at..span.start]);
+        plain.push_str(&body[at..span.start]);
+        source.push_str(&mark(index));
+        match &span.piece {
+            Piece::Room { plain: text, .. } => plain.push_str(text),
+            Piece::User(user) => {
+                plain.push_str(user.as_str());
+                if !users.contains(user) {
+                    users.push(user.clone());
+                }
+            }
+            Piece::Emoji(_) => plain.push_str(&span.text),
+        }
+        at = span.end;
+    }
+    source.push_str(&body[at..]);
+    plain.push_str(&body[at..]);
+    // People aren't linked: only room links and custom emoji need HTML of their own.
+    let needs_html = spans
+        .iter()
+        .any(|span| !matches!(span.piece, Piece::User(_)));
+    let mut html = match FormattedBody::markdown(&source) {
+        Some(formatted) => formatted.body,
+        // No formatting and nothing to link: a plain-text message.
+        None if !needs_html => {
+            return Composed {
+                plain,
+                html: None,
+                users,
+            };
+        }
+        // No formatting besides the references: the text as it is, line breaks kept.
+        None => escape(&source).replace('\n', "<br>"),
+    };
+    for (index, span) in spans.iter().enumerate() {
+        html = html.replace(&mark(index), &snippet(span));
+    }
+    Composed {
+        plain,
+        html: Some(html),
+        users,
+    }
+}
+
+fn mark(index: usize) -> String {
+    let number = u32::try_from(index)
+        .ok()
+        .and_then(|i| char::from_u32(MARK_BASE + i))
+        .unwrap_or(MARK_CLOSE);
+    format!("{MARK_OPEN}{number}{MARK_CLOSE}")
+}
+
+/// The HTML of a reference.
+fn snippet(span: &Span) -> String {
+    match &span.piece {
+        // Their user ID, without a link (they're mentioned through `m.mentions`).
+        Piece::User(user) => escape(user.as_str()),
+        Piece::Room { link, plain } => {
+            format!(r#"<a href="{}">{}</a>"#, escape(link), escape(plain))
+        }
+        Piece::Emoji(url) => {
+            let text = escape(&span.text);
+            format!(
+                r#"<img data-mx-emoticon height="32" src="{}" alt="{text}" title="{text}">"#,
+                escape(url)
+            )
+        }
+    }
+}
+
+/// `https://matrix.to/#/<id>`, encoding only what would break the link (as other clients do,
+/// so `#room:example.org` stays readable).
+fn matrix_to(id: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut link = String::from("https://matrix.to/#/");
+    for (index, byte) in id.bytes().enumerate() {
+        let unsafe_byte = byte <= 0x20 || byte >= 0x7F || b"\"#%&<>?`{}/\\".contains(&byte);
+        if index > 0 && unsafe_byte {
+            link.push('%');
+            link.push(char::from(HEX[usize::from(byte >> 4)]));
+            link.push(char::from(HEX[usize::from(byte & 0x0F)]));
+        } else if index == 0 || byte.is_ascii() {
+            link.push(char::from(byte));
+        }
+    }
+    link
+}
+
+fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Adds the references of `previous` (the message being edited) whose text is still in the new
+/// `body` to `mentions`, unless the app passed them already.
+pub(super) fn keep_references(previous: &MessageType, body: &str, mentions: &mut Vec<Mention>) {
+    let formatted = match previous {
+        MessageType::Text(content) => content.formatted.as_ref(),
+        MessageType::Emote(content) => content.formatted.as_ref(),
+        MessageType::Notice(content) => content.formatted.as_ref(),
+        _ => None,
+    };
+    let Some(formatted) = formatted.filter(|f| f.format == MessageFormat::Html) else {
+        return;
+    };
+    for reference in previous_references(&formatted.body, body) {
+        if !mentions.iter().any(|m| m.text == reference.text) {
+            mentions.push(reference);
+        }
+    }
+}
+
+/// The references of a message being edited (from its HTML `html`) whose text is still in the
+/// new `body`, so the edit keeps them: people and rooms it linked, and its custom emoji.
+fn previous_references(html: &str, body: &str) -> Vec<Mention> {
+    let mut found = Vec::new();
+    for node in Html::parse(html).children() {
+        collect_references(&node, body, &mut found);
+    }
+    found
+}
+
+fn collect_references(node: &NodeRef, body: &str, found: &mut Vec<Mention>) {
+    if let Some(element) = node.as_element() {
+        let attribute = |name: &str| {
+            element
+                .attrs
+                .borrow()
+                .iter()
+                .find(|a| &*a.name.local == name)
+                .map(|a| a.value.to_string())
+        };
+        match &*element.name.local {
+            "a" => {
+                let reference = attribute("href")
+                    .and_then(|href| linked_id(&href))
+                    .and_then(|id| anchor_reference(id, &text_of(node), body));
+                found.extend(reference);
+                return;
+            }
+            "img" => {
+                if let (Some(src), Some(alt)) = (attribute("src"), attribute("alt"))
+                    && src.starts_with("mxc://")
+                    && !alt.trim().is_empty()
+                    && body.contains(alt.as_str())
+                    && !found.iter().any(|m| m.text == alt)
+                {
+                    found.push(Mention {
+                        user_id: src,
+                        text: alt,
+                    });
+                }
+                return;
+            }
+            _ => {}
+        }
+    }
+    for child in node.children() {
+        collect_references(&child, body, found);
+    }
+}
+
+/// The text standing for a link to `id` whose text was `text`, if it's still in `body`. People
+/// were typed as "@Name".
+fn anchor_reference(id: String, text: &str, body: &str) -> Option<Mention> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let shown = match id.chars().next() {
+        Some('@') if text.starts_with('@') => text.to_owned(),
+        Some('@') => format!("@{text}"),
+        Some('#' | '!') => text.to_owned(),
+        _ => return None,
+    };
+    body.contains(shown.as_str()).then_some(Mention {
+        user_id: id,
+        text: shown,
+    })
+}
+
+/// The person or room a `https://matrix.to/#/<id>` link points at (not a message in a room).
+fn linked_id(href: &str) -> Option<String> {
+    let route = href.strip_prefix("https://matrix.to/#/")?;
+    let path = route.split('?').next()?;
+    if path.is_empty() || path.contains('/') {
+        return None;
+    }
+    Some(percent_decode(path))
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let Some(hex) = text.get(i + 1..i + 3)
+            && let Ok(byte) = u8::from_str_radix(hex, 16)
+        {
+            out.push(byte);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn text_of(node: &NodeRef) -> String {
+    let mut text = String::new();
+    if let Some(own) = node.as_text() {
+        text.push_str(&own.borrow());
+    }
+    for child in node.children() {
+        text.push_str(&text_of(&child));
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use matrix_sdk::ruma::user_id;
+
+    use super::*;
+
+    fn user(id: &str) -> Piece {
+        Piece::User(OwnedUserId::try_from(id).unwrap())
+    }
+
+    fn reference(text: &str, piece: Piece) -> Reference {
+        Reference {
+            text: text.to_owned(),
+            piece,
+        }
+    }
+
+    fn compose(body: &str, references: &[Reference]) -> Composed {
+        let code = code_ranges(body);
+        let spans = locate(body, references, &code);
+        render(body, spans)
+    }
+
+    #[test]
+    fn plain_text_and_markdown_stay_as_before() {
+        let plain = compose("hello there", &[]);
+        assert_eq!(plain.plain, "hello there");
+        assert_eq!(plain.html, None);
+        let bold = compose("**hi**", &[]);
+        assert_eq!(bold.plain, "**hi**");
+        assert_eq!(bold.html.as_deref(), Some("<strong>hi</strong>"));
+    }
+
+    #[test]
+    fn people_are_mentioned_by_id_without_links() {
+        let composed = compose(
+            "@Alice <b> and @Al, hi **all**",
+            &[
+                reference("@Al", user("@al:example.org")),
+                reference("@Alice <b>", user("@alice:example.org")),
+            ],
+        );
+        assert_eq!(
+            composed.plain,
+            "@alice:example.org and @al:example.org, hi **all**"
+        );
+        assert_eq!(
+            composed.html.as_deref(),
+            Some("@alice:example.org and @al:example.org, hi <strong>all</strong>")
+        );
+        // Without other formatting, a plain-text message (no HTML at all).
+        let plain = compose("hi @Al", &[reference("@Al", user("@al:example.org"))]);
+        assert_eq!(plain.plain, "hi @al:example.org");
+        assert_eq!(plain.html, None);
+        assert_eq!(plain.users, vec![user_id!("@al:example.org").to_owned()]);
+        assert_eq!(
+            composed.users,
+            vec![
+                user_id!("@alice:example.org").to_owned(),
+                user_id!("@al:example.org").to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn rooms_are_linked_but_not_mentioned() {
+        let room = Piece::Room {
+            link: matrix_to("#rust:matrix.org"),
+            plain: "#rust:matrix.org".to_owned(),
+        };
+        let composed = compose("join #Rust Lang\nnow", &[reference("#Rust Lang", room)]);
+        assert_eq!(composed.plain, "join #rust:matrix.org\nnow");
+        assert_eq!(
+            composed.html.as_deref(),
+            Some(
+                r#"join <a href="https://matrix.to/#/#rust:matrix.org">#rust:matrix.org</a><br>now"#
+            )
+        );
+        assert!(composed.users.is_empty());
+    }
+
+    #[test]
+    fn emoji_become_images_everywhere_but_in_code() {
+        let emoji = Piece::Emoji("mxc://example.org/abc".to_owned());
+        let composed = compose(":wave: hi :wave: `:wave:`", &[reference(":wave:", emoji)]);
+        assert_eq!(composed.plain, ":wave: hi :wave: `:wave:`");
+        let image = concat!(
+            r#"<img data-mx-emoticon height="32" src="mxc://example.org/abc" "#,
+            r#"alt=":wave:" title=":wave:">"#,
+        );
+        assert_eq!(
+            composed.html.unwrap(),
+            format!("{image} hi {image} <code>:wave:</code>")
+        );
+    }
+
+    #[test]
+    fn finds_code() {
+        let text = "a `b` c\n```\n:x:\n```\nd ``e ` f`` g `h";
+        let ranges = code_ranges(text);
+        let pieces: Vec<&str> = ranges.iter().map(|r| &text[r.clone()]).collect();
+        assert!(pieces.contains(&"`b`"), "{pieces:?}");
+        assert!(pieces.contains(&"```\n:x:\n```\n"), "{pieces:?}");
+        assert!(pieces.contains(&"``e ` f``"), "{pieces:?}");
+        assert_eq!(pieces.len(), 3, "{pieces:?}");
+    }
+
+    #[test]
+    fn finds_room_addresses_written_out() {
+        let text = "see #rust:matrix.org. or (#a-b:x.org:8448), not a#b:c.org, #1:30, \
+                    [#c:d.org](x) or `#e:f.org`";
+        let code = code_ranges(text);
+        let found: Vec<String> = typed_aliases(text, &[], &code)
+            .into_iter()
+            .map(|(range, alias)| {
+                assert_eq!(&text[range], alias.as_str());
+                alias.to_string()
+            })
+            .collect();
+        assert_eq!(found, vec!["#rust:matrix.org", "#a-b:x.org:8448"]);
+    }
+
+    #[test]
+    fn links_encode_only_what_breaks_them() {
+        assert_eq!(
+            matrix_to("#rust:matrix.org"),
+            "https://matrix.to/#/#rust:matrix.org"
+        );
+        assert_eq!(matrix_to("@a/b:x.org"), "https://matrix.to/#/@a%2Fb:x.org");
+        assert_eq!(matrix_to("#a?b:x.org"), "https://matrix.to/#/#a%3Fb:x.org");
+    }
+
+    #[test]
+    fn edits_keep_their_references() {
+        let html = concat!(
+            r#"<a href="https://matrix.to/#/@alice:example.org">Alice</a> see "#,
+            r#"<a href="https://matrix.to/#/!abc:example.org?via=example.org">#Room</a> "#,
+            r#"<a href="https://matrix.to/#/%23gone:example.org">#gone:example.org</a> "#,
+            r#"<a href="https://matrix.to/#/!abc:example.org/$event">message</a> "#,
+            r#"<img data-mx-emoticon src="mxc://example.org/abc" alt=":wave:">"#,
+        );
+        let body = "@Alice see #Room :wave: again";
+        let found = previous_references(html, body);
+        let pairs: Vec<(&str, &str)> = found
+            .iter()
+            .map(|m| (m.user_id.as_str(), m.text.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("@alice:example.org", "@Alice"),
+                ("!abc:example.org", "#Room"),
+                ("mxc://example.org/abc", ":wave:"),
+            ]
+        );
+    }
+}

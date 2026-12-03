@@ -20,7 +20,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -36,6 +38,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,6 +64,7 @@ import chat.estuary.ui.common.coreViewModel
 import chat.estuary.ui.inbox.ChatRow
 import chat.estuary.ui.inbox.EmptyState
 import chat.estuary.ui.inbox.SectionHeader
+import chat.estuary.ui.inbox.SpaceGroupingMenuItem
 
 /** Spaces and communities get rounded squares instead of circles, to tell them apart from chats. */
 private val SpaceShape = RoundedCornerShape(percent = 28)
@@ -172,6 +177,16 @@ fun SpaceScreen(
                 actions = {
                     IconButton(onClick = onOpenInfo) {
                         Icon(Icons.Default.Info, stringResource(R.string.space_info))
+                    }
+                    // Grouping its chats in the Chats list.
+                    var menuOpen by remember { mutableStateOf(false) }
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) {
+                            Icon(Icons.Default.MoreVert, stringResource(R.string.space_more_options))
+                        }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            SpaceGroupingMenuItem(space)
+                        }
                     }
                 },
             )

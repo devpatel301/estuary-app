@@ -3,17 +3,21 @@
 //! Owns all networking, storage and business logic. Kotlin only sees the unified API declared in
 //! [`api`], generated into Kotlin by UniFFI.
 //!
+//! This crate is the UniFFI surface and the library Android loads. The rest lives in crates it
+//! is built from, which type-check in parallel:
+//! - `estuary-base`     the unified types, `CoreError`, the account registry, the `Network`
+//!   traits, storage, search, secrets and the shared runtime
+//! - `estuary-matrix`   Matrix (matrix-sdk + matrix-sdk-ui)
+//! - `estuary-whatsapp` WhatsApp (whatsapp-rust), as a linked device
+//!
+//! Here:
 //! - `api`                UniFFI-exported types and functions (the only public surface)
-//! - `accounts`           the account registry: every signed-in account of every network
-//! - `networks`           the `Network` trait and one backend per network
-//!   - `networks::matrix` Matrix (matrix-sdk + matrix-sdk-ui)
-//!   - `networks::whatsapp` WhatsApp (whatsapp-rust), as a linked device
 //! - `inbox`              the unified inbox: an index of every account's chats, and search
-//! - `search`             full-text message search helpers shared by the networks
-//! - `store`              app-owned SQLite (the inbox index, WhatsApp messages, message indexes)
-//! - `runtime`            the single Tokio runtime shared by every backend
-//! - `secrets`            keys for the encrypted local stores
+//! - `logging`            tracing output to logcat and the log file
 //! - `platform`           Android hooks (TLS trust store) needed before networking
+//!
+//! The shared crates' modules are imported below under the paths they had when they were part of
+//! this crate (`crate::accounts`, `crate::networks::matrix`, …).
 
 // matrix-sdk's HTTP futures are deeply nested; proving they are `Send` needs a deeper limit
 // (matrix-sdk's own FFI crate does the same).
@@ -21,19 +25,19 @@
 
 uniffi::setup_scaffolding!();
 
-mod accounts;
 pub mod api;
 mod error;
 mod inbox;
 mod logging;
-mod networks;
-mod og;
 mod platform;
-mod runtime;
-mod search;
-mod secrets;
-mod store;
-mod util;
-mod vcard;
+
+use estuary_base::{accounts, og, runtime, search, secrets, store, util, vcard};
+
+/// The `Network` traits (estuary-base) and the backends implementing them.
+mod networks {
+    pub(crate) use estuary_base::networks::*;
+    pub(crate) use estuary_matrix as matrix;
+    pub(crate) use estuary_whatsapp as whatsapp;
+}
 
 pub use error::CoreError;

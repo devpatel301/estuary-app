@@ -8,6 +8,7 @@ import chat.estuary.links.DeepLinks
 import chat.estuary.notifications.ChatTarget
 import chat.estuary.share.sharePayloadFrom
 import chat.estuary.ui.EstuaryApp
+import chat.estuary.updates.Updates
 
 class MainActivity : EstuaryActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -23,6 +24,11 @@ class MainActivity : EstuaryActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
+        // The update notification.
+        if (intent?.action == Updates.ACTION_SHOW_UPDATE) {
+            app.updates.openSheet()
+            return
+        }
         // A notification or conversation shortcut asks for a chat.
         ChatTarget.from(intent)?.let {
             app.requestOpenChat(it)

@@ -115,6 +115,16 @@ data class AppPrefs(
     /** Chats in a space (Matrix) or community (WhatsApp) show it in the chat list, like WhatsApp. */
     val showChatSpace: Boolean = true,
     /**
+     * A space's (Matrix) or community's (WhatsApp) chats show under one row for it in the Chats
+     * list, unless [spaceGrouping] says otherwise for that space.
+     */
+    val groupSpaceChats: Boolean = false,
+    /**
+     * Spaces grouped (`true`) or not (`false`) against [groupSpaceChats], by [spaceGroupingKey].
+     * Read it with [groupsSpace].
+     */
+    val spaceGrouping: Map<String, Boolean> = emptyMap(),
+    /**
      * The chat background: `null` for none, `#RRGGBB` for a solid color, else the absolute path of
      * a picture in the app's storage (`filesDir/wallpaper/…`). Read it with [wallpaperColor] and
      * [wallpaperFile].
@@ -123,6 +133,23 @@ data class AppPrefs(
     /** Darkens the wallpaper (a black layer of this opacity over it), 0 to 0.8. */
     val wallpaperDim: Float = 0.3f,
 )
+
+/** The key of a space in [AppPrefs.spaceGrouping]. */
+fun spaceGroupingKey(accountId: String, spaceId: String) = "$accountId/$spaceId"
+
+/** Whether the space's chats are grouped under it in the Chats list. */
+fun AppPrefs.groupsSpace(accountId: String, spaceId: String): Boolean =
+    spaceGrouping[spaceGroupingKey(accountId, spaceId)] ?: groupSpaceChats
+
+/** Whether any space's chats may be grouped (so the spaces are needed). */
+val AppPrefs.groupsAnySpace: Boolean
+    get() = groupSpaceChats || spaceGrouping.containsValue(true)
+
+/** These preferences with the space grouped or not; a choice that matches the default isn't kept. */
+fun AppPrefs.withSpaceGrouped(accountId: String, spaceId: String, grouped: Boolean): AppPrefs {
+    val key = spaceGroupingKey(accountId, spaceId)
+    return copy(spaceGrouping = if (grouped == groupSpaceChats) spaceGrouping - key else spaceGrouping + (key to grouped))
+}
 
 /** The chat wallpaper as a solid color (ARGB), or `null` if it isn't one. */
 val AppPrefs.wallpaperColor: Int?
@@ -187,6 +214,9 @@ class AppPrefsStore(context: Context) {
             swipeLeft = stored.getString("swipe_left", null)
                 ?.let { name -> SwipeAction.entries.firstOrNull { it.name == name } } ?: defaults.swipeLeft,
             showChatSpace = bool("show_chat_space", defaults.showChatSpace),
+            groupSpaceChats = bool("group_space_chats", defaults.groupSpaceChats),
+            spaceGrouping = stored.getStringSet("grouped_spaces", null).orEmpty().associateWith { true } +
+                stored.getStringSet("ungrouped_spaces", null).orEmpty().associateWith { false },
             wallpaper = stored.getString("wallpaper", null),
             wallpaperDim = stored.getFloat("wallpaper_dim", defaults.wallpaperDim),
         )
@@ -217,6 +247,9 @@ class AppPrefsStore(context: Context) {
         putString("swipe_right", p.swipeRight.name)
         putString("swipe_left", p.swipeLeft.name)
         putBoolean("show_chat_space", p.showChatSpace)
+        putBoolean("group_space_chats", p.groupSpaceChats)
+        putStringSet("grouped_spaces", p.spaceGrouping.filterValues { it }.keys.toSet())
+        putStringSet("ungrouped_spaces", p.spaceGrouping.filterValues { !it }.keys.toSet())
         if (p.wallpaper == null) remove("wallpaper") else putString("wallpaper", p.wallpaper)
         putFloat("wallpaper_dim", p.wallpaperDim)
     }

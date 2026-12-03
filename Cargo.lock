@@ -1219,38 +1219,101 @@ dependencies = [
 ]
 
 [[package]]
-name = "estuary-core"
-version = "0.2.0"
+name = "estuary-base"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "chacha20poly1305",
- "chrono",
+ "estuary-ffi",
  "futures-util",
  "getrandom 0.4.3",
  "hkdf",
- "jni",
- "matrix-sdk",
- "matrix-sdk-base",
- "matrix-sdk-ui",
- "mime",
- "paranoid-android",
  "qrcode",
  "reqwest",
  "rusqlite",
- "rustls",
- "rustls-platform-verifier",
  "serde",
  "serde_json",
  "sha2 0.11.2",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
- "tracing-subscriber",
  "unicode-normalization",
+ "zeroize",
+]
+
+[[package]]
+name = "estuary-core"
+version = "0.3.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "estuary-base",
+ "estuary-matrix",
+ "estuary-whatsapp",
+ "futures-util",
+ "jni",
+ "matrix-sdk",
+ "matrix-sdk-ui",
+ "paranoid-android",
+ "rusqlite",
+ "rustls",
+ "rustls-platform-verifier",
+ "serde",
+ "serde_json",
+ "sha2 0.11.2",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
  "uniffi",
+ "zeroize",
+]
+
+[[package]]
+name = "estuary-ffi"
+version = "0.3.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "estuary-matrix"
+version = "0.3.0"
+dependencies = [
+ "async-trait",
+ "estuary-base",
+ "futures-util",
+ "matrix-sdk",
+ "matrix-sdk-base",
+ "matrix-sdk-ui",
+ "mime",
+ "qrcode",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
+name = "estuary-whatsapp"
+version = "0.3.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "estuary-base",
+ "futures-util",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
  "whatsapp-rust",
  "whatsapp-rust-sqlite-storage",
- "zeroize",
 ]
 
 [[package]]
@@ -4776,7 +4839,7 @@ dependencies = [
 
 [[package]]
 name = "uniffi-bindgen"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "uniffi",
 ]

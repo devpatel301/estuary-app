@@ -1,16 +1,10 @@
 package chat.estuary.ui.inbox
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.ui.graphics.graphicsLayer
-import kotlin.math.abs
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import chat.estuary.ui.common.SendingClock
 import chat.estuary.ui.common.chatNameStyle
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -172,7 +166,7 @@ fun ChatRow(
                     val draft = drafts[Drafts.key(chat.chat)]
                     if (draft == null) chat.preview?.let { PreviewThumbnail(it, chat.chat.accountId) }
                     // The user's last message is still on its way.
-                    if (draft == null && chat.preview?.isSending == true) SendingDots(colors.onSurfaceVariant)
+                    if (draft == null && chat.preview?.isSending == true) SendingClock(colors.onSurfaceVariant, Modifier.padding(end = 6.dp))
                     Text(
                         if (draft != null) {
                             androidx.compose.ui.text.buildAnnotatedString {
@@ -285,7 +279,7 @@ fun EmptyState(title: String, body: String? = null, modifier: Modifier = Modifie
 }
 
 @Composable
-private fun previewText(preview: ChatPreview, isDirect: Boolean): AnnotatedString {
+internal fun previewText(preview: ChatPreview, isDirect: Boolean): AnnotatedString {
     val text = eventContentText(preview.content)
     if (preview.content is EventContent.State) return AnnotatedString(text)
     // "You: " / "Alice: " before the (formatted) message.
@@ -300,37 +294,6 @@ private fun previewText(preview: ChatPreview, isDirect: Boolean): AnnotatedStrin
         else -> null
     }
     return remember(prefix, text, html) { previewText(prefix, text, html) }
-}
-
-/** Three dots pulsing one after another: a message still being sent. */
-@Composable
-private fun SendingDots(color: Color) {
-    val sending = stringResource(R.string.preview_sending)
-    val pulse = rememberInfiniteTransition(label = "sending")
-    val phase by pulse.animateFloat(
-        initialValue = 0f,
-        targetValue = 3f,
-        animationSpec = infiniteRepeatable(tween(durationMillis = 1200, easing = LinearEasing)),
-        label = "phase",
-    )
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .padding(end = 6.dp)
-            .semantics { contentDescription = sending },
-    ) {
-        repeat(3) { dot ->
-            // Each dot is brightest when the phase passes it.
-            val distance = minOf(abs(phase - dot), 3f - abs(phase - dot))
-            Box(
-                Modifier
-                    .size(5.dp)
-                    .graphicsLayer { alpha = (1f - distance * 0.6f).coerceIn(0.3f, 1f) }
-                    .background(color, CircleShape),
-            )
-        }
-    }
 }
 
 /** A small picture before the preview of a photo, video or sticker (like Beeper). */
@@ -381,7 +344,7 @@ private fun UnreadIndicator(chat: ChatSummary) {
 
 /** A round badge with [text] (a dot when `null`). */
 @Composable
-private fun CountBadge(text: String?, background: Color, content: Color, description: String?) {
+internal fun CountBadge(text: String?, background: Color, content: Color, description: String?) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier

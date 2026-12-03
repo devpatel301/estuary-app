@@ -16,6 +16,15 @@ use tracing_subscriber::{Layer, filter::Targets, layer::SubscriberExt, util::Sub
 
 const LOGCAT_TAG: &str = "estuary-core";
 
+/// Our own log targets: this crate and the crates it is built from (targets start with the crate
+/// name).
+const OUR_TARGETS: [&str; 4] = [
+    "estuary_core",
+    "estuary_base",
+    "estuary_matrix",
+    "estuary_whatsapp",
+];
+
 static INIT: Once = Once::new();
 
 /// A small log file in the app's private storage (warnings and our own info, never message
@@ -60,17 +69,17 @@ impl Write for FileWriter {
 /// Installs the global subscriber. Safe to call more than once.
 pub(crate) fn init() {
     INIT.call_once(|| {
-        let filter = Targets::new()
-            .with_default(LevelFilter::WARN)
-            // Our own details in debug builds; the gist in release ones.
-            .with_target(
-                "estuary_core",
-                if cfg!(debug_assertions) {
-                    LevelFilter::DEBUG
-                } else {
-                    LevelFilter::INFO
-                },
-            )
+        // Our own details in debug builds; the gist in release ones.
+        let ours = if cfg!(debug_assertions) {
+            LevelFilter::DEBUG
+        } else {
+            LevelFilter::INFO
+        };
+        let filter = OUR_TARGETS
+            .iter()
+            .fold(Targets::new().with_default(LevelFilter::WARN), |f, t| {
+                f.with_target(*t, ours)
+            })
             .with_target("matrix_sdk_ui::sync_service", LevelFilter::INFO)
             .with_target("matrix_sdk::oauth", LevelFilter::INFO);
 
@@ -82,9 +91,11 @@ pub(crate) fn init() {
             tracing_subscriber::fmt::layer().with_writer(std::io::stderr)
         };
 
-        let file_filter = Targets::new()
-            .with_default(LevelFilter::WARN)
-            .with_target("estuary_core", LevelFilter::INFO)
+        let file_filter = OUR_TARGETS
+            .iter()
+            .fold(Targets::new().with_default(LevelFilter::WARN), |f, t| {
+                f.with_target(*t, LevelFilter::INFO)
+            })
             .with_target("matrix_sdk_ui::sync_service", LevelFilter::INFO);
         let file = tracing_subscriber::fmt::layer()
             .with_ansi(false)

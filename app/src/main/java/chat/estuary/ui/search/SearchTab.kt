@@ -157,6 +157,19 @@ class SearchViewModel(private val holder: CoreHolder) : ViewModel() {
         _query.value = value
     }
 
+    /** The tab's last opening seen by [opened]. */
+    private var opening = -1
+
+    /**
+     * The Search tab was opened (its [opening]-th time): a new opening starts with an empty box,
+     * while coming back to the same one (from a chat opened from the results) keeps the search.
+     */
+    fun opened(opening: Int) {
+        if (opening == this.opening) return
+        this.opening = opening
+        setQuery("")
+    }
+
     /** Loads the next page of message results. */
     fun loadMoreMessages() {
         val current = _messages.value
@@ -190,8 +203,11 @@ fun SearchTab(
     modifier: Modifier = Modifier,
     /** A chat's info, from tapping its avatar. */
     onOpenChatInfo: ((ChatRef) -> Unit)? = null,
+    /** How many times the tab has been switched to: each time starts a new search. */
+    opening: Int = 0,
 ) {
     val viewModel = coreViewModel { SearchViewModel(it) }
+    LaunchedEffect(opening) { viewModel.opened(opening) }
     val query by viewModel.query.collectAsStateWithLifecycle()
     val chats by viewModel.chats.collectAsStateWithLifecycle()
     val messages by viewModel.messages.collectAsStateWithLifecycle()

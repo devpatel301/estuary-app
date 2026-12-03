@@ -1,6 +1,15 @@
 [workspace]
 resolver = "3"
-members = ["core", "uniffi-bindgen"]
+# estuary-core (core/) is the library Android loads; it is built from the crates in crates/, which
+# type-check in parallel. See README.md › "Rust crates".
+members = [
+    "core",
+    "crates/base",
+    "crates/ffi",
+    "crates/matrix",
+    "crates/whatsapp",
+    "uniffi-bindgen",
+]
 
 [workspace.package]
 edition = "2024"
@@ -9,6 +18,11 @@ publish = false
 
 # Every dependency is pinned to an exact version. Bump deliberately, one at a time.
 [workspace.dependencies]
+# Our own crates.
+estuary-base = { path = "crates/base" }
+estuary-ffi = { path = "crates/ffi" }
+estuary-matrix = { path = "crates/matrix" }
+estuary-whatsapp = { path = "crates/whatsapp" }
 # Matrix. Default features are off: we add SQLite bundled (Android exposes no system SQLite to the
 # NDK). TLS is rustls + aws-lc-rs, the only TLS option matrix-sdk 0.20 offers.
 matrix-sdk = { version = "=0.20.0", default-features = false, features = [
@@ -40,8 +54,9 @@ getrandom = "=0.4.3"
 hkdf = "=0.13.0"
 qrcode = { version = "=0.15.0", default-features = false }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls"] }
-# Must stay the version matrix-sdk-sqlite uses: one libsqlite3-sys per binary.
-rusqlite = { version = "=0.41.1", features = ["bundled"] }
+# Must stay the version matrix-sdk-sqlite uses: one libsqlite3-sys per binary. `fallible_uint`
+# (usize/u64 parameters) is on through matrix-sdk-sqlite anyway; named here for estuary-base.
+rusqlite = { version = "=0.41.1", features = ["bundled", "fallible_uint"] }
 rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "std"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 # Media types of uploads (matrix-sdk's own version; MIT OR Apache-2.0).
@@ -56,6 +71,10 @@ tracing-subscriber = { version = "=0.3.23", default-features = false, features =
 unicode-normalization = "=0.1.26"
 uniffi = "=0.33.0"
 zeroize = "=1.9.2"
+# estuary-ffi's derive macros (the versions uniffi's own macros already use; MIT OR Apache-2.0).
+proc-macro2 = "=1.0.107"
+quote = "=1.0.47"
+syn = "=2.0.119"
 # Android only.
 jni = "=0.22.4"
 paranoid-android = "=0.2.2"

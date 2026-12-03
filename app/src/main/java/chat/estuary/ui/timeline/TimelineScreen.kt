@@ -50,6 +50,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.IntOffset
 import chat.estuary.core.ReadReceipt
 import chat.estuary.core.ReplyPreview
+import chat.estuary.ui.common.SendingClock
 import chat.estuary.ui.common.eventContentText
 import chat.estuary.ui.theme.BubbleColor
 import chat.estuary.ui.theme.LocalAppearance
@@ -1416,7 +1417,7 @@ private fun ColumnScope.BubbleFooter(
         }
         if (status) {
             when (sendState) {
-                SendState.Sending -> Text("…", style = MaterialTheme.typography.labelSmall, color = muted)
+                SendState.Sending -> SendingClock(muted, size = 12.dp)
                 SendState.Sent -> Unit
                 is SendState.Failed -> Icon(
                     Icons.Default.Warning,

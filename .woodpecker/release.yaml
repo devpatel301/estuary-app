@@ -1,7 +1,9 @@
-# Builds the signed release APK when a version tag is pushed (v0.1.1, v0.2, …) and attaches it,
-# with its SHA-256, to the forge's release for that tag. The tag must match `versionName` in
-# app/build.gradle.kts (v0.1.1 ↔ "0.1.1"), and `versionCode` must have gone up since the last
-# release, or phones won't install the update.
+# Builds the signed release APK when a version tag is pushed (v0.1.1, v0.2, …), attaches it, with
+# its SHA-256, to the forge's release for that tag, and publishes it on Estuary's server
+# (estuary.devs.surf), where the app looks for updates. The tag must match `versionName` in
+# app/build.gradle.kts (v0.1.1 ↔ "0.1.1"), `versionCode` must have gone up since the last
+# release, or phones won't install the update, and changelog/<version>.md must exist: it is the
+# release's notes on the forge, on the server, and in the app ("what's new").
 #
 # Secrets (repository settings › Secrets; allow them for the "tag" event only):
 #   estuary_keystore_base64   keys/estuary-release.jks, base64-encoded
@@ -10,6 +12,7 @@
 #   estuary_key_password      keyPassword from keystore.properties
 #   release_token             a forge token that can create releases (limit it to the
 #                             woodpeckerci/plugin-release image)
+#   estuary_server_token      UPLOAD_TOKEN from the server's /etc/estuary-server.env
 #
 # The runner needs about 8 GB of memory and 20 GB of disk: the Rust core is built with fat LTO,
 # which takes a while (expect 30–60 minutes without caches).
@@ -46,6 +49,11 @@ steps:
       - |
         if ! grep -q "versionName = \"$$VERSION\"" app/build.gradle.kts; then
           echo "Tag $$CI_COMMIT_TAG doesn't match versionName in app/build.gradle.kts" >&2
+          exit 1
+        fi
+      - |
+        if [ ! -s "changelog/$$VERSION.md" ]; then
+          echo "changelog/$$VERSION.md is missing: write what's new before tagging" >&2
           exit 1
         fi
       # Tools for the Rust build scripts and the SDK.
@@ -91,6 +99,7 @@ steps:
         fi
       - mkdir -p dist
       - cp "$$APK" "dist/Estuary-$$VERSION.apk"
+      - cp "changelog/$$VERSION.md" dist/notes.md
       - ls -l dist
 
   - name: release
@@ -102,4 +111,32 @@ steps:
         - dist/*.apk
       checksum: sha256
       title: Estuary ${CI_COMMIT_TAG}
+      note: dist/notes.md
       file_exists: overwrite
+
+  # The app's update check: upload the APK and its notes to Estuary's server, then publish them
+  # (the server checks the APK it received has the SHA-256 computed here).
+  - name: publish
+    image: alpine:3.22
+    environment:
+      SERVER: https://estuary.devs.surf
+      SERVER_TOKEN:
+        from_secret: estuary_server_token
+    commands:
+      - apk add --no-cache curl
+      - VERSION="$${CI_COMMIT_TAG#v}"
+      - CODE="$$(sed -n 's/^ *versionCode = \([0-9]*\).*/\1/p' app/build.gradle.kts | head -n 1)"
+      - APK="dist/Estuary-$$VERSION.apk"
+      - SHA="$$(sha256sum "$$APK" | cut -d ' ' -f 1)"
+      - |
+        curl -fsS --retry 3 -X PUT "$$SERVER/api/v1/releases/$$VERSION/apk" \
+          -H "Authorization: Bearer $$SERVER_TOKEN" -H "X-Version-Code: $$CODE" \
+          -H "Content-Type: application/vnd.android.package-archive" --data-binary "@$$APK"
+      - |
+        curl -fsS --retry 3 -X PUT "$$SERVER/api/v1/releases/$$VERSION/notes" \
+          -H "Authorization: Bearer $$SERVER_TOKEN" -H "Content-Type: text/markdown" \
+          --data-binary "@dist/notes.md"
+      - |
+        curl -fsS --retry 3 -X POST "$$SERVER/api/v1/releases/$$VERSION/publish" \
+          -H "Authorization: Bearer $$SERVER_TOKEN" -H "Content-Type: application/json" \
+          -d "{\"sha256\": \"$$SHA\"}"

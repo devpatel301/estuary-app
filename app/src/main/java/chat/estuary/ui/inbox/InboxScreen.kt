@@ -71,12 +71,16 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import chat.estuary.R
+import chat.estuary.ui.updates.UpdateBanner
+import chat.estuary.prefs.groupsSpace
+import chat.estuary.prefs.groupsAnySpace
 import chat.estuary.core.Account
 import chat.estuary.core.AccountDetails
 import chat.estuary.core.ChatInvite
 import chat.estuary.core.ChatPreview
 import chat.estuary.core.ChatRef
 import chat.estuary.core.ChatSummary
+import chat.estuary.core.SpaceSummary
 import chat.estuary.core.ConnectionState
 import chat.estuary.core.EventContent
 import chat.estuary.core.MessageBody
@@ -114,15 +118,25 @@ fun ChatsTab(
     onClearAccount: () -> Unit = {},
     /** A chat's info, from tapping its avatar. */
     onOpenChatInfo: ((ChatRef) -> Unit)? = null,
+    /** A space's screen (its id and name), from the row of its grouped chats. */
+    onOpenSpace: ((ChatRef, String) -> Unit)? = null,
 ) {
     val filteredAccount = state.accounts.firstOrNull { it.id == state.account }
     val app = androidx.compose.ui.platform.LocalContext.current.applicationContext as EstuaryApplication
     val appPrefs by app.prefs.prefs.collectAsState()
-    // The space or community of each chat (Settings › Preferences › Chats). The list is never
-    // filtered to one space (that's the space's own screen, whose rows don't show it).
-    val chatSpaces = rememberChatSpaces(enabled = appPrefs.showChatSpace)
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
     var optionsFor by remember { mutableStateOf<ChatSummary?>(null) }
+    var groupOptionsFor by remember { mutableStateOf<SpaceGroup?>(null) }
+    // The space or community of each chat: shown on its row and after its name, and the grouped
+    // spaces' chats under one row (Settings › Preferences › Chats). The list is never filtered to
+    // one space (that's the space's own screen, whose rows don't show it). A chat's long-press
+    // options can group its space, so they need the spaces too.
+    val spaces = rememberSpaces(enabled = appPrefs.showChatSpace || appPrefs.groupsAnySpace || optionsFor != null)
+    val allChatSpaces = remember(spaces) { chatSpaceMap(spaces) }
+    val chatSpaces = if (appPrefs.showChatSpace) allChatSpaces else emptyMap()
+    val groupedSpaces = remember(spaces, appPrefs.groupSpaceChats, appPrefs.spaceGrouping) {
+        chatSpaceMap(spaces.filter { appPrefs.groupsSpace(it.space.accountId, it.space.id) })
+    }
     optionsFor?.let { chat ->
         // Show the chat's current state (the list updates as tags change).
         val current = state.chats?.firstOrNull { it.chat == chat.chat } ?: chat
@@ -131,8 +145,10 @@ fun ChatsTab(
             onDismiss = { optionsFor = null },
             onSetFavourite = { onSetFavourite(current, it) },
             onSetLowPriority = { onSetLowPriority(current, it) },
+            space = allChatSpaces.spaceOf(current),
         )
     }
+    groupOptionsFor?.let { group -> SpaceGroupSheet(group, onDismiss = { groupOptionsFor = null }) }
     Scaffold(
         modifier = modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         snackbarHost = { SnackbarHost(snackbarHostState, Modifier.padding(bottom = bottomClearance)) },
@@ -157,6 +173,7 @@ fun ChatsTab(
                 showAccount = state.accounts.size > 1,
                 onRelink = onRelinkWhatsApp,
             )
+            UpdateBanner()
             FilterRow(state.filters, onToggleFilter, onClearFilters, filteredAccount, onClearAccount)
             val chats = state.chats
             when {
@@ -185,7 +202,13 @@ fun ChatsTab(
                     val swipe = { chat: ChatSummary, action: SwipeAction ->
                         runSwipeAction(app, chat, action, onSetFavourite, onSetLowPriority)
                     }
+                    // Grouped spaces only in the full list: a filter looks for single chats.
+                    val grouping = state.filters.isEmpty()
+                    val entries = remember(joined, groupedSpaces, grouping) {
+                        groupBySpace(joined, if (grouping) groupedSpaces else emptyMap())
+                    }
                     val listState = rememberLazyListState()
+                    // Per chat loaded, not per row: a page that only adds to groups still asks again.
                     LoadMoreEffect(listState, enabled = state.hasMore, itemCount = chats.size, onLoadMore = onLoadMore)
                     LazyColumn(
                         state = listState,
@@ -234,16 +257,29 @@ fun ChatsTab(
                                 }
                             }
                         }
-                        items(joined, key = { "${it.chat.accountId}:${it.chat.id}" }) { chat ->
-                            SwipeActionsRow(appPrefs.swipeLeft, appPrefs.swipeRight, { swipe(chat, it) }) {
-                                ChatRow(
-                                    chat = chat,
-                                    selected = chat.chat == selectedChat,
-                                    onClick = { onOpenChat(chat) },
-                                    onLongClick = { optionsFor = chat },
-                                    space = chatSpaces.spaceOf(chat),
-                                    onAvatarClick = onOpenChatInfo?.let { open -> { open(chat.chat) } },
-                                )
+                        items(entries, key = { it.key }, contentType = { it::class }) { entry ->
+                            when (entry) {
+                                is ChatListEntry.Chat -> {
+                                    val chat = entry.chat
+                                    SwipeActionsRow(appPrefs.swipeLeft, appPrefs.swipeRight, { swipe(chat, it) }) {
+                                        ChatRow(
+                                            chat = chat,
+                                            selected = chat.chat == selectedChat,
+                                            onClick = { onOpenChat(chat) },
+                                            onLongClick = { optionsFor = chat },
+                                            space = chatSpaces.spaceOf(chat),
+                                            onAvatarClick = onOpenChatInfo?.let { open -> { open(chat.chat) } },
+                                        )
+                                    }
+                                }
+                                is ChatListEntry.Group -> {
+                                    val space = entry.group.space
+                                    SpaceGroupRow(
+                                        group = entry.group,
+                                        onClick = { onOpenSpace?.invoke(space.space, space.name) },
+                                        onLongClick = { groupOptionsFor = entry.group },
+                                    )
+                                }
                             }
                         }
                     }
@@ -339,7 +375,7 @@ private fun filterLabel(filter: ChatFilter): String = when (filter) {
     ChatFilter.WhatsApp -> networkName(NetworkKind.WHATS_APP)
 }
 
-/** Long-press options of a chat: favourite, low priority and mute. */
+/** Long-press options of a chat: favourite, low priority, mute, lock and grouping its space. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ChatOptionsSheet(
@@ -347,6 +383,8 @@ private fun ChatOptionsSheet(
     onDismiss: () -> Unit,
     onSetFavourite: (Boolean) -> Unit,
     onSetLowPriority: (Boolean) -> Unit,
+    /** The space or community the chat is in, which can be grouped. */
+    space: SpaceSummary? = null,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.padding(bottom = 24.dp)) {
@@ -394,6 +432,7 @@ private fun ChatOptionsSheet(
             MarkUnreadOption(chat, onDismiss)
             MuteOption(chat, whatsApp)
             LockChatOption(chat.chat, onDismiss)
+            if (space != null) SpaceGroupingOption(space)
         }
     }
 }

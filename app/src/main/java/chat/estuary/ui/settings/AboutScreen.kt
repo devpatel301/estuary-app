@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import chat.estuary.R
 import chat.estuary.ui.common.BrandMark
+import chat.estuary.ui.updates.AboutUpdatesSection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -85,6 +86,7 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
             )
+            AboutUpdatesSection()
             ListItem(
                 headlineContent = { Text(stringResource(R.string.licenses_title)) },
                 supportingContent = { Text(stringResource(R.string.licenses_summary)) },

@@ -1,6 +1,7 @@
 import chat.estuary.build.CargoNdkBuildTask
 import chat.estuary.build.RUST_ANDROID_ABIS
 import chat.estuary.build.UniffiBindgenTask
+import chat.estuary.build.WhatsNewAssetTask
 import chat.estuary.build.cargoExecutable
 import chat.estuary.build.cargoLockedVersion
 import chat.estuary.build.rustAbis
@@ -29,8 +30,8 @@ android {
         applicationId = "chat.estuary"
         minSdk = 31
         targetSdk = 37
-        versionCode = 3
-        versionName = "0.2.0"
+        versionCode = 4
+        versionName = "0.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -133,6 +134,14 @@ androidComponents {
             libraryFileName.set("libestuary_core.so")
         }
         variant.sources.kotlin?.addGeneratedSourceDirectory(bindgen, UniffiBindgenTask::outputDir)
+
+        // This version's release notes (changelog/<versionName>.md), shown once after updating.
+        val whatsNew = tasks.register<WhatsNewAssetTask>("whatsNewAsset$suffix") {
+            description = "Bundles this version's release notes as the asset whats_new.md (${variant.name})."
+            val notesFile = rootDir.resolve("changelog/${android.defaultConfig.versionName}.md")
+            if (notesFile.isFile) notes.set(notesFile)
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(whatsNew, WhatsNewAssetTask::outputDir)
     }
 }
 

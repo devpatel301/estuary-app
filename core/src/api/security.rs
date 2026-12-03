@@ -33,6 +33,7 @@ use super::{
 };
 use crate::{
     error::CoreError,
+    networks::matrix::FollowedVerification,
     runtime::{self, AbortOnDrop},
     util::watch_stream,
 };
@@ -278,6 +279,11 @@ pub struct MatrixVerification {
 impl MatrixVerification {
     pub(crate) fn new(request: VerificationRequest) -> Arc<Self> {
         Self::holding(request, None)
+    }
+
+    /// One the Matrix backend follows (see `MatrixNetwork::follow_verification`).
+    pub(crate) fn followed(followed: FollowedVerification) -> Arc<Self> {
+        Self::holding(followed.request, followed.hold)
     }
 
     /// Like [`Self::new`], keeping `hold` until the verification is dropped.

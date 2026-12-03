@@ -72,6 +72,13 @@ private val MinTagWidth = 48.dp
  */
 @Composable
 fun rememberChatSpaces(enabled: Boolean): Map<String, SpaceSummary> {
+    val current = rememberSpaces(enabled)
+    return remember(current) { chatSpaceMap(current) }
+}
+
+/** All spaces and communities of all accounts, kept current; empty (nothing subscribed) while off. */
+@Composable
+fun rememberSpaces(enabled: Boolean): List<SpaceSummary> {
     val app = LocalContext.current.applicationContext as EstuaryApplication
     val spaces = remember(enabled) {
         if (!enabled) {
@@ -83,7 +90,7 @@ fun rememberChatSpaces(enabled: Boolean): Map<String, SpaceSummary> {
         }
     }
     val current by spaces.collectAsStateWithLifecycle(emptyList())
-    return remember(current) { chatSpaceMap(current) }
+    return current
 }
 
 /** [chat]'s space from a [rememberChatSpaces] map; `null` for direct chats and chats in none. */
@@ -92,7 +99,8 @@ fun Map<String, SpaceSummary>.spaceOf(chat: ChatSummary): SpaceSummary? =
 
 private fun chatSpaceKey(accountId: String, chatId: String) = "$accountId/$chatId"
 
-private fun chatSpaceMap(spaces: List<SpaceSummary>): Map<String, SpaceSummary> {
+/** Each chat's space among [spaces], by [chatSpaceKey] (read it with [spaceOf]). */
+fun chatSpaceMap(spaces: List<SpaceSummary>): Map<String, SpaceSummary> {
     if (spaces.isEmpty()) return emptyMap()
     val byChat = HashMap<String, SpaceSummary>()
     spaces

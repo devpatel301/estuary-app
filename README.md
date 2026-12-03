@@ -5,7 +5,9 @@ connects to any homeserver you choose; WhatsApp connects directly from the devic
 device. There are no bridges and no hosted service.
 
 - **UI:** Kotlin + Jetpack Compose (Material 3), in `app/`.
-- **Core:** one Rust crate that owns all networking, storage and business logic, in `core/`.
+- **Core:** Rust, owning all networking, storage and business logic: `core/` (estuary-core, the
+  library the app loads) and the crates it is built from in `crates/` (shared base, Matrix,
+  WhatsApp). See [Rust crates](#rust-crates).
 - **Bridge:** [UniFFI](https://mozilla.github.io/uniffi-rs/) generates the Kotlin bindings from the
   Rust core at build time. The core exposes its own small unified API (no `matrix-sdk-ffi`).
 
@@ -22,30 +24,43 @@ device. There are no bridges and no hosted service.
 Cargo.toml              Cargo workspace (all Rust dependency versions pinned here)
 Cargo.lock              committed; release builds use --locked
 rust-toolchain.toml     pinned Rust toolchain + Android targets (rustup installs them)
-core/                   estuary-core: the Rust core (cdylib libestuary_core.so)
+core/                   estuary-core: the UniFFI surface (cdylib libestuary_core.so)
   uniffi.toml           Kotlin binding settings (package chat.estuary.core)
   src/api/              the UniFFI surface: the only API Kotlin sees
     mod.rs              EstuaryCore, CoreConfig, accounts/inbox/spaces streams, search, start chat
-    types.rs            unified types (Account, ChatSummary, TimelineItem, …) and listener traits
+    types.rs            listener traits (the unified types are re-exported from estuary-base)
+    remote.rs           exports estuary-base's API types to Kotlin (see Rust crates)
     matrix_login.rs     MatrixLogin: password and OAuth sign-in
     matrix_account.rs   Matrix account extras: verifying people, sessions, QR sign-in,
                         notification settings, keys file, leaving a space with its rooms
     whatsapp_link.rs    WhatsAppLink: linking by pairing code or QR code
     timeline.rs         ChatTimeline: subscribe, paginate, send, mark read
-  src/accounts.rs       the account registry: every account of every network, one directory each
   src/inbox.rs          the unified inbox index (inbox.db) and the merged message search
+  src/error.rs          exports CoreError (defined in estuary-base) and its Display
+  src/platform.rs       Android JNI hook for TLS certificate verification
+  src/logging.rs        tracing → logcat
+crates/base/            estuary-base: what the other crates share
+  src/api/types.rs      unified types (Account, ChatSummary, TimelineItem, …)
+  src/api/              other data the API returns that the networks produce
+  src/error.rs          CoreError
+  src/accounts.rs       the account registry: every account of every network, one directory each
+  src/networks/         the Network / NetworkTimeline traits every backend implements
   src/search.rs         full-text search helpers shared by the networks' message indexes
-  src/networks/         the Network / NetworkTimeline traits, one module per network
-    matrix/             matrix-sdk + matrix-sdk-ui backend (login, session, room list, timeline,
-                        message index fed from the event cache)
-    whatsapp/           whatsapp-rust backend (session, events, message store, history, timeline)
   src/store.rs          app-owned SQLite (migrations, async access)
   src/runtime.rs        the single shared Tokio runtime
   src/secrets.rs        key derivation and sealed (encrypted) files
-  src/platform.rs       Android JNI hook for TLS certificate verification
-  src/logging.rs        tracing → logcat
+crates/matrix/          estuary-matrix: matrix-sdk + matrix-sdk-ui backend (login, session, room
+                        list, timeline, message index fed from the event cache)
+crates/whatsapp/        estuary-whatsapp: whatsapp-rust backend (session, events, message store,
+                        history, timeline)
+crates/ffi/             estuary-ffi: derive macros that let estuary-core export estuary-base's types
 uniffi-bindgen/         host tool that generates Kotlin from the built .so (same UniFFI version)
-buildSrc/               Gradle task classes that run cargo-ndk and uniffi-bindgen
+buildSrc/               Gradle task classes that run cargo-ndk and uniffi-bindgen, and bundle
+                        this version's release notes
+changelog/              release notes, one file per version (0.3.0.md, …): the forge release's
+                        text, the update's notes on the server and the app's "what's new"
+server/                 Estuary's server (estuary.devs.surf): update checks, APK downloads and the
+                        anonymous usage numbers; Express + TypeScript (see server/README.md)
 app/src/main/java/chat/estuary/
   core/                 CoreHolder (creates/starts the core), Flow adapters, Keystore key, OAuth config
   notifications/        conversation notifications, direct reply, shortcuts and bubbles
@@ -53,6 +68,8 @@ app/src/main/java/chat/estuary/
   EstuaryActivity.kt    base of both activities: theme, app lock, link handling, FLAG_SECURE
   prefs/                app preferences (Settings › Preferences), handed to the core where needed
   privacy/              app lock (BiometricPrompt) and its lock screen
+  updates/              update checks against Estuary's server, the usage-numbers choice,
+                        downloading and installing an update
   ui/accounts/          welcome / add account (choose a network)
   ui/login/             Matrix: server → OAuth (Custom Tab) and/or password
   ui/matrix/            Matrix account screens: verify a person, sessions, QR sign-in,
@@ -64,6 +81,7 @@ app/src/main/java/chat/estuary/
   ui/search/            chat and message search
   ui/timeline/          chat bubbles, composer, "open as bubble"
   ui/settings/          accounts (add, relink, sign out), preferences, appearance, diagnostics
+  ui/updates/           the consent screen, update banner and sheet, "what's new"
   ui/navigation/        Navigation 3 back stacks (onboarding, main), adaptive list-detail layout
 ```
 
@@ -97,7 +115,7 @@ In Android Studio, just press **Run**. The Rust core is compiled as part of the 
 
 The first build compiles matrix-sdk, aws-lc (TLS crypto) and SQLite from source: roughly
 5–10 minutes per ABI. After that, a Kotlin-only change takes well under a minute, and a change in
-`core/` only recompiles and relinks our crate.
+the Rust code only recompiles our own crates (see [Rust crates](#rust-crates)) and relinks.
 
 Release (shared as an APK):
 
@@ -121,14 +139,33 @@ debug build with the release key: `./gradlew assembleDebug -Pestuary.releaseKeyF
 installs over the release app (same key) and is debuggable (`run-as` works for the logs); never
 hand such an APK out.
 
-**Releases from CI (Woodpecker).** `.woodpecker/release.yaml` builds the signed APK when a tag
-like `v0.1.1` is pushed and attaches `Estuary-0.1.1.apk` and its SHA-256 to the forge's release
-(Forgejo, Gitea or GitHub, through `woodpeckerci/plugin-release`). The tag must match
-`versionName`; the build also refuses an APK not signed with the release certificate. It needs
-these secrets, allowed for the `tag` event only: `estuary_keystore_base64` (the `.jks`,
-base64-encoded), `estuary_keystore_password`, `estuary_key_alias`, `estuary_key_password` (from
-`keystore.properties`) and `release_token` (a token that can create releases; limit it to the
-plugin's image). Run `tools/gen_licenses.py` and commit its output before tagging.
+**Releases from CI (Woodpecker).** `.woodpecker/release.yaml` runs when a tag like `v0.3.0` is pushed. It:
+
+1. builds the signed APK;
+2. attaches `Estuary-0.3.0.apk` and its SHA-256 to the forge's release (Forgejo, Gitea or GitHub, through `woodpeckerci/plugin-release`), with `changelog/0.3.0.md` as the release notes;
+3. publishes the APK and notes on Estuary's server, where installed apps find the update.
+
+The publish step uses HTTPS with a token; CI needs no SSH. The build stops if:
+
+- the tag doesn't match `versionName`;
+- `changelog/<version>.md` is missing;
+- the APK isn't signed with the release certificate.
+
+It needs these secrets, allowed for the `tag` event only:
+
+- `estuary_keystore_base64`: the `.jks`, base64-encoded;
+- `estuary_keystore_password`, `estuary_key_alias` and `estuary_key_password`, from `keystore.properties`;
+- `release_token`: a forge token that can create releases (limit it to the plugin's image);
+- `estuary_server_token`: `UPLOAD_TOKEN` from the server's `/etc/estuary-server.env`.
+
+**Before tagging:**
+
+- write `changelog/<version>.md` (Markdown, for users: `##` headings and `-` bullets);
+- bump `versionCode` and `versionName`;
+- run `tools/gen_licenses.py`;
+- commit all of it.
+
+The same changelog file is bundled into the APK, which shows it once after updating.
 
 ### How the Rust build is wired into Gradle
 
@@ -150,10 +187,32 @@ rather than running `cargo ndk` by hand from Git Bash.
 
 | Variant | Cargo profile | Notes |
 |---|---|---|
-| debug | `dev` | Our crate is unoptimised for debugging. Dependencies are built at `opt-level=2`, so crypto and sync stay usable on a phone |
+| debug | `dev` | Our crates are unoptimised for debugging. Dependencies are built at `opt-level=2`, so crypto and sync stay usable on a phone |
 | release | `release` | Fat LTO, `codegen-units=1`, `--locked` |
 
 AGP strips debug symbols from the `.so` files before packaging, using the NDK set in `ndkVersion`.
+
+### Rust crates
+
+Stable Rust type-checks a crate on one thread, so the core is split into crates that are checked
+in parallel, and an edit to one network doesn't recheck the other:
+
+| Crate | Directory | Contents |
+|---|---|---|
+| `estuary-base` | `crates/base` | unified API types, `CoreError`, accounts, the `Network` traits, store, search, runtime, secrets |
+| `estuary-matrix` | `crates/matrix` | the Matrix backend |
+| `estuary-whatsapp` | `crates/whatsapp` | the WhatsApp backend |
+| `estuary-core` | `core` | the UniFFI API (`EstuaryCore`, objects, listeners), the inbox, logging; the `.so` |
+| `estuary-ffi` | `crates/ffi` | derive macros (below) |
+
+UniFFI generates one Kotlin package per crate, so only estuary-core declares UniFFI items, and
+everything stays in `chat.estuary.core`. The API types the networks build live in estuary-base
+with `#[derive(estuary_ffi::Record)]` (or `Enum`, `Error`) instead of `uniffi::Record`; the derive
+defines a macro that re-declares the type as `#[uniffi::remote(Record)]`, and
+`core/src/api/remote.rs` invokes it. A new API type in estuary-base needs a line there; one that
+only estuary-core uses can stay in `core/src/api/` with the plain UniFFI derives. Listener traits
+and objects stay in estuary-core: the network crates get plain Rust types (e.g. `estuary-whatsapp`'s
+own `WhatsAppLinkListener`, adapted in `api/whatsapp_link.rs`).
 
 ### Build knobs (Gradle properties)
 
@@ -363,8 +422,13 @@ own sessions.
   archive, pin, mute; Preferences › Chats); a crossed-out bell and a quiet count on muted chats; an
   @ badge for unread mentions (WhatsApp counts them too: messages that mention you or answer you);
   chats in a Matrix space or WhatsApp community show its picture on their avatar and its name next
-  to theirs, like WhatsApp (Preferences › Chats › Show spaces in the chat list); pulsing dots
-  while your last message is still sending; tapping a chat's picture opens its info.
+  to theirs, like WhatsApp (Preferences › Chats › Show spaces in the chat list). A space's or
+  community's chats can also be grouped under one row for it, which opens the space: for every
+  space (Preferences › Chats › Group chats by space), or one by one (the space screen's menu, a
+  long press on one of its chats; long-pressing the group row shows its chats separately again).
+  Grouping applies to the full list, not when a filter is on. A small clock with turning hands
+  shows while your last message is still sending (also on the message in the chat). Tapping a
+  chat's picture opens its info. The Search tab starts with an empty box each time it's opened.
 - **Opening a chat** with unread messages starts at the first of them, under the "new messages"
   divider (Preferences › Chats › Open at first unread message; on by default). "Open as bubble"
   is in the chat's info, under Notifications.
@@ -423,6 +487,30 @@ chat is read anywhere or opened. Notifications, conversation shortcuts and bubbl
 pictures (from the core's avatar cache; initials if a picture isn't there within 3 seconds), and
 messages keep bold, italic, strikethrough and code, with spoilers hidden and everything else as
 plain text (`notifications/NotificationContent.kt`).
+
+### Updates and anonymous numbers
+
+Estuary's own server, `estuary.devs.surf` (source and API in `server/`), tells the app about new
+versions. Everything else stays between the phone and the networks.
+
+- **Asked once.** The first time the app opens, including the first open after updating to 0.3.0, it explains this and asks whether the daily update check may carry anonymous numbers. Sharing is on by default. "Exactly what's sent" shows the request body with this phone's values. Nothing is sent before the user answers.
+- **Shared numbers** (`POST /api/v1/check`):
+  - a random install ID, made on the phone when the user chose;
+  - the Android version and API level;
+  - Estuary's version;
+  - how many Matrix and WhatsApp accounts are signed in.
+
+  Nothing else is sent: no names, numbers, addresses, contacts, messages or phone model. The user agent is just `Estuary`. The server keeps each install's latest report, without times or IP addresses. The totals by Android version, app version and networks are used to decide what to support and fix.
+- **Not shared, or turned off later** (Settings › About › Updates):
+  - the app asks the server to delete its report, and retries at the next check if offline;
+  - the check becomes a plain `GET /api/v1/latest`, which carries nothing about the install;
+  - turning it back on makes a new ID.
+- **Updates.**
+  - The check runs about once a day (`updates/Updates.kt`).
+  - A newer version shows a notification once per version, and a banner at the top of the Chats list (until "Later").
+  - Its sheet shows the notes of every version since the installed one.
+  - The download is checked against the server's size and SHA-256, then handed to Android's package installer. Android asks once to allow installs from Estuary, then to confirm. It also refuses an APK not signed with the release key.
+- **What's new:** shown once after updating, from `changelog/<version>.md`, which the build bundles as the asset `whats_new.md`. It is also in Settings › About.
 
 ### Storage and secrets
 
@@ -527,12 +615,13 @@ store through `rustls-platform-verifier`, which calls into the JVM:
 Keep new APIs consistent with these.
 
 - **One object, one runtime.** Kotlin creates a single `EstuaryCore`. All async work runs on the
-  one Tokio runtime in `runtime.rs`; exported `async fn`s wrap their body in `runtime::run(...)`,
+  one Tokio runtime in `crates/base/src/runtime.rs`; exported `async fn`s wrap their body in `runtime::run(...)`,
   so cancelling the Kotlin coroutine aborts the Rust task. (UniFFI's `async_runtime = "tokio"` is
   deliberately not used: it would run futures on a second, private runtime.)
 - **Networks behind traits.** `networks::Network` (chat list and spaces streams, message search,
   open timeline, start chat, invites) and `NetworkTimeline` (subscribe, paginate, send, mark read).
-  The API layer routes by network and only ever exposes the unified types from `api/types.rs`.
+  The API layer routes by network and only ever exposes the unified types from `api/types.rs`
+  (in estuary-base, so the network crates can build them).
 - **Streams are push-based.** Kotlin passes a listener (a `#[uniffi::export(foreign)]` trait) and
   gets back a `TaskHandle`. `core/CoreFlows.kt` wraps that pair in a `callbackFlow`. Inbox pages
   arrive as snapshots of the requested window; timelines as diffs (`TimelineDiff`) applied in
@@ -549,8 +638,8 @@ Keep new APIs consistent with these.
 ## Working on the Rust core
 
 ```sh
-cargo test -p estuary-core                       # unit tests on the host
-cargo clippy -p estuary-core --all-targets -- -D warnings
+cargo test --workspace                           # unit tests on the host (all crates)
+cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 adb logcat -s estuary-core                       # the core's logs on a device
 ```
@@ -666,8 +755,8 @@ bumping it.
 
 Not built yet, roughly in the planned order:
 
-1. **Production:** an in-app "update available" check against the forge's releases (download and
-   install the signed APK), opt-in crash reports, a "what's new" screen.
+1. **Production:** opt-in crash reports (update checks, downloads and "what's new" are done; see
+   "Updates and anonymous numbers").
 2. **Push notifications** (UnifiedPush or FCM) instead of the always-on service.
 3. **WhatsApp Status and Channels:** viewing and posting stories; browsing, following and reading
    channels.
@@ -698,12 +787,16 @@ Later:
 - **The C libraries recompile on every build**: you are mixing `cargo ndk` run by hand from Git
   Bash with Gradle builds; build through Gradle only. (Gradle's Rust builds use their own
   `target/android` directory, so `cargo check` / `clippy` / `test` by hand don't wait for them.)
-- **Rust checks are slow, with little CPU in use**: the core is one large crate, and stable Rust
-  type-checks a crate on one thread, so a full check takes a few minutes on one core; small edits
-  recheck in seconds. Run `cargo clippy` (it checks too) instead of check and clippy both, as
-  they keep separate caches. On Windows, exclude `target/`, `~/.cargo` and `~/.rustup` from
-  Defender's real-time scanning (admin PowerShell: `Add-MpPreference -ExclusionPath …`), or use a
-  Dev Drive. Host builds link with the toolchain's `rust-lld` (`.cargo/config.toml`).
+- **Rust checks are slow, with little CPU in use**: stable Rust type-checks each crate on one
+  thread. The core is split so that estuary-matrix and estuary-whatsapp are checked in parallel
+  and an edit in one recompiles only it and estuary-core (see [Rust crates](#rust-crates)). A full
+  check takes about 2 minutes, nearly all of it estuary-matrix; estuary-whatsapp takes about
+  20 s, estuary-core and estuary-base a few seconds. Edits
+  to estuary-base's types recheck everything. Run `cargo clippy` (it checks too) instead of check
+  and clippy both, as they keep separate caches. On Windows, exclude `target/`, `~/.cargo` and
+  `~/.rustup` from Defender's real-time scanning (admin PowerShell: `Add-MpPreference
+  -ExclusionPath …`), or use a Dev Drive. Host builds link with the toolchain's `rust-lld`
+  (`.cargo/config.toml`).
 - **`UniFFI API checksum mismatch` or `UnsatisfiedLinkError` at runtime**: the bindings and the
   `.so` came from different builds. Run `./gradlew clean` and rebuild.
 - **TLS errors / `rustls-platform-verifier` version mismatch**: set `rustlsPlatformVerifier` in

@@ -58,7 +58,8 @@ def cargo_metadata():
 
 
 def shipped_packages(meta):
-    """Packages reachable from estuary-core through normal (not dev or build) dependencies."""
+    """Packages reachable from estuary-core through normal (not dev or build) dependencies, other
+    than our own (the workspace's crates)."""
     nodes = {n['id']: n for n in meta['resolve']['nodes']}
     root = next(p['id'] for p in meta['packages'] if p['name'] == 'estuary-core')
     seen, todo = set(), [root]
@@ -70,8 +71,8 @@ def shipped_packages(meta):
         for dep in nodes[current]['deps']:
             if any(k['kind'] is None for k in dep['dep_kinds']):
                 todo.append(dep['pkg'])
-    seen.discard(root)
-    return [p for p in meta['packages'] if p['id'] in seen]
+    ours = set(meta['workspace_members'])
+    return [p for p in meta['packages'] if p['id'] in seen and p['id'] not in ours]
 
 
 def main():

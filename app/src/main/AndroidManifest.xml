@@ -24,6 +24,8 @@
     <!-- Voice notes and audio keep playing with the screen off (PlaybackService). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Installing updates downloaded from Estuary's server (Android asks the user once). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:name=".EstuaryApplication"
@@ -153,6 +155,10 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+        <!-- The package installer's answers while installing an update. -->
+        <receiver
+            android:name=".updates.UpdateInstallReceiver"
+            android:exported="false" />
         <!-- Direct reply and mark as read from message notifications. -->
         <receiver
             android:name=".notifications.NotificationActionReceiver"

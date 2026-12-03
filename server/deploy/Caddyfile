@@ -1,0 +1,21 @@
+# HTTPS in front of the server. Certificates come from Let's Encrypt, or from ZeroSSL when Let's
+# Encrypt can't issue one (each CA has its own limits, and devs.surf shares Let's Encrypt's with
+# its other subdomains). Caddy renews through ARI, which Let's Encrypt exempts from rate limits.
+# No `log` directive: Caddy keeps no access log, so no addresses are written anywhere.
+#
+# Needs /etc/caddy/zerossl.env (root, mode 600) with ZEROSSL_EAB_KID and ZEROSSL_EAB_HMAC, the
+# ZeroSSL account's EAB credentials (zerossl.com › Developer), loaded by caddy-zerossl.conf.
+estuary.devs.surf {
+	tls {
+		issuer acme
+		issuer acme {
+			dir https://acme.zerossl.com/v2/DV90
+			eab {$ZEROSSL_EAB_KID} {$ZEROSSL_EAB_HMAC}
+		}
+	}
+	encode gzip
+	request_body {
+		max_size 300MB
+	}
+	reverse_proxy 127.0.0.1:8080
+}

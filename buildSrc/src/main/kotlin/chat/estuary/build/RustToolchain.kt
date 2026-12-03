@@ -73,6 +73,7 @@ fun Project.rustWorkspaceSources(): FileTree = fileTree(rootDir) {
         "rust-toolchain.toml",
         ".cargo/**",
         "core/**",
+        "crates/**",
         "uniffi-bindgen/**",
     )
     exclude("**/target/**")

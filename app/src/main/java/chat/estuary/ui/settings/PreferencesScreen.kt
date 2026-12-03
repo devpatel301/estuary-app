@@ -239,6 +239,13 @@ private fun ChatRows(prefs: AppPrefs, store: AppPrefsStore) {
         checked = prefs.showChatSpace,
         onChange = { on -> store.update { it.copy(showChatSpace = on) } },
     )
+    // The default for every space; each can differ (its menu, or a chat's long press).
+    SwitchRow(
+        title = stringResource(R.string.prefs_group_space_chats),
+        summary = stringResource(R.string.prefs_group_space_chats_summary),
+        checked = prefs.groupSpaceChats,
+        onChange = { on -> store.update { it.copy(groupSpaceChats = on) } },
+    )
     // Swiping chats in the list, like mail.
     ChoiceRow(
         title = stringResource(R.string.swipe_right_title),

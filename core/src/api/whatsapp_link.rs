@@ -1,6 +1,16 @@
 use std::sync::Arc;
 
+use super::types::{WhatsAppLinkEvent, WhatsAppLinkListener};
 use crate::{error::CoreError, networks::whatsapp::WhatsAppNetwork, runtime};
+
+/// Passes the WhatsApp backend's link events to Kotlin's listener.
+pub(super) struct LinkListener(pub(super) Arc<dyn WhatsAppLinkListener>);
+
+impl estuary_whatsapp::WhatsAppLinkListener for LinkListener {
+    fn on_event(&self, event: WhatsAppLinkEvent) {
+        self.0.on_event(event);
+    }
+}
 
 /// Linking a WhatsApp account, from [`super::EstuaryCore::whatsapp_begin_link`].
 ///

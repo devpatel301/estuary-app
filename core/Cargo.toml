@@ -1,10 +1,10 @@
 [package]
 name = "estuary-core"
-version = "0.2.0"
+version = "0.3.0"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "Estuary's Rust core: networking, storage and business logic, exposed to Kotlin via UniFFI."
+description = "Estuary's Rust core, the library Android loads: the UniFFI API over the shared, Matrix and WhatsApp crates."
 
 [lib]
 name = "estuary_core"
@@ -13,30 +13,23 @@ crate-type = ["cdylib", "lib"]
 
 [dependencies]
 async-trait.workspace = true
-chacha20poly1305.workspace = true
 chrono.workspace = true
+# The crates the core is built from (see README.md › "Rust crates").
+estuary-base.workspace = true
+estuary-matrix.workspace = true
+estuary-whatsapp.workspace = true
 futures-util.workspace = true
-getrandom.workspace = true
-hkdf.workspace = true
 matrix-sdk.workspace = true
-matrix-sdk-base.workspace = true
 matrix-sdk-ui.workspace = true
-qrcode.workspace = true
-mime.workspace = true
-reqwest.workspace = true
 rusqlite.workspace = true
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "macros", "rt-multi-thread", "sync", "time"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
-unicode-normalization.workspace = true
 uniffi.workspace = true
-whatsapp-rust.workspace = true
-whatsapp-rust-sqlite-storage.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]

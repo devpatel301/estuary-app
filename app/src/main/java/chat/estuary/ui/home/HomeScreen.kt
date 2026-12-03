@@ -22,6 +22,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -86,6 +87,8 @@ fun HomeScreen(
     var spacesAccount by rememberSaveable { mutableStateOf<String?>(null) }
     // The tab just filtered to one account shows a cross that undoes it, until another tab opens.
     var crossed by rememberSaveable { mutableStateOf<HomeTab?>(null) }
+    // Switching to Search starts a new search (an empty box).
+    var searchOpenings by rememberSaveable { mutableIntStateOf(0) }
     var pickAccountFor by rememberSaveable { mutableStateOf<HomeTab?>(null) }
     fun accountOf(t: HomeTab): String? = when (t) {
         HomeTab.Chats -> inboxState.account
@@ -101,6 +104,7 @@ fun HomeScreen(
     }
     fun selectTab(t: HomeTab) {
         if (t != tab) {
+            if (t == HomeTab.Search) searchOpenings++
             tab = t
             crossed = null
         } else if (crossed == t) {
@@ -144,6 +148,7 @@ fun HomeScreen(
                 onSetLowPriority = inbox::setLowPriority,
                 snackbarHostState = snackbar,
                 onOpenChatInfo = onOpenChatInfo,
+                onOpenSpace = onOpenSpace,
             )
             HomeTab.Spaces -> SpacesTab(
                 onOpenSpace = onOpenSpace,
@@ -157,6 +162,7 @@ fun HomeScreen(
                 onOpenChat = onOpenChat,
                 bottomClearance = FloatingTabBarClearance,
                 onOpenChatInfo = onOpenChatInfo,
+                opening = searchOpenings,
             )
         }
         FloatingTabBar(

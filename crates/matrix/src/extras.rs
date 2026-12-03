@@ -1,0 +1,529 @@
+//! A room's gallery and list of threads, link previews, the ignore list, live location sharing
+//! and image packs (MSC2545 custom stickers and emoji).
+
+use std::collections::{BTreeMap, HashMap};
+
+use matrix_sdk::{
+    Client, Room,
+    ruma::{
+        OwnedRoomId, OwnedUserId, UInt,
+        events::{
+            AnySyncMessageLikeEvent, AnySyncTimelineEvent, GlobalAccountDataEventType,
+            StateEventType,
+            room::message::{MessageType, Relation, RoomMessageEventContent},
+        },
+    },
+};
+use serde::Deserialize;
+
+use super::convert;
+use estuary_base::{
+    api::types::{
+        BlockedPerson, GalleryItem, GalleryKind, GalleryPage, ImagePack, LinkPreview, MessageBody,
+        PackImage, ThreadPage, ThreadSummary,
+    },
+    error::CoreError,
+};
+
+fn failed<E: std::fmt::Display>(action: &'static str) -> impl Fn(E) -> CoreError {
+    move |e| CoreError::network(format!("{action}: {e}"))
+}
+
+/// Names of senders, looked up once each.
+struct Senders<'a> {
+    room: &'a Room,
+    own: Option<OwnedUserId>,
+    names: HashMap<OwnedUserId, Option<String>>,
+}
+
+impl<'a> Senders<'a> {
+    fn new(room: &'a Room) -> Self {
+        Self {
+            room,
+            own: room.client().user_id().map(ToOwned::to_owned),
+            names: HashMap::new(),
+        }
+    }
+
+    fn is_own(&self, user: &OwnedUserId) -> bool {
+        self.own.as_ref() == Some(user)
+    }
+
+    async fn name(&mut self, user: &OwnedUserId) -> Option<String> {
+        if self.is_own(user) {
+            return None;
+        }
+        if let Some(name) = self.names.get(user) {
+            return name.clone();
+        }
+        let name = match self.room.get_member_no_sync(user).await {
+            Ok(Some(member)) => member.display_name().map(str::to_owned),
+            _ => None,
+        }
+        .or_else(|| Some(user.to_string()));
+        self.names.insert(user.clone(), name.clone());
+        name
+    }
+}
+
+/// The room's pictures and videos, files or links, newest first, from the server's history
+/// (encrypted ones are decrypted on the way).
+pub(super) async fn gallery(
+    room: &Room,
+    kind: GalleryKind,
+    from: Option<String>,
+    limit: u32,
+) -> Result<GalleryPage, CoreError> {
+    use matrix_sdk::{room::MessagesOptions, ruma::api::client::filter::RoomEventFilter};
+    let mut senders = Senders::new(room);
+    let mut items = Vec::new();
+    let mut token = from;
+    // A few requests at most per page: the rest of the history comes with the next one.
+    for _ in 0..6 {
+        let mut options = MessagesOptions::backward();
+        options.from = token.clone();
+        options.limit = UInt::from(100u32);
+        let mut filter = RoomEventFilter::default();
+        filter.types = Some(vec![
+            "m.room.message".to_owned(),
+            "m.room.encrypted".to_owned(),
+        ]);
+        options.filter = filter;
+        let page = room
+            .messages(options)
+            .await
+            .map_err(failed("cannot load the chat's history"))?;
+        for event in &page.chunk {
+            let Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(m))) =
+                event.raw().deserialize()
+            else {
+                continue;
+            };
+            let Some(original) = m.as_original() else {
+                continue;
+            };
+            // Edits repeat the message; only originals are listed.
+            if matches!(original.content.relates_to, Some(Relation::Replacement(_))) {
+                continue;
+            }
+            let keep = match (kind, &original.content.msgtype) {
+                (GalleryKind::Media, MessageType::Image(_) | MessageType::Video(_)) => true,
+                (GalleryKind::Files, MessageType::File(_) | MessageType::Audio(_)) => true,
+                (GalleryKind::Links, msgtype @ (MessageType::Text(_) | MessageType::Notice(_))) => {
+                    let body = msgtype.body();
+                    body.contains("https://") || body.contains("http://")
+                }
+                _ => false,
+            };
+            if !keep {
+                continue;
+            }
+            items.push(GalleryItem {
+                event_id: original.event_id.to_string(),
+                sender_name: senders.name(&original.sender).await,
+                is_own: senders.is_own(&original.sender),
+                timestamp_ms: original.origin_server_ts.0.into(),
+                body: convert::msgtype_body(&original.content.msgtype),
+            });
+        }
+        token = page.end;
+        if items.len() >= limit as usize || token.is_none() {
+            break;
+        }
+    }
+    Ok(GalleryPage { items, next: token })
+}
+
+#[derive(Deserialize, Default)]
+struct ThreadAggregation {
+    #[serde(default)]
+    count: u64,
+    latest_event: Option<serde_json::Value>,
+}
+
+/// The room's threads, most recently active first.
+pub(super) async fn thread_list(
+    room: &Room,
+    from: Option<String>,
+) -> Result<ThreadPage, CoreError> {
+    use matrix_sdk::room::ListThreadsOptions;
+    let options = ListThreadsOptions {
+        from,
+        limit: Some(UInt::from(25u32)),
+        ..Default::default()
+    };
+    let roots = room
+        .list_threads(options)
+        .await
+        .map_err(failed("cannot load the threads"))?;
+    let mut senders = Senders::new(room);
+    let mut threads = Vec::new();
+    for root in roots.chunk {
+        let json: serde_json::Value =
+            serde_json::from_str(root.raw().json().get()).unwrap_or_default();
+        let Some(event_id) = json["event_id"].as_str().map(str::to_owned) else {
+            continue;
+        };
+        let aggregation: ThreadAggregation =
+            serde_json::from_value(json["unsigned"]["m.relations"]["m.thread"].clone())
+                .unwrap_or_default();
+        let (root_sender_name, root_body, root_ms) =
+            describe(&mut senders, &root_event(&root)).await;
+        let latest = match aggregation.latest_event {
+            Some(latest) => Some(describe(&mut senders, &latest).await),
+            None => None,
+        };
+        threads.push(ThreadSummary {
+            root_event_id: event_id,
+            root_sender_name,
+            root_body,
+            root_ms: root_ms.unwrap_or(0),
+            reply_count: aggregation.count,
+            latest_sender_name: latest.as_ref().and_then(|l| l.0.clone()),
+            latest_body: latest.as_ref().and_then(|l| l.1.clone()),
+            latest_ms: latest.and_then(|l| l.2),
+        });
+    }
+    Ok(ThreadPage {
+        threads,
+        next: roots.prev_batch_token,
+    })
+}
+
+/// The root as decrypted JSON (thread roots of encrypted rooms come decrypted).
+fn root_event(root: &matrix_sdk::deserialized_responses::TimelineEvent) -> serde_json::Value {
+    serde_json::from_str(root.raw().json().get()).unwrap_or_default()
+}
+
+/// Sender name, body (when it's a readable message) and time of an event's JSON.
+async fn describe(
+    senders: &mut Senders<'_>,
+    event: &serde_json::Value,
+) -> (Option<String>, Option<MessageBody>, Option<u64>) {
+    let sender = event["sender"]
+        .as_str()
+        .and_then(|s| OwnedUserId::try_from(s).ok());
+    let name = match &sender {
+        Some(sender) => senders.name(sender).await,
+        None => None,
+    };
+    let body = (event["type"] == "m.room.message")
+        .then(|| serde_json::from_value::<RoomMessageEventContent>(event["content"].clone()).ok())
+        .flatten()
+        .map(|content| convert::msgtype_body(&content.msgtype));
+    (name, body, event["origin_server_ts"].as_u64())
+}
+
+/// A preview of `url` made by the homeserver. In encrypted rooms only when the user allows it:
+/// the server would see the links of an encrypted conversation.
+pub(super) async fn link_preview(
+    room: &Room,
+    url: &str,
+    allow_encrypted: bool,
+) -> Result<Option<LinkPreview>, CoreError> {
+    use matrix_sdk::ruma::api::client::authenticated_media::get_media_preview;
+    let encrypted = room
+        .latest_encryption_state()
+        .await
+        .map_or(true, |s| s.is_encrypted());
+    if encrypted && !allow_encrypted {
+        return Ok(None);
+    }
+    let response = room
+        .client()
+        .send(get_media_preview::v1::Request::new(url.to_owned()))
+        .await
+        .map_err(failed("no preview"))?;
+    let Some(data) = response.data else {
+        return Ok(None);
+    };
+    let json: serde_json::Value = serde_json::from_str(data.get()).unwrap_or_default();
+    let get = |key: &str| {
+        json[key]
+            .as_str()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    };
+    let (title, description) = (get("og:title"), get("og:description"));
+    if title.is_none() && description.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(LinkPreview {
+        url: url.to_owned(),
+        title,
+        description,
+        site_name: get("og:site_name"),
+        image_url: get("og:image").filter(|u| u.starts_with("mxc://")),
+        image: None,
+    }))
+}
+
+/// A member's profile as seen in `room`.
+pub(super) async fn user_info(
+    room: &Room,
+    user_id: &str,
+) -> Result<estuary_base::api::types::UserInfo, CoreError> {
+    use matrix_sdk::ruma::api::client::presence::get_presence;
+    let user = OwnedUserId::try_from(user_id)
+        .map_err(|e| CoreError::invalid_argument(format!("not a Matrix ID: {e}")))?;
+    let client = room.client();
+    let member = room.get_member_no_sync(&user).await.ok().flatten();
+    let status = client
+        .send(get_presence::v3::Request::new(user.clone()))
+        .await
+        .ok()
+        .and_then(|r| r.status_msg)
+        .filter(|s| !s.trim().is_empty());
+    let level = member
+        .as_ref()
+        .map(|m| super::settings::level_of(m.power_level()));
+    Ok(estuary_base::api::types::UserInfo {
+        user_id: user.to_string(),
+        name: member
+            .as_ref()
+            .and_then(|m| m.display_name().map(str::to_owned)),
+        avatar_url: member
+            .as_ref()
+            .and_then(|m| m.avatar_url().map(ToString::to_string)),
+        about: status,
+        phone: None,
+        role: level.map(super::settings::role_of),
+        level,
+        is_blocked: client.is_user_ignored(&user).await,
+    })
+}
+
+/// The people the user ignores.
+pub(super) async fn blocked(client: &Client) -> Result<Vec<BlockedPerson>, CoreError> {
+    use matrix_sdk::ruma::events::ignored_user_list::IgnoredUserListEventContent;
+    let content = client
+        .account()
+        .account_data::<IgnoredUserListEventContent>()
+        .await
+        .map_err(failed("cannot read the ignore list"))?
+        .and_then(|raw| raw.deserialize().ok());
+    Ok(content
+        .map(|c| {
+            c.ignored_users
+                .keys()
+                .map(|user| BlockedPerson {
+                    user_id: user.to_string(),
+                    name: None,
+                })
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+pub(super) async fn start_live_location(
+    room: &Room,
+    duration_ms: u64,
+    description: Option<String>,
+) -> Result<(), CoreError> {
+    room.start_live_location_share(duration_ms, description)
+        .await
+        .map(drop)
+        .map_err(failed("cannot start sharing your location"))
+}
+
+pub(super) async fn update_live_location(
+    room: &Room,
+    latitude: f64,
+    longitude: f64,
+) -> Result<(), CoreError> {
+    room.send_location_beacon(format!("geo:{latitude},{longitude}"))
+        .await
+        .map(drop)
+        .map_err(failed("cannot send your location"))
+}
+
+pub(super) async fn stop_live_location(room: &Room) -> Result<(), CoreError> {
+    room.stop_live_location_share()
+        .await
+        .map(drop)
+        .map_err(failed("cannot stop sharing your location"))
+}
+
+// --- Image packs -------------------------------------------------------------------------------
+
+#[derive(Deserialize, Default)]
+struct RawPack {
+    #[serde(default)]
+    images: BTreeMap<String, RawImage>,
+    #[serde(default)]
+    pack: RawMeta,
+}
+
+#[derive(Deserialize, Default)]
+struct RawMeta {
+    display_name: Option<String>,
+    avatar_url: Option<String>,
+    #[serde(default)]
+    usage: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct RawImage {
+    url: String,
+    body: Option<String>,
+    info: Option<RawInfo>,
+    #[serde(default)]
+    usage: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct RawInfo {
+    mimetype: Option<String>,
+    w: Option<u32>,
+    h: Option<u32>,
+    size: Option<u64>,
+}
+
+#[derive(Deserialize, Default)]
+struct RawPackRooms {
+    #[serde(default)]
+    rooms: BTreeMap<OwnedRoomId, BTreeMap<String, serde_json::Value>>,
+}
+
+/// Packs usable in `room`: the user's own, the room's, and those of rooms the user enabled
+/// everywhere. Both the `im.ponies.*` event types clients use today and the spec's `m.` ones.
+pub(super) async fn image_packs(room: &Room) -> Result<Vec<ImagePack>, CoreError> {
+    let client = room.client();
+    let mut packs = Vec::new();
+    for kind in ["im.ponies.user_emotes", "m.image_pack"] {
+        if let Some(pack) = account_data::<RawPack>(&client, kind).await {
+            packs.push(to_pack(
+                format!("user:{kind}"),
+                "Your pack".to_owned(),
+                pack,
+            ));
+        }
+    }
+    let room_name = room.cached_display_name().map(|n| n.to_string());
+    for kind in ["im.ponies.room_emotes", "m.room.image_pack"] {
+        if let Some(pack) = room_state::<RawPack>(&client, room.room_id(), kind, "").await {
+            let name = room_name.clone().unwrap_or_else(|| "This room".to_owned());
+            packs.push(to_pack(format!("{}:{kind}", room.room_id()), name, pack));
+        }
+    }
+    let mut enabled = Vec::new();
+    for kind in ["im.ponies.emote_rooms", "m.image_pack.rooms"] {
+        if let Some(rooms) = account_data::<RawPackRooms>(&client, kind).await {
+            for (room_id, keys) in rooms.rooms {
+                enabled.extend(keys.into_keys().map(|key| (room_id.clone(), key)));
+            }
+        }
+    }
+    for (room_id, key) in enabled.into_iter().take(30) {
+        if room_id == room.room_id() && key.is_empty() {
+            continue;
+        }
+        let name = client
+            .get_room(&room_id)
+            .and_then(|r| r.cached_display_name())
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| room_id.to_string());
+        for kind in ["im.ponies.room_emotes", "m.room.image_pack"] {
+            if let Some(pack) = room_state::<RawPack>(&client, &room_id, kind, &key).await {
+                packs.push(to_pack(
+                    format!("{room_id}:{kind}:{key}"),
+                    name.clone(),
+                    pack,
+                ));
+                break;
+            }
+        }
+    }
+    packs.retain(|p| !p.images.is_empty());
+    Ok(packs)
+}
+
+fn to_pack(id: String, fallback_name: String, raw: RawPack) -> ImagePack {
+    let pack_usage = raw.pack.usage;
+    let images: Vec<PackImage> = raw
+        .images
+        .into_iter()
+        .filter(|(_, image)| image.url.starts_with("mxc://"))
+        .map(|(shortcode, image)| {
+            let usage = if image.usage.is_empty() {
+                &pack_usage
+            } else {
+                &image.usage
+            };
+            let either = usage.is_empty();
+            let info = image.info;
+            PackImage {
+                shortcode,
+                url: image.url,
+                body: image.body,
+                mimetype: info.as_ref().and_then(|i| i.mimetype.clone()),
+                width: info.as_ref().and_then(|i| i.w),
+                height: info.as_ref().and_then(|i| i.h),
+                size: info.as_ref().and_then(|i| i.size),
+                is_sticker: either || usage.iter().any(|u| u == "sticker"),
+                is_emoticon: either || usage.iter().any(|u| u == "emoticon"),
+            }
+        })
+        .collect();
+    ImagePack {
+        id,
+        name: raw.pack.display_name.unwrap_or(fallback_name),
+        avatar_url: raw
+            .pack
+            .avatar_url
+            .or_else(|| images.first().map(|i| i.url.clone())),
+        images,
+    }
+}
+
+async fn account_data<T: serde::de::DeserializeOwned>(client: &Client, kind: &str) -> Option<T> {
+    let raw = client
+        .account()
+        .fetch_account_data(GlobalAccountDataEventType::from(kind))
+        .await
+        .ok()
+        .flatten()?;
+    serde_json::from_str(raw.json().get()).ok()
+}
+
+async fn room_state<T: serde::de::DeserializeOwned>(
+    client: &Client,
+    room_id: &matrix_sdk::ruma::RoomId,
+    kind: &str,
+    key: &str,
+) -> Option<T> {
+    use matrix_sdk::ruma::api::client::state::get_state_event_for_key;
+    let request = get_state_event_for_key::v3::Request::new(
+        room_id.to_owned(),
+        StateEventType::from(kind),
+        key.to_owned(),
+    );
+    let response = client.send(request).await.ok()?;
+    serde_json::from_str(response.event_or_content.get()).ok()
+}
+
+/// Sends a pack's sticker.
+pub(super) async fn send_sticker(
+    timeline: &matrix_sdk_ui::timeline::Timeline,
+    image: PackImage,
+) -> Result<(), CoreError> {
+    use matrix_sdk::ruma::{
+        OwnedMxcUri,
+        events::{AnyMessageLikeEventContent, room::ImageInfo, sticker::StickerEventContent},
+    };
+    let mut info = ImageInfo::new();
+    info.mimetype = image.mimetype.clone();
+    info.width = image.width.map(UInt::from);
+    info.height = image.height.map(UInt::from);
+    info.size = image.size.and_then(UInt::new);
+    let body = image
+        .body
+        .clone()
+        .unwrap_or_else(|| image.shortcode.clone());
+    let content = StickerEventContent::new(body, info, OwnedMxcUri::from(image.url));
+    timeline
+        .send(AnyMessageLikeEventContent::Sticker(content))
+        .await
+        .map(drop)
+        .map_err(failed("cannot send the sticker"))
+}

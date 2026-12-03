@@ -604,7 +604,10 @@ private fun sameGroup(earlier: TimelineEvent?, later: TimelineEvent?): Boolean =
 
 internal fun toRows(items: List<TimelineItem>, isDirect: Boolean): List<TimelineRow> {
     val rows = ArrayList<TimelineRow>(items.size)
+    // The list needs unique keys: an item that comes twice (a message stored twice) shows once.
+    val seen = HashSet<String>(items.size * 2)
     items.forEachIndexed { i, item ->
+        if (!seen.add(item.id)) return@forEachIndexed
         when (val content = item.content) {
             is TimelineItemContent.Event -> when (val eventContent = content.event.content) {
                 is EventContent.State -> rows += TimelineRow.Notice(item.id, eventContent.change)

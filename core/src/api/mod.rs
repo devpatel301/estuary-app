@@ -12,6 +12,7 @@ pub(crate) mod matrix_account;
 mod matrix_login;
 mod media_extra;
 pub(crate) mod references_extra;
+mod remote;
 mod security;
 mod space;
 mod task;
@@ -34,6 +35,8 @@ use self::types::{
     Account, AccountsListener, ChatRef, ChatSummary, DirectoryPage, InboxListener, InboxQuery,
     MessageSearchPage, NewRoom, PersonResult, QrMatrix, SpaceListListener, WhatsAppLinkListener,
 };
+pub use estuary_base::api::OAuthClientConfig;
+
 pub use self::{
     matrix_account::MatrixQrLogin,
     matrix_login::MatrixLogin,
@@ -73,20 +76,6 @@ pub struct CoreConfig {
     /// may clear). Defaults to `<data_dir>/cache`.
     #[uniffi(default = None)]
     pub cache_dir: Option<String>,
-}
-
-/// How Estuary registers itself with OAuth 2.0 authorization servers (MAS).
-///
-/// MAS requires the redirect URI's custom scheme to be the reverse-DNS of `client_uri`'s host,
-/// e.g. `https://estuary.example.com` → `com.example.estuary:/oauth/callback`.
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct OAuthClientConfig {
-    pub client_name: String,
-    pub client_uri: String,
-    pub redirect_uri: String,
-    pub policy_uri: Option<String>,
-    pub tos_uri: Option<String>,
-    pub logo_uri: Option<String>,
 }
 
 /// Entry point to the Rust core. Kotlin creates exactly one per process.
@@ -499,7 +488,7 @@ impl EstuaryCore {
                             };
                             listener.on_request(
                                 network.id().to_string(),
-                                matrix.follow_verification(request),
+                                MatrixVerification::followed(matrix.follow_verification(request)),
                             );
                         }
                     }
@@ -1142,6 +1131,7 @@ impl EstuaryCore {
     ) -> Result<Arc<WhatsAppLink>, CoreError> {
         let registry = self.shared.accounts.clone();
         runtime::run(async move {
+            let listener = Arc::new(whatsapp_link::LinkListener(listener));
             let network = WhatsAppContext::begin_link(registry, listener).await?;
             Ok(WhatsAppLink::new(network))
         })
@@ -1159,6 +1149,7 @@ impl EstuaryCore {
         let registry = self.shared.accounts.clone();
         runtime::run(async move {
             let network = registry.get(&account_id)?;
+            let listener = Arc::new(whatsapp_link::LinkListener(listener));
             let network = WhatsAppContext::relink(&network, registry, listener).await?;
             Ok(WhatsAppLink::new(network))
         })

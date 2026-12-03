@@ -1,5 +1,6 @@
 package chat.estuary
 
+import chat.estuary.updates.Updates
 import chat.estuary.privacy.ChatLock
 import android.app.Application
 import chat.estuary.contacts.PhonebookSync
@@ -47,6 +48,9 @@ class EstuaryApplication : Application() {
 
     /** Chat, media, notification, privacy and link preferences (Settings › Preferences). */
     val prefs: AppPrefsStore by lazy { AppPrefsStore(this) }
+
+    /** Updates from Estuary's server, and the user's choice about anonymous numbers. */
+    val updates: Updates by lazy { Updates(this) }
 
     /** The app lock (Settings › Preferences › Privacy); created in [onCreate], on the main thread. */
     lateinit var appLock: AppLock
@@ -140,6 +144,8 @@ class EstuaryApplication : Application() {
         chatLock = ChatLock(this)
         phonebook.start(appScope)
         CorePrefsSync(core, prefs).start(appScope)
+        // Daily update checks; nothing is sent before the user has answered the consent screen.
+        updates.start()
         // Keep the connections open whenever there is an account (e.g. right after the first
         // sign-in). Starting it only works while the app is in the foreground; boot and the
         // system's restarts of the sticky service cover the rest.
