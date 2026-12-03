@@ -109,20 +109,35 @@ test('releases are uploaded, published and offered', async () => {
   const latest = await (await fetch(`${base}/api/v1/latest`)).json();
   assert.equal(latest.latest.version, '0.3.1');
   assert.equal(latest.latest.notes, '- Grouped spaces');
-  assert.equal(latest.latest.url, 'https://example.test/download/0.3.1/Estuary-0.3.1.apk');
+  assert.equal(latest.latest.url, `https://example.test/download/0.3.1/Estuary-0.3.1.apk?sha256=${sha256.slice(0, 16)}`);
 
-  const download = await fetch(`${base}/download/0.3.1/Estuary-0.3.1.apk`);
+  const download = await fetch(latest.latest.url.replace('https://example.test', base));
   assert.equal(download.status, 200);
   assert.deepEqual(Buffer.from(await download.arrayBuffer()), apk);
   assert.equal((await fetch(`${base}/download/0.3.1/other.apk`)).status, 404);
 
-  // Published releases can't be replaced.
-  const again = await fetch(`${base}/api/v1/releases/0.3.1/apk`, {
-    method: 'PUT',
-    headers: { authorization: `Bearer ${UPLOAD}`, 'x-version-code': '5' },
-    body: apk,
-  });
-  assert.equal(again.status, 409);
+  // A published release can be uploaded again (rebuilt under the same tag) with its versionCode,
+  // not another one. It's taken down until it's published again, and keeps its notes.
+  const reupload = (body: typeof apk, code: string) =>
+    fetch(`${base}/api/v1/releases/0.3.1/apk`, {
+      method: 'PUT',
+      headers: { authorization: `Bearer ${UPLOAD}`, 'x-version-code': code },
+      body,
+    });
+  assert.equal((await reupload(apk, '6')).status, 409);
+  const rebuilt = Buffer.from('a fixed build');
+  const rebuiltSha = createHash('sha256').update(rebuilt).digest('hex');
+  assert.equal((await reupload(rebuilt, '5')).status, 200);
+  assert.equal((await (await fetch(`${base}/api/v1/latest`)).json()).latest, null);
+  assert.equal((await fetch(`${base}/download/0.3.1/Estuary-0.3.1.apk`)).status, 404);
+  assert.equal((await json('POST', '/api/v1/releases/0.3.1/publish', { sha256: rebuiltSha }, UPLOAD)).status, 200);
+
+  const replaced = await (await fetch(`${base}/api/v1/latest`)).json();
+  assert.equal(replaced.latest.sha256, rebuiltSha);
+  assert.equal(replaced.latest.notes, '- Grouped spaces');
+  assert.notEqual(replaced.latest.url, latest.latest.url);
+  const redownload = await fetch(replaced.latest.url.replace('https://example.test', base));
+  assert.deepEqual(Buffer.from(await redownload.arrayBuffer()), rebuilt);
 });
 
 test('reports are counted, kept over a restart, and forgotten', async () => {

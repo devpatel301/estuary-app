@@ -14,7 +14,8 @@
  * **The numbers** are on `/admin`, after signing in (see `src/admin.ts` for making the login).
  *
  * **Releases** come from CI over HTTPS: `PUT` the APK and its notes, then publish with the APK's
- * SHA-256 (bearer token `UPLOAD_TOKEN`). Published APKs are served under `/download/`.
+ * SHA-256 (bearer token `UPLOAD_TOKEN`). Published APKs are served under `/download/`. Uploading
+ * a published version again, with the same versionCode, replaces it once it's published again.
  */
 
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -167,7 +168,8 @@ export function createApp(config: Config) {
     code: row.code,
     size: row.size,
     sha256: row.sha256,
-    url: `${config.publicUrl}/download/${row.version}/${row.file}`,
+    // The hash in the link: downloads are cached as immutable, and a version can be replaced.
+    url: `${config.publicUrl}/download/${row.version}/${row.file}?sha256=${row.sha256.slice(0, 16)}`,
     notes: row.notes,
     published: row.published ?? today(),
   });
@@ -309,7 +311,13 @@ export function createApp(config: Config) {
     const version = checkVersion(param(req, 'version'));
     const code = Number(req.get('x-version-code'));
     if (!Number.isInteger(code) || code < 1) throw new HttpError(400, 'X-Version-Code must be the versionCode');
-    if (store.release(version)?.published) throw new HttpError(409, `${version} is already published`);
+    // A published version can be uploaded again (a release rebuilt under the same tag), with the
+    // same versionCode: it's taken down until it's published again, so nobody is offered an APK
+    // CI hasn't confirmed.
+    const existing = store.release(version);
+    if (existing?.published && existing.code !== code) {
+      throw new HttpError(409, `${version} was published with versionCode ${existing.code}`);
+    }
     const sameCode = store.releaseWithCode(code);
     if (sameCode && sameCode.version !== version) throw new HttpError(409, `versionCode ${code} belongs to ${sameCode.version}`);
     const dir = join(releasesDir, version);
