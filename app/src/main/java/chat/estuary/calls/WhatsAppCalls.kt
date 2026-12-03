@@ -1,0 +1,119 @@
+package chat.estuary.calls
+
+import android.Manifest
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.ContentUris
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.ContactsContract
+import android.widget.Toast
+import androidx.annotation.StringRes
+import androidx.core.content.ContextCompat
+import chat.estuary.EstuaryApplication
+import chat.estuary.R
+import chat.estuary.core.ChatRef
+import chat.estuary.prefs.WhatsAppCallMode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/**
+ * Calls with WhatsApp people. Estuary doesn't make WhatsApp calls itself: it hands them to the
+ * WhatsApp app or to the phone app, as [chat.estuary.prefs.AppPrefs.whatsAppCalls] says.
+ *
+ * WhatsApp has no public way to start a call. When the user let Estuary read the phone's
+ * contacts (Settings, for names) and the person is in them, WhatsApp's own "Voice call" entry in
+ * the contact is opened; otherwise the chat opens in WhatsApp, a tap away from its call button.
+ * Either way WhatsApp decides how the call starts. Both name WhatsApp's package, so wa.me links
+ * never come back to Estuary.
+ */
+object WhatsAppCalls {
+
+    /** WhatsApp, then WhatsApp Business. */
+    private val PACKAGES = listOf("com.whatsapp", "com.whatsapp.w4b")
+
+    /** Calls the person of the direct WhatsApp chat [chat]; [video] for a video call. */
+    suspend fun call(app: EstuaryApplication, context: Context, chat: ChatRef, video: Boolean = false) {
+        val number = runCatching { app.core.get().whatsappPhoneNumber(chat.accountId, chat.id) }.getOrNull()
+        val digits = number?.filter { it.isDigit() }?.takeIf { it.isNotEmpty() }
+        withContext(Dispatchers.Main) {
+            when (app.prefs.current.whatsAppCalls) {
+                WhatsAppCallMode.Phone -> if (digits != null) dial(context, digits) else toast(context, R.string.call_wa_no_number)
+                WhatsAppCallMode.WhatsApp -> inWhatsApp(context, digits, video)
+            }
+        }
+    }
+
+    private fun inWhatsApp(context: Context, digits: String?, video: Boolean) {
+        val pkg = PACKAGES.firstOrNull { installed(context, it) }
+        if (pkg == null) {
+            // No WhatsApp on this phone: the phone app, if the number is known.
+            toast(context, R.string.call_wa_not_installed)
+            if (digits != null) dial(context, digits)
+            return
+        }
+        if (digits == null) {
+            // A person known only by their WhatsApp ID (no number): WhatsApp itself.
+            toast(context, R.string.call_wa_find_chat)
+            context.packageManager.getLaunchIntentForPackage(pkg)?.let { start(context, it) }
+            return
+        }
+        val entry = contactCallEntry(context, pkg, digits, video)
+        if (entry != null && start(context, Intent(Intent.ACTION_VIEW).setDataAndType(entry.first, entry.second).setPackage(pkg))) {
+            return
+        }
+        toast(context, if (video) R.string.call_wa_tap_video else R.string.call_wa_tap_call)
+        start(context, Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$digits")).setPackage(pkg))
+    }
+
+    /**
+     * WhatsApp's "Voice call" (or "Video call") row of the person's contact: (row, its type).
+     * WhatsApp adds these rows to contacts that are on WhatsApp; reading them needs the contacts
+     * permission, which the user may have given for names.
+     */
+    private fun contactCallEntry(context: Context, pkg: String, digits: String, video: Boolean): Pair<Uri, String>? {
+        val allowed = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!allowed) return null
+        val mime = "vnd.android.cursor.item/vnd.$pkg.${if (video) "video" else "voip"}.call"
+        return runCatching {
+            context.contentResolver.query(
+                ContactsContract.Data.CONTENT_URI,
+                arrayOf(ContactsContract.Data._ID),
+                "${ContactsContract.Data.MIMETYPE} = ? AND ${ContactsContract.Data.DATA1} LIKE ?",
+                arrayOf(mime, "$digits@%"),
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) ContentUris.withAppendedId(ContactsContract.Data.CONTENT_URI, cursor.getLong(0)) else null
+            }
+        }.getOrNull()?.let { it to mime }
+    }
+
+    /** The phone app with the number filled in (the user presses call: no call permission needed). */
+    fun dial(context: Context, digits: String) {
+        if (!start(context, Intent(Intent.ACTION_DIAL, Uri.parse("tel:+$digits")))) toast(context, R.string.call_no_phone_app)
+    }
+
+    private fun installed(context: Context, pkg: String): Boolean = runCatching {
+        context.packageManager.getPackageInfo(pkg, 0)
+        true
+    }.getOrDefault(false)
+
+    private fun start(context: Context, intent: Intent): Boolean {
+        if (context !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
+            context.startActivity(intent)
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
+    private fun toast(context: Context, @StringRes message: Int) {
+        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+    }
+}

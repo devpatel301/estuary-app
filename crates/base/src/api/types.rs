@@ -764,6 +764,85 @@ pub struct UserInfo {
     pub is_blocked: bool,
 }
 
+/// A call someone started in a chat (Matrix: an `m.rtc.notification`), to ring or notify.
+#[derive(Debug, Clone, PartialEq, estuary_ffi::Record)]
+pub struct IncomingCall {
+    pub chat: ChatRef,
+    pub chat_name: String,
+    /// The chat's picture (an `avatar_url` for `load_avatar`); for a direct chat, the caller's.
+    pub chat_avatar: Option<String>,
+    pub is_direct: bool,
+    pub caller_id: String,
+    pub caller_name: Option<String>,
+    /// The notification's event, to decline it.
+    pub event_id: String,
+    /// Ring (direct chats); else just a notification that a call started.
+    pub ring: bool,
+    pub video: bool,
+    /// When ringing should stop (Unix ms).
+    pub expires_ms: u64,
+}
+
+/// What the app needs to connect to a call's media server (LiveKit) after joining it.
+#[derive(Debug, Clone, PartialEq, estuary_ffi::Record)]
+pub struct CallConnection {
+    /// The LiveKit server (`wss://…`).
+    pub server_url: String,
+    /// The access token for it.
+    pub token: String,
+    /// This device in the call (`@user:server:DEVICE`), as other members name its media.
+    pub participant_id: String,
+    /// The key this device encrypts its media with (raw bytes), or `None` when the call isn't
+    /// end-to-end encrypted (rooms without encryption).
+    pub own_key: Option<Vec<u8>>,
+    /// Relay servers for the media: the homeserver's TURN servers (may be empty).
+    pub ice_servers: Vec<IceServer>,
+}
+
+/// A STUN or TURN server.
+#[derive(Debug, Clone, PartialEq, estuary_ffi::Record)]
+pub struct IceServer {
+    pub urls: Vec<String>,
+    pub username: Option<String>,
+    pub credential: Option<String>,
+}
+
+/// One device in a call.
+#[derive(Debug, Clone, PartialEq, estuary_ffi::Record)]
+pub struct CallParticipant {
+    /// `@user:server:DEVICE`, the media's participant name.
+    pub participant_id: String,
+    pub user_id: String,
+    pub name: Option<String>,
+    pub avatar_url: Option<String>,
+    pub is_own: bool,
+}
+
+/// A WhatsApp group invite link (`chat.whatsapp.com/…`), looked at before joining.
+#[derive(Debug, Clone, PartialEq, estuary_ffi::Record)]
+pub struct WhatsAppInvite {
+    /// The group's name.
+    pub name: String,
+    pub description: Option<String>,
+    /// How many people are in it, if WhatsApp says.
+    pub member_count: Option<u32>,
+    /// A community rather than a group.
+    pub is_community: bool,
+    /// An admin has to approve whoever joins with the link.
+    pub needs_approval: bool,
+    /// The group, if the user is in it already (it opens instead of joining).
+    pub joined: Option<ChatRef>,
+}
+
+/// Where a WhatsApp contact QR or business message link led.
+#[derive(Debug, Clone, PartialEq, estuary_ffi::Record)]
+pub struct OpenedWhatsAppLink {
+    /// The chat with the person (made if new).
+    pub chat: ChatSummary,
+    /// The message a business link suggests, for the composer.
+    pub text: Option<String>,
+}
+
 /// The room a Matrix link points at (or the room of the message it points at), to show the link
 /// by name like other Matrix clients do. Unknown fields are `None`, e.g. for a private room the
 /// user is not in.

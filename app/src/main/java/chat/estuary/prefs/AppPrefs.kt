@@ -51,6 +51,18 @@ enum class SwipeAction {
 
     /** Mutes it, or unmutes. */
     Mute,
+
+    /** Calls (a Matrix call, or a WhatsApp call through [AppPrefs.whatsAppCalls]). */
+    Call,
+}
+
+/** Where WhatsApp calls go: Estuary can't make them itself (see chat.estuary.calls.WhatsAppCalls). */
+enum class WhatsAppCallMode {
+    /** The WhatsApp app (the call itself when possible, else the chat). */
+    WhatsApp,
+
+    /** The phone app, with the person's number. */
+    Phone,
 }
 
 /**
@@ -105,6 +117,14 @@ data class AppPrefs(
     val linksInApp: Boolean = true,
     /** WhatsApp: messages with a link are sent with a preview of it. */
     val sendLinkPreviews: Boolean = true,
+    /** WhatsApp links (wa.me, group invites) open in the browser instead of in Estuary. */
+    val whatsAppLinksInBrowser: Boolean = false,
+
+    // --- Calls ---
+    /** Where WhatsApp calls go. */
+    val whatsAppCalls: WhatsAppCallMode = WhatsAppCallMode.WhatsApp,
+    /** Matrix calls (MatrixRTC, experimental): the call button in Matrix rooms, and ringing. */
+    val matrixCalls: Boolean = true,
 
     // --- Start-up and looks ---
     val startTab: StartTab = StartTab.Chats,
@@ -207,6 +227,10 @@ class AppPrefsStore(context: Context) {
             appLockDelaySeconds = stored.getInt("app_lock_delay", defaults.appLockDelaySeconds),
             linksInApp = bool("links_in_app", defaults.linksInApp),
             sendLinkPreviews = bool("send_link_previews", defaults.sendLinkPreviews),
+            whatsAppLinksInBrowser = bool("whatsapp_links_in_browser", defaults.whatsAppLinksInBrowser),
+            matrixCalls = bool("matrix_calls", defaults.matrixCalls),
+            whatsAppCalls = stored.getString("whatsapp_calls", null)
+                ?.let { name -> WhatsAppCallMode.entries.firstOrNull { it.name == name } } ?: defaults.whatsAppCalls,
             startTab = stored.getString("start_tab", null)
                 ?.let { name -> StartTab.entries.firstOrNull { it.name == name } } ?: defaults.startTab,
             swipeRight = stored.getString("swipe_right", null)
@@ -243,6 +267,9 @@ class AppPrefsStore(context: Context) {
         putInt("app_lock_delay", p.appLockDelaySeconds)
         putBoolean("links_in_app", p.linksInApp)
         putBoolean("send_link_previews", p.sendLinkPreviews)
+        putBoolean("whatsapp_links_in_browser", p.whatsAppLinksInBrowser)
+        putString("whatsapp_calls", p.whatsAppCalls.name)
+        putBoolean("matrix_calls", p.matrixCalls)
         putString("start_tab", p.startTab.name)
         putString("swipe_right", p.swipeRight.name)
         putString("swipe_left", p.swipeLeft.name)

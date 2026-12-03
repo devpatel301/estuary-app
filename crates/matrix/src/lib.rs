@@ -14,6 +14,7 @@
 #![recursion_limit = "256"]
 
 mod address;
+pub mod calls;
 mod convert;
 mod extras;
 mod forward;
@@ -221,6 +222,10 @@ pub struct MatrixNetwork {
     incoming: broadcast::Sender<estuary_base::api::types::IncomingMessage>,
     /// New reactions to the user's messages, to notify.
     reactions: broadcast::Sender<estuary_base::api::types::IncomingReaction>,
+    /// Calls others start, to ring or notify.
+    calls: broadcast::Sender<estuary_base::api::types::IncomingCall>,
+    /// Rooms with a call going on.
+    active_calls: watch::Receiver<Vec<String>>,
     /// Chats read here, shown as read before the server confirms.
     reads: Arc<reads::Reads>,
     /// Names of people the store doesn't know, looked up on the server.
@@ -276,6 +281,8 @@ impl MatrixNetwork {
         let (account_tx, account) = watch::channel(describe_account(&client, &handle));
         let (incoming, _) = broadcast::channel(64);
         let (reactions, _) = broadcast::channel(32);
+        let (calls, _) = broadcast::channel(8);
+        let (active_calls_tx, active_calls) = watch::channel(Vec::new());
         let reads = Arc::new(reads::Reads::default());
         let people = people::People::new();
         let tasks = vec![
@@ -303,7 +310,9 @@ impl MatrixNetwork {
                 people.clone(),
                 incoming.clone(),
                 reactions.clone(),
+                calls.clone(),
             )),
+            runtime::spawn_guarded(calls::watch_active_calls(client.clone(), active_calls_tx)),
             runtime::spawn_guarded(supervise_sync(sync_service.clone(), account_tx)),
             runtime::spawn_guarded(watch_session(client.clone(), handle.clone(), keys)),
         ];
@@ -323,6 +332,8 @@ impl MatrixNetwork {
             verification_requests,
             incoming,
             reactions,
+            calls,
+            active_calls,
             reads,
             people,
             account,
@@ -375,6 +386,14 @@ impl Network for MatrixNetwork {
 
     fn incoming_reactions(&self) -> BoxStream<'static, estuary_base::api::types::IncomingReaction> {
         estuary_base::util::broadcast_stream(self.reactions.subscribe())
+    }
+
+    fn incoming_calls(&self) -> BoxStream<'static, estuary_base::api::types::IncomingCall> {
+        estuary_base::util::broadcast_stream(self.calls.subscribe())
+    }
+
+    fn active_calls(&self) -> BoxStream<'static, Vec<String>> {
+        watch_stream(self.active_calls.clone())
     }
 
     async fn load_media(&self, source: &str) -> Result<Vec<u8>, CoreError> {

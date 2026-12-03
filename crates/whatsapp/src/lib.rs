@@ -20,6 +20,7 @@ mod disappearing;
 mod extras;
 mod history;
 mod http;
+mod links;
 mod markup;
 mod media_extra;
 mod mentions;
@@ -2972,10 +2973,9 @@ impl Network for WhatsAppNetwork {
     async fn start_chat(&self, address: &str) -> Result<ChatSummary, CoreError> {
         let client = self.client()?;
         let lower = address.trim().to_lowercase();
-        if lower.contains("wa.me/qr/") {
-            return Err(CoreError::unsupported(
-                "WhatsApp contact QR codes aren't supported yet; use the phone number",
-            ));
+        // Contact QR codes and business message links: WhatsApp says who they lead to.
+        if let Some(opened) = self.open_coded_link(address).await? {
+            return Ok(opened.chat);
         }
         if lower.contains("chat.whatsapp.com/") || lower.starts_with("whatsapp://chat") {
             return self.join_with_invite(address.trim()).await;
@@ -3190,7 +3190,7 @@ impl WhatsAppNetwork {
             JoinGroupResult::Joined(jid) => jid,
             JoinGroupResult::PendingApproval(_) => {
                 return Err(CoreError::not_found(
-                    "an admin of this group has to approve you first",
+                    "asked to join: an admin of the group has to approve you",
                 ));
             }
         };

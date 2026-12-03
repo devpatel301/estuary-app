@@ -34,6 +34,9 @@ matrix-sdk = { version = "=0.20.0", default-features = false, features = [
     "rustls-aws-lc-rs",
     # Sign-in by QR code (OAuth): the newer MSC4388 codes, next to MSC4108 ones.
     "unstable-msc4388",
+    # Calls (MatrixRTC): each device's media key goes to the others Olm-encrypted, as a custom
+    # to-device event (`io.element.call.encryption_keys`).
+    "experimental-send-custom-to-device",
 ] }
 # matrix-sdk's own base crate (Apache-2.0, no extra code compiled): the crypto crate's identity
 # states, which matrix-sdk doesn't re-export (an identity changed since it was first seen).

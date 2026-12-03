@@ -27,9 +27,11 @@ use matrix_sdk::{
     ruma::{
         OwnedEventId, OwnedUserId, UserId,
         events::{
-            AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
+            AnySyncMessageLikeEvent, AnySyncTimelineEvent, OriginalSyncMessageLikeEvent,
+            SyncMessageLikeEvent,
             receipt::{ReceiptThread, ReceiptType},
             room::message::{MessageType, Relation, sanitize::remove_plain_reply_fallback},
+            rtc::notification::RtcNotificationEventContent,
         },
     },
 };
@@ -39,9 +41,9 @@ use tokio::sync::broadcast::{
 };
 use tracing::warn;
 
-use super::{convert, index::MessageIndex, mentions, people::People};
+use super::{calls, convert, index::MessageIndex, mentions, people::People};
 use estuary_base::api::types::{
-    ChatRef, IncomingMessage, IncomingReaction, MediaKind, MessageBody, NetworkKind,
+    ChatRef, IncomingCall, IncomingMessage, IncomingReaction, MediaKind, MessageBody, NetworkKind,
 };
 
 /// Collects updates briefly, so a burst in one room is looked at once.
@@ -61,6 +63,7 @@ pub(super) async fn run(
     people: Arc<People>,
     tx: broadcast::Sender<IncomingMessage>,
     reactions: broadcast::Sender<IncomingReaction>,
+    calls: broadcast::Sender<IncomingCall>,
 ) {
     let Some(event_cache) = client.event_cache() else {
         return;
@@ -108,12 +111,15 @@ pub(super) async fn run(
             let Some(room) = client.get_room(&room_id) else {
                 continue;
             };
-            let (messages, reacted) = notifier.room(&client, &room).await;
+            let (messages, reacted, rang) = notifier.room(&client, &room).await;
             for message in messages {
                 let _ = tx.send(message);
             }
             for reaction in reacted {
                 let _ = reactions.send(reaction);
+            }
+            for call in rang {
+                let _ = calls.send(call);
             }
         }
         if notifier.newest > before
@@ -141,8 +147,12 @@ impl Notifier {
         &mut self,
         client: &Client,
         room: &Room,
-    ) -> (Vec<IncomingMessage>, Vec<IncomingReaction>) {
-        let none = || (Vec::new(), Vec::new());
+    ) -> (
+        Vec<IncomingMessage>,
+        Vec<IncomingReaction>,
+        Vec<IncomingCall>,
+    ) {
+        let none = || (Vec::new(), Vec::new(), Vec::new());
         if room.state() != RoomState::Joined {
             return none();
         }
@@ -162,8 +172,18 @@ impl Notifier {
         // Newest first, down to what was there before this run.
         let mut candidates = Vec::new();
         let mut reactions = Vec::new();
+        let mut rings = Vec::new();
         for event in events.iter().rev() {
-            if let Some(message) = message(event) {
+            if let Some(call) = call_notification(event) {
+                let ts = convert::millis(call.origin_server_ts);
+                if ts <= self.since {
+                    break;
+                }
+                if !self.seen_set.contains(&call.event_id) {
+                    self.remember(call.event_id.clone());
+                    rings.push(call);
+                }
+            } else if let Some(message) = message(event) {
                 if message.timestamp_ms <= self.since {
                     break;
                 }
@@ -179,8 +199,14 @@ impl Notifier {
                 }
             }
         }
+        let mut calls = Vec::new();
+        for ring in rings {
+            if let Some(call) = calls::incoming_call(client, room, &self.account_id, &ring).await {
+                calls.push(call);
+            }
+        }
         if candidates.is_empty() && reactions.is_empty() {
-            return none();
+            return (Vec::new(), Vec::new(), calls);
         }
 
         let read_until = read_until(room, own).await;
@@ -284,7 +310,7 @@ impl Notifier {
                 timestamp_ms: reaction.timestamp_ms,
             });
         }
-        (notified, reacted)
+        (notified, reacted, calls)
     }
 
     fn chat(&self, room: &Room) -> ChatRef {
@@ -327,6 +353,23 @@ struct Reaction {
     timestamp_ms: u64,
     target: OwnedEventId,
     key: String,
+}
+
+/// A call notification (`org.matrix.msc4075.rtc.notification`, decrypted).
+fn call_notification(
+    event: &TimelineEvent,
+) -> Option<OriginalSyncMessageLikeEvent<RtcNotificationEventContent>> {
+    let raw = event.raw();
+    let kind: String = raw.get_field("type").ok()??;
+    if kind != "org.matrix.msc4075.rtc.notification" && kind != "m.rtc.notification" {
+        return None;
+    }
+    match raw.deserialize().ok()? {
+        AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RtcNotification(
+            SyncMessageLikeEvent::Original(event),
+        )) => Some(event),
+        _ => None,
+    }
 }
 
 fn reaction(event: &TimelineEvent) -> Option<Reaction> {

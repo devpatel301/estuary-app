@@ -17,6 +17,7 @@
     <string name="swipe_archive">Archive</string>
     <string name="swipe_pin">Pin</string>
     <string name="swipe_mute">Mute</string>
+    <string name="swipe_call">Call</string>
     <string name="swipe_right_title">Swipe right</string>
     <string name="swipe_left_title">Swipe left</string>
     <string name="quick_reactions_title">Quick reactions</string>

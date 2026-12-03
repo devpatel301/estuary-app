@@ -182,6 +182,7 @@ dependencies {
     implementation(libs.androidx.media3.effect)
     // The AAR variant bundles libjnidispatch.so for each Android ABI.
     implementation(libs.jna) { artifact { type = "aar" } }
+    implementation(libs.livekit.android)
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)

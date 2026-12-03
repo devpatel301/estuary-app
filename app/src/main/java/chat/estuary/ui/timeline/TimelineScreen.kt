@@ -512,6 +512,8 @@ private fun TimelineContent(
                     }
                 },
                 actions = {
+                    // Matrix calls (Element Call) and WhatsApp calls (handed to WhatsApp or the phone app).
+                    if (threadRoot == null) CallButton(chat, name, isDirect)
                     IconButton(onClick = { searchOpen = true }) {
                         Icon(Icons.Default.Search, stringResource(R.string.search_in_chat))
                     }

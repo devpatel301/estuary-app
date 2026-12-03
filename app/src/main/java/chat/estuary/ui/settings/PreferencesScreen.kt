@@ -1,6 +1,7 @@
 package chat.estuary.ui.settings
 
 import chat.estuary.prefs.SwipeAction
+import chat.estuary.prefs.WhatsAppCallMode
 import chat.estuary.ui.inbox.swipeActionLabel
 import chat.estuary.ui.timeline.EmojiPickerDialog
 import android.content.Intent
@@ -155,7 +156,16 @@ fun PreferencesScreen(onBack: () -> Unit) {
                     checked = prefs.sendLinkPreviews,
                     onChange = { on -> store.update { it.copy(sendLinkPreviews = on) } },
                 )
+                SwitchRow(
+                    title = stringResource(R.string.prefs_whatsapp_links_browser),
+                    summary = stringResource(R.string.prefs_whatsapp_links_browser_summary),
+                    checked = prefs.whatsAppLinksInBrowser,
+                    onChange = { on -> store.update { it.copy(whatsAppLinksInBrowser = on) } },
+                )
             }
+
+            SectionTitle(stringResource(R.string.prefs_section_calls))
+            SettingsCard { CallRows(prefs, store) }
 
             SectionTitle(stringResource(R.string.prefs_section_start))
             SettingsCard {
@@ -262,6 +272,66 @@ private fun ChatRows(prefs: AppPrefs, store: AppPrefsStore) {
         selected = prefs.swipeLeft,
         label = { stringResource(swipeActionLabel(it)) },
         onSelect = { action -> store.update { it.copy(swipeLeft = action) } },
+    )
+}
+
+/**
+ * Android 14+ lets an app ring full screen only with "full screen notifications" allowed, which it
+ * may not grant an app installed outside Google Play: a row to allow it while it isn't.
+ */
+@Composable
+private fun FullScreenCallsRow() {
+    val context = LocalContext.current
+    val manager = context.getSystemService(android.app.NotificationManager::class.java)
+    var allowed by remember { mutableStateOf(manager.canUseFullScreenIntent()) }
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+        allowed = manager.canUseFullScreenIntent()
+    }
+    if (allowed) return
+    ListItem(
+        headlineContent = { Text(stringResource(R.string.prefs_calls_full_screen)) },
+        supportingContent = { Text(stringResource(R.string.prefs_calls_full_screen_summary)) },
+        modifier = Modifier.clickable {
+            runCatching {
+                context.startActivity(
+                    android.content.Intent(
+                        android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                        android.net.Uri.parse("package:" + context.packageName),
+                    ),
+                )
+            }
+        },
+    )
+}
+
+@Composable
+private fun CallRows(prefs: AppPrefs, store: AppPrefsStore) {
+    SwitchRow(
+        title = stringResource(R.string.prefs_matrix_calls),
+        summary = stringResource(R.string.prefs_matrix_calls_summary),
+        checked = prefs.matrixCalls,
+        onChange = { on -> store.update { it.copy(matrixCalls = on) } },
+    )
+    if (prefs.matrixCalls) FullScreenCallsRow()
+    ChoiceRow(
+        title = stringResource(R.string.prefs_whatsapp_calls),
+        summary = stringResource(
+            when (prefs.whatsAppCalls) {
+                WhatsAppCallMode.WhatsApp -> R.string.prefs_whatsapp_calls_summary_whatsapp
+                WhatsAppCallMode.Phone -> R.string.prefs_whatsapp_calls_summary_phone
+            },
+        ),
+        options = WhatsAppCallMode.entries,
+        selected = prefs.whatsAppCalls,
+        label = {
+            stringResource(
+                when (it) {
+                    WhatsAppCallMode.WhatsApp -> R.string.prefs_whatsapp_calls_whatsapp
+                    WhatsAppCallMode.Phone -> R.string.prefs_whatsapp_calls_phone
+                },
+            )
+        },
+        onSelect = { mode -> store.update { it.copy(whatsAppCalls = mode) } },
     )
 }
 

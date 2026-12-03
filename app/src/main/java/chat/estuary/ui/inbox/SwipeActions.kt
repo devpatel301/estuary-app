@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import chat.estuary.EstuaryApplication
 import chat.estuary.R
+import chat.estuary.calls.Calls
 import chat.estuary.core.ChatSummary
 import chat.estuary.prefs.SwipeAction
 import kotlinx.coroutines.launch
@@ -50,6 +51,7 @@ fun swipeActionLabel(action: SwipeAction): Int = when (action) {
     SwipeAction.Archive -> R.string.swipe_archive
     SwipeAction.Pin -> R.string.swipe_pin
     SwipeAction.Mute -> R.string.swipe_mute
+    SwipeAction.Call -> R.string.swipe_call
 }
 
 @DrawableRes
@@ -59,7 +61,15 @@ private fun swipeActionIcon(action: SwipeAction): Int = when (action) {
     SwipeAction.Archive -> R.drawable.ic_archive
     SwipeAction.Pin -> R.drawable.ic_pin
     SwipeAction.Mute -> R.drawable.ic_notifications_off
+    SwipeAction.Call -> R.drawable.ic_call
 }
+
+/**
+ * [this] action for [chat], or none where it can't be done (calling a WhatsApp group, or a Matrix
+ * room while Matrix calls are off).
+ */
+fun SwipeAction.availableFor(app: EstuaryApplication, chat: ChatSummary): SwipeAction =
+    if (this == SwipeAction.Call && !Calls.canCall(app, chat.chat, chat.isDirect)) SwipeAction.None else this
 
 /**
  * A chat row that can be swiped like mail: past about a third of its width, letting go does
@@ -179,5 +189,6 @@ fun runSwipeAction(
                 core.setMuted(chat.chat, !core.isMuted(chat.chat))
             }
         }
+        SwipeAction.Call -> Calls.start(app, app, chat.chat, chat.name, chat.isDirect, video = false)
     }
 }

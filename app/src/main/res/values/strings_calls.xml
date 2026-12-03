@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Call button in a chat's top bar (ui/timeline/CallButton.kt). -->
+    <string name="call_action">Call</string>
+    <string name="call_voice">Voice call</string>
+    <string name="call_video">Video call</string>
+    <string name="call_join">Join</string>
+
+    <!-- WhatsApp calls, handed to the WhatsApp or phone app (calls/WhatsAppCalls.kt). -->
+    <string name="call_wa_no_number">Estuary doesn\'t know this person\'s phone number</string>
+    <string name="call_wa_not_installed">WhatsApp isn\'t installed on this phone</string>
+    <string name="call_wa_find_chat">Their number isn\'t known: open the chat in WhatsApp to call</string>
+    <string name="call_wa_tap_call">Tap the call button in WhatsApp</string>
+    <string name="call_wa_tap_video">Tap the video call button in WhatsApp</string>
+    <string name="call_no_phone_app">No phone app to make the call</string>
+
+    <!-- Matrix calls (calls/CallActivity.kt, CallNotifier.kt, CallService.kt). -->
+    <string name="call_connecting">Connecting…</string>
+    <string name="call_ringing">Ringing…</string>
+    <string name="call_waiting">Waiting for others to join</string>
+    <string name="call_ended">Call ended</string>
+    <string name="call_no_answer">No answer</string>
+    <string name="call_encrypted">End-to-end encrypted</string>
+    <string name="call_not_encrypted">Not encrypted</string>
+    <string name="call_you">You</string>
+    <string name="call_muted">Muted</string>
+    <string name="call_mute">Mute</string>
+    <string name="call_unmute">Unmute</string>
+    <string name="call_camera_on">Turn camera on</string>
+    <string name="call_camera_off">Turn camera off</string>
+    <string name="call_flip_camera">Switch camera</string>
+    <string name="call_share_screen">Share screen</string>
+    <string name="call_stop_sharing">Stop sharing</string>
+    <string name="call_join_ongoing">Join the call</string>
+    <string name="call_hang_up">Hang up</string>
+    <string name="call_audio_output">Sound output</string>
+    <string name="call_audio_speaker">Speaker</string>
+    <string name="call_audio_earpiece">Phone</string>
+    <string name="call_audio_wired">Headphones</string>
+    <string name="call_needs_microphone">A call needs the microphone</string>
+    <string name="call_incoming_voice">Incoming voice call</string>
+    <string name="call_incoming_video">Incoming video call</string>
+    <string name="call_answer">Answer</string>
+    <string name="call_decline">Decline</string>
+    <string name="call_started_by">%1$s started a call</string>
+    <string name="call_missed">Missed call</string>
+    <string name="call_channel_ringing">Incoming calls</string>
+    <string name="call_channel_calls">Calls started and missed</string>
+    <string name="call_ongoing_channel">Ongoing call</string>
+
+    <!-- Preferences › Calls. -->
+    <string name="prefs_matrix_calls">Matrix calls (experimental)</string>
+    <string name="prefs_matrix_calls_summary">Voice and video calls in Matrix rooms, with Element X and Element Call users, and ringing for calls to you. Uses the call server your homeserver names; end-to-end encrypted in encrypted rooms</string>
+    <string name="prefs_section_calls">Calls</string>
+    <string name="prefs_calls_full_screen">Allow full-screen incoming calls</string>
+    <string name="prefs_calls_full_screen_summary">Android asks for this so a call can ring over the lock screen like a phone call</string>
+    <string name="prefs_whatsapp_calls">WhatsApp calls</string>
+    <string name="prefs_whatsapp_calls_summary_whatsapp">The call button opens WhatsApp to call them</string>
+    <string name="prefs_whatsapp_calls_summary_phone">A normal phone call to their number</string>
+    <string name="prefs_whatsapp_calls_whatsapp">WhatsApp app</string>
+    <string name="prefs_whatsapp_calls_phone">Phone call</string>
+</resources>

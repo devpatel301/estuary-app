@@ -94,6 +94,36 @@ fun EstuaryCore.verificationRequests(): Flow<Pair<String, MatrixVerification>> =
     awaitClose { handle.cancel(); handle.close() }
 }
 
+/** Whether a call is going on in the Matrix room [chat]: now, then on every change. */
+fun EstuaryCore.callStateFlow(chat: ChatRef): Flow<Boolean> = callbackFlow {
+    val handle = matrixWatchCall(chat, object : CallStateListener {
+        override fun onCallState(ongoing: Boolean) {
+            trySend(ongoing)
+        }
+    })
+    awaitClose { handle.cancel(); handle.close() }
+}.conflate()
+
+/** The chats with a call going on (all accounts): now, then on every change. */
+fun EstuaryCore.activeCallsFlow(): Flow<Set<ChatRef>> = callbackFlow {
+    val handle = subscribeActiveCalls(object : ActiveCallsListener {
+        override fun onActiveCalls(chats: List<ChatRef>) {
+            trySend(chats.toSet())
+        }
+    })
+    awaitClose { handle.cancel(); handle.close() }
+}.conflate()
+
+/** Calls others start, from every account. */
+fun EstuaryCore.incomingCalls(): Flow<IncomingCall> = callbackFlow {
+    val handle = subscribeIncomingCalls(object : IncomingCallListener {
+        override fun onCall(call: IncomingCall) {
+            trySend(call)
+        }
+    })
+    awaitClose { handle.cancel(); handle.close() }
+}
+
 /** Names of the others typing in the chat. */
 fun ChatTimeline.typingFlow(): Flow<List<String>> = callbackFlow {
     val handle = subscribeTyping(object : TypingListener {

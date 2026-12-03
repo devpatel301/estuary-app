@@ -1,5 +1,6 @@
-//! WhatsApp extras: view-once media, disappearing messages' default timer, and whether link
-//! previews go out with sent links.
+//! WhatsApp extras: view-once media, disappearing messages' default timer, whether link
+//! previews go out with sent links, WhatsApp links that need a lookup (contact QR codes,
+//! business message links, group invites), and people's phone numbers (for calls).
 //!
 //! Each chat's disappearing-messages timer is part of the chat info (`ChatDetails::
 //! disappearing_seconds`, changed with `ChatChange::Disappearing`), for direct chats as for
@@ -7,6 +8,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
+use super::types::{OpenedWhatsAppLink, WhatsAppInvite};
 use super::{EstuaryCore, cache_name, write_file};
 use crate::{
     error::CoreError,
@@ -88,6 +90,54 @@ impl EstuaryCore {
         runtime::run(async move {
             let network = shared.accounts.get(&account_id)?;
             whatsapp(&network)?.set_default_timer(seconds).await
+        })
+        .await
+    }
+
+    /// Opens the chat a WhatsApp contact QR link (`https://wa.me/qr/<code>`) or business message
+    /// link (`https://wa.me/message/<code>`) leads to, made if new, with the message a business
+    /// link suggests (for the composer). `start_chat` takes these links too, without the message.
+    pub async fn whatsapp_open_link(
+        &self,
+        account_id: String,
+        link: String,
+    ) -> Result<OpenedWhatsAppLink, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            let network = shared.accounts.get(&account_id)?;
+            whatsapp(&network)?
+                .open_coded_link(&link)
+                .await?
+                .ok_or_else(|| CoreError::invalid_argument("not a WhatsApp QR or message link"))
+        })
+        .await
+    }
+
+    /// What a `chat.whatsapp.com` invite link leads to, without joining. Join with `start_chat`.
+    pub async fn whatsapp_invite_preview(
+        &self,
+        account_id: String,
+        link: String,
+    ) -> Result<WhatsAppInvite, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            let network = shared.accounts.get(&account_id)?;
+            whatsapp(&network)?.invite_preview(&link).await
+        })
+        .await
+    }
+
+    /// The phone number (`+…`) of the WhatsApp person `user_id` (a phone-number or LID JID, e.g.
+    /// a direct chat's id), if known. From what's stored; no network.
+    pub async fn whatsapp_phone_number(
+        &self,
+        account_id: String,
+        user_id: String,
+    ) -> Result<Option<String>, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            let network = shared.accounts.get(&account_id)?;
+            whatsapp(&network)?.phone_number(&user_id).await
         })
         .await
     }

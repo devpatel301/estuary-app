@@ -70,6 +70,9 @@ app/src/main/java/chat/estuary/
   privacy/              app lock (BiometricPrompt) and its lock screen
   updates/              update checks against Estuary's server, the usage-numbers choice,
                         downloading and installing an update
+  calls/                calls: Matrix (MatrixRTC with LiveKit: call screen, ringing, service)
+                        and WhatsApp (handed to WhatsApp or the phone app)
+  links/                links Estuary opens (matrix.to, wa.me, invites), opening in the browser
   ui/accounts/          welcome / add account (choose a network)
   ui/login/             Matrix: server → OAuth (Custom Tab) and/or password
   ui/matrix/            Matrix account screens: verify a person, sessions, QR sign-in,
@@ -82,6 +85,7 @@ app/src/main/java/chat/estuary/
   ui/timeline/          chat bubbles, composer, "open as bubble"
   ui/settings/          accounts (add, relink, sign out), preferences, appearance, diagnostics
   ui/updates/           the consent screen, update banner and sheet, "what's new"
+  ui/links/             WhatsApp link sheets: which account, a group invite before joining
   ui/navigation/        Navigation 3 back stacks (onboarding, main), adaptive list-detail layout
 ```
 
@@ -438,12 +442,12 @@ own sessions.
   message". Opened from a notification, shortcut, link or bubble, it asks first.
 - **Quick reactions:** the six offered first are yours to pick, or the ones you use most (each use
   adds to an emoji's score while all scores fade a little; Preferences › Emoji).
-- **Links into the app:** `matrix:` URIs, `https://matrix.to/#/…`, `https://wa.me/…`,
-  `https://api.whatsapp.com/send?…`, `whatsapp://send?…`, WhatsApp group invites, and
-  `estuary://` followed by any of those (`estuary://matrix.to/#/@alice:example.org`,
-  `estuary://wa.me/91…`, `estuary://matrix/u/alice:example.org`) open the person, room, message
-  or chat (with WhatsApp's `text` in the composer). The web links aren't verified app links (we
-  don't own the domains): allow them under the app's "Open by default" settings.
+- **Links into the app:** `matrix:` URIs, `https://matrix.to/#/…`, WhatsApp links (see
+  [WhatsApp links](#whatsapp-links)), and `estuary://` followed by any of those
+  (`estuary://matrix.to/#/@alice:example.org`, `estuary://wa.me/91…`,
+  `estuary://matrix/u/alice:example.org`) open the person, room, message or chat. The web links
+  aren't verified app links (we don't own the domains): allow them under the app's "Open by
+  default" settings. The same links tapped inside Estuary open the same way.
 - **Chat looks:** a wallpaper (colour or picture, dimmed), swipe-to-reply on or off, Matrix room
   events shown or hidden.
 - **People:** tap a name for their profile (About / status, role, Message, Block). Long-press any
@@ -511,6 +515,78 @@ versions. Everything else stays between the phone and the networks.
   - Its sheet shows the notes of every version since the installed one.
   - The download is checked against the server's size and SHA-256, then handed to Android's package installer. Android asks once to allow installs from Estuary, then to confirm. It also refuses an APK not signed with the release key.
 - **What's new:** shown once after updating, from `changelog/<version>.md`, which the build bundles as the asset `whats_new.md`. It is also in Settings › About.
+
+### Calls
+
+The call button in a chat's top bar (and "Call" as a chat-list swipe) works per network:
+
+- **Matrix: MatrixRTC calls, compatible with Element X and Element Call** (experimental, on by
+  default; Settings › Preferences › Calls). Voice, video and screen sharing; rooms with a call
+  going on (from their call memberships, looked at after every sync) show a join button in the
+  chat list. Estuary doesn't use Element Call (AGPL-3.0, and it would mean loading
+  someone's web app): the Rust core does the Matrix side (`crates/matrix/src/calls.rs`) and the app
+  plays the media with LiveKit's Android SDK (`calls/ActiveCall.kt`).
+  - **Joining** needs the room's "Start or join calls" permission (power level for
+    `org.matrix.msc3401.call.member`; rooms Element made for calls allow everyone, others often
+    only moderators). Then a `org.matrix.msc3401.call.member` state event per device (state key
+    `_@user:server_DEVICE_m.call`, 4-hour expiry, renewed hourly). Where the homeserver supports
+    delayed events (MSC4140), an empty one is scheduled 20 s ahead and kept back every 5 s, so a
+    device that dies leaves by itself; leaving sends it at once. If it went out anyway (the app was
+    paused, the network dropped), a new one is scheduled and the membership sent again.
+  - **Media server:** the LiveKit server the oldest member prefers; the first one in uses the
+    homeserver's (MSC4143 transports, else the well-known `rtc_foci`). The token comes from its
+    `/sfu/get` service for an OpenID token from the homeserver. No LiveKit server named: no calls.
+  - **Ringing:** starting a call sends an `org.matrix.msc4075.rtc.notification`: "ring" in direct
+    chats and rooms of two, a notification elsewhere. Others' notifications are read from the event
+    cache (decrypted, like messages; `notify.rs`). In direct chats and rooms of two they ring
+    (whatever the caller asked for): a call-style notification with Answer and Decline, full screen
+    over the lock screen, until answered, declined (an `m.rtc.decline` goes back), given up by the
+    caller, or 30 s pass (then "Missed call"). Android 14+ rings full screen only with "full screen
+    notifications" allowed; Preferences › Calls offers the switch while it isn't. Elsewhere a quiet
+    "started a call" notification has Join. A direct call nobody answers ends after 40 s, and ends
+    when the other side leaves.
+  - **Encryption** (encrypted rooms): each device encrypts its media with its own random 16-byte key
+    (HKDF, as Element Call does) and sends it to the call's other devices as an Olm-encrypted
+    `io.element.call.encryption_keys` to-device event; new devices get it when they join. Keys are
+    taken from Olm-encrypted events only, with or without the `session` field. Keys aren't rotated
+    when someone leaves (they're off the media server by then).
+  - **Servers:** only the homeserver, the call's LiveKit server and the homeserver's TURN servers.
+    The media connection is given those TURN servers and a STUN entry on the LiveKit server's own
+    host, which makes LiveKit skip both its built-in fallback (Google's STUN servers) and any STUN
+    servers the LiveKit server lists (some list Google's or Twilio's).
+  - **The call screen** shows everyone's video (a shared screen first) or picture, who's
+    speaking and who's muted, with microphone, camera, switch camera, screen sharing (Android's
+    screen capture prompt, then LiveKit's media-projection service), sound output (speaker, phone,
+    headphones, Bluetooth) and hang up. Held to the ear in a voice call, the screen goes off.
+  - **In the background** a foreground service (microphone, camera) keeps the call going, with an
+    ongoing-call notification (the system's call pill) to return or hang up. Leaving the call
+    screen with video on (any side) shows it picture-in-picture; a voice call just goes to the pill.
+- **WhatsApp: handed to WhatsApp or the phone app** (Preferences › Calls; whatsapp-rust's own VoIP
+  isn't used). One call button, no voice/video choice: WhatsApp has no public way to start a
+  call, so it decides. With the contacts permission, Estuary opens WhatsApp's own "Voice call" row
+  of the contact (`vnd.com.whatsapp.voip.call`); otherwise the chat opens in WhatsApp. Intents name
+  WhatsApp's package, so they never come back to Estuary's own wa.me handling. "Phone call" opens
+  the dialer with the number. Group chats have no call button (WhatsApp offers no way in for group
+  calls).
+
+### WhatsApp links
+
+Links clicked anywhere in Estuary (and links from other apps, once allowed in Android's "Open by
+default") open in Estuary (`links/WhatsAppLink.kt`, `links/DeepLinks.kt`):
+
+- `wa.me/<number>`, `wa.me/send?phone=`, `api.whatsapp.com/send?phone=…&text=…`,
+  `web.whatsapp.com/send`, `whatsapp://send`: the chat with that number (started if new), with
+  `text` in the composer; a business's catalog (`wa.me/c/<number>`) and product links open its chat;
+- `wa.me/?text=…`: the share sheet, to pick a chat;
+- `wa.me/qr/<code>` (contact QR) and `wa.me/message/<code>` (business link, with its message): the
+  core asks WhatsApp who they lead to (the `w:qr` query);
+- `chat.whatsapp.com/<code>`: a sheet with the group's name, description and size, then Join, Ask
+  to join (approval needed) or Open;
+- with several WhatsApp accounts, a sheet asks which one; with none, the browser.
+
+Channels, call links and the website open like other links. Settings › Preferences › Links › "Open
+WhatsApp links in the browser" sends them to the browser instead, naming the browser so neither
+Estuary nor WhatsApp catches them.
 
 ### Storage and secrets
 
@@ -651,7 +727,9 @@ Open-source licences). The list is generated by `tools/gen_licenses.py` from `ca
 crate's own licence files, or the standard text of the licence it names) plus the Android
 libraries; run it again when dependencies change. All Rust dependencies are under permissive
 licences (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode) or MPL-2.0 (uniffi, eyeball, imbl, readlock),
-which only asks for the notice and, for changed files, their source.
+which only asks for the notice and, for changed files, their source. The Android libraries are
+Apache-2.0, BSD-3-Clause (WebRTC, protobuf), MIT (semver4j, JWTDecode) or public domain (JAIN-SIP),
+each listed with its own text. No AGPL code: Element Call isn't used (see [Calls](#calls)).
 
 ## Pinned dependencies
 
@@ -706,6 +784,13 @@ Android (exact versions in `gradle/libs.versions.toml`):
 | emoji2-emojipicker (reactions) | 1.7.0 | Apache-2.0 |
 | Coil (images; 3.3.x is the last line built with Kotlin 2.2) | 3.3.0 | Apache-2.0 |
 | media3 (exoplayer, ui, session, transformer, effect) | 1.11.1 | Apache-2.0 |
+| LiveKit Android SDK (calls), with livekit-ffi-android 0.13.2 | 2.31.0 | Apache-2.0 |
+| └ WebRTC, webrtc-sdk android-prefixed | 150.7871.04 | BSD-3-Clause |
+| └ audioswitch (davidliu, from JitPack, restricted to that group) | `039a35a` | Apache-2.0 |
+| └ OkHttp 4.12.0, Dagger 2.46, kotlinx-serialization-json 1.5.0 | | Apache-2.0 |
+| └ protobuf-javalite 3.25.9 | | BSD-3-Clause |
+| └ semver4j 3.1.0, JWTDecode.Android 2.0.2 | | MIT |
+| └ android-jain-sip-ri 1.3.0-91 | | Public domain (NIST) |
 
 Assets:
 
@@ -733,8 +818,7 @@ bumping it.
   phone for older messages (50 at a time), which needs the phone online.
 - **Media:** WhatsApp files expire on WhatsApp's servers after a while; old ones then fail to
   download (asking the phone to upload them again isn't wired up yet). Matrix galleries (MSC4274)
-  aren't used: several pictures go as separate messages. WhatsApp contact QR codes (`wa.me/qr/…`)
-  aren't supported by whatsapp-rust 0.7.
+  aren't used: several pictures go as separate messages.
 - **Notifications** need the service: if Android stops it (battery optimisation on, or a
   "force stop"), nothing arrives until the app is opened again.
 - **App lock:** on Android 12 the last screen can still show in recent apps (hiding it there needs
@@ -748,6 +832,11 @@ bumping it.
 - **Skipped for weight or by the libraries:** WhatsApp favourite stickers (whatsapp-rust drops
   them), Lottie stickers, animated GIF/WebP on Matrix (first frame only), a sticker store, WhatsApp
   live locations (phone only).
+- **Calls:** Matrix calls are experimental. They need the homeserver to name a LiveKit server and
+  the room to let you "Start or join calls"; keys aren't rotated when someone leaves; a call that
+  rings keeps ringing until its time is up when answered on another of your devices. Legacy
+  one-to-one Matrix calls (`m.call.*`) aren't supported (Element X doesn't take them either).
+  WhatsApp calls happen in WhatsApp or the phone app.
 - **Search:** Matrix messages are searchable once they reached the device (see [Message search](#message-search)). Languages
   written without spaces (Chinese, Japanese, Thai) only match at the start of a run of text.
 
@@ -760,7 +849,8 @@ Not built yet, roughly in the planned order:
 2. **Push notifications** (UnifiedPush or FCM) instead of the always-on service.
 3. **WhatsApp Status and Channels:** viewing and posting stories; browsing, following and reading
    channels.
-4. **Calls:** voice and video (whatsapp-rust can't place WhatsApp calls; Matrix needs Element Call).
+4. **Calls, the rest:** Matrix calls are in (experimental); WhatsApp calls inside Estuary could use
+   whatsapp-rust's `voip` feature (one-to-one voice, its own MLOW codec), not used yet.
 5. **Chat export and storage management:** export a chat to a file, restore on a new phone, see and
    clear media per chat.
 

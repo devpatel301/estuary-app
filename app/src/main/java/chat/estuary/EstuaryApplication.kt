@@ -1,5 +1,6 @@
 package chat.estuary
 
+import chat.estuary.calls.CallNotifier
 import chat.estuary.updates.Updates
 import chat.estuary.privacy.ChatLock
 import android.app.Application
@@ -146,6 +147,8 @@ class EstuaryApplication : Application() {
         CorePrefsSync(core, prefs).start(appScope)
         // Daily update checks; nothing is sent before the user has answered the consent screen.
         updates.start()
+        // Matrix calls others start (rings only while Matrix calls are on).
+        CallNotifier.start(this)
         // Keep the connections open whenever there is an account (e.g. right after the first
         // sign-in). Starting it only works while the app is in the foreground; boot and the
         // system's restarts of the sticky service cover the rest.

@@ -1284,6 +1284,7 @@ dependencies = [
  "async-trait",
  "estuary-base",
  "futures-util",
+ "getrandom 0.4.3",
  "matrix-sdk",
  "matrix-sdk-base",
  "matrix-sdk-ui",

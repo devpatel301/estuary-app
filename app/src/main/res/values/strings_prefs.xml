@@ -74,6 +74,8 @@
     <string name="prefs_links_in_app_summary">Web links open in a tab inside the app instead of your browser app</string>
     <string name="prefs_link_previews">Send link previews</string>
     <string name="prefs_link_previews_summary">WhatsApp: messages with a link are sent with a preview of the page</string>
+    <string name="prefs_whatsapp_links_browser">Open WhatsApp links in the browser</string>
+    <string name="prefs_whatsapp_links_browser_summary">wa.me links and group invites. Off: they open in Estuary, as a chat or a group to join</string>
 
     <!-- Start-up -->
     <string name="prefs_start_tab">Open on</string>

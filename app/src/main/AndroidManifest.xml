@@ -26,6 +26,37 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Installing updates downloaded from Estuary's server (Android asks the user once). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Matrix calls (calls/): the microphone and camera keep working in the background during
+         a call (CallService), the audio route (speaker, earpiece, Bluetooth headsets), and a
+         ringing call shows full screen over the lock screen. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- The screen goes off while a voice call is held to the ear (proximity sensor). -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <!-- Sharing the screen in a call (LiveKit's ScreenCaptureService, a mediaProjection
+         foreground service started after Android's own screen capture prompt). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+
+    <!-- Apps Estuary hands things to by name: the browser (links that would otherwise come back
+         here or go to WhatsApp), WhatsApp (calls), and the phone app. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+
+            <category android:name="android.intent.category.BROWSABLE" />
+
+            <data android:scheme="https" />
+        </intent>
+        <package android:name="com.whatsapp" />
+        <package android:name="com.whatsapp.w4b" />
+        <intent>
+            <action android:name="android.intent.action.DIAL" />
+        </intent>
+    </queries>
 
     <application
         android:name=".EstuaryApplication"
@@ -158,6 +189,28 @@
         <!-- The package installer's answers while installing an update. -->
         <receiver
             android:name=".updates.UpdateInstallReceiver"
+            android:exported="false" />
+        <!-- A Matrix call (and the incoming-call screen). Its own task, so the call stays in
+             picture-in-picture while the app is used; configuration changes don't restart it. -->
+        <activity
+            android:name=".calls.CallActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
+            android:excludeFromRecents="false"
+            android:exported="false"
+            android:label="@string/call_action"
+            android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:supportsPictureInPicture="true"
+            android:taskAffinity="chat.estuary.call"
+            android:theme="@style/Theme.Estuary" />
+        <!-- Keeps a call's microphone and camera going in the background. -->
+        <service
+            android:name=".calls.CallService"
+            android:exported="false"
+            android:foregroundServiceType="microphone|camera" />
+        <!-- Decline from a ringing call's notification. -->
+        <receiver
+            android:name=".calls.CallActionReceiver"
             android:exported="false" />
         <!-- Direct reply and mark as read from message notifications. -->
         <receiver

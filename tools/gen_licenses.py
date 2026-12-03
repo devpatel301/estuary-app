@@ -4,8 +4,8 @@ root, with cargo on PATH): python tools/gen_licenses.py
 
 Rust: every crate linked into the Android build of estuary-core (normal dependencies, for
 aarch64-linux-android), with the licence/notice files it ships (identical texts stored once).
-Android: the libraries the app declares (their own dependencies are AndroidX and Kotlin libraries
-under the same Apache-2.0 licence).
+Android: the libraries the app declares and the ones they bring along (LiveKit's), each with its
+licence text.
 """
 import hashlib
 import json
@@ -17,14 +17,26 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, 'app', 'src', 'main', 'assets', 'licenses.json')
 LICENSE_FILE = re.compile(r'^(licen[cs]e|copying|notice|copyright)', re.I)
 
+# (name, licence, url, texts): texts are 'apache', ('mit', copyright holders),
+# ('bsd3', copyright holders) or ('notice', text).
 ANDROID = [
-    ('AndroidX (Activity, Annotation, Biometric, Browser, CameraX, Compose, Core, Emoji2, Fragment, Lifecycle, Media3, Navigation 3)', 'Apache-2.0', 'https://developer.android.com/jetpack/androidx'),
-    ('Kotlin standard library and kotlinx.coroutines', 'Apache-2.0', 'https://github.com/Kotlin/kotlinx.coroutines'),
-    ('Coil', 'Apache-2.0', 'https://github.com/coil-kt/coil'),
-    ('ZXing', 'Apache-2.0', 'https://github.com/zxing/zxing'),
-    ('JNA (Java Native Access)', 'Apache-2.0 OR LGPL-2.1-or-later (used under Apache-2.0)', 'https://github.com/java-native-access/jna'),
-    ('rustls-platform-verifier (Android part)', 'MIT OR Apache-2.0', 'https://github.com/rustls/rustls-platform-verifier'),
-    ('Material Color Utilities (materialkolor)', 'Apache-2.0', 'https://github.com/jordond/MaterialKolor'),
+    ('AndroidX (Activity, Annotation, Biometric, Browser, CameraX, Compose, Core, Emoji2, Fragment, Lifecycle, Media3, Navigation 3)', 'Apache-2.0', 'https://developer.android.com/jetpack/androidx', ['apache']),
+    ('Kotlin standard library, kotlinx.coroutines and kotlinx.serialization', 'Apache-2.0', 'https://github.com/Kotlin/kotlinx.coroutines', ['apache']),
+    ('Coil', 'Apache-2.0', 'https://github.com/coil-kt/coil', ['apache']),
+    ('ZXing', 'Apache-2.0', 'https://github.com/zxing/zxing', ['apache']),
+    ('JNA (Java Native Access)', 'Apache-2.0 OR LGPL-2.1-or-later (used under Apache-2.0)', 'https://github.com/java-native-access/jna', ['apache']),
+    ('rustls-platform-verifier (Android part)', 'MIT OR Apache-2.0', 'https://github.com/rustls/rustls-platform-verifier', ['apache']),
+    ('Material Color Utilities (materialkolor)', 'Apache-2.0', 'https://github.com/jordond/MaterialKolor', ['apache']),
+    # Calls (MatrixRTC media) and what the LiveKit SDK brings along.
+    ('LiveKit Android SDK (livekit-android, livekit-ffi-android)', 'Apache-2.0', 'https://github.com/livekit/client-sdk-android', ['apache']),
+    ('WebRTC (webrtc-sdk build for LiveKit)', 'BSD-3-Clause', 'https://github.com/webrtc-sdk/webrtc', [('bsd3', 'The WebRTC project authors')]),
+    ('audioswitch (davidliu fork of twilio/audioswitch)', 'Apache-2.0', 'https://github.com/davidliu/audioswitch', ['apache']),
+    ('OkHttp and Okio', 'Apache-2.0', 'https://github.com/square/okhttp', ['apache']),
+    ('Dagger', 'Apache-2.0', 'https://github.com/google/dagger', ['apache']),
+    ('Protocol Buffers (protobuf-javalite)', 'BSD-3-Clause', 'https://github.com/protocolbuffers/protobuf', [('bsd3', 'Google Inc.')]),
+    ('semver4j', 'MIT', 'https://github.com/vdurmont/semver4j', [('mit', 'Vincent DURMONT')]),
+    ('JWTDecode.Android', 'MIT', 'https://github.com/auth0/JWTDecode.Android', [('mit', 'Auth0, Inc.')]),
+    ('JAIN-SIP RI (android-jain-sip-ri)', 'Public domain', 'https://github.com/usnistgov/jsip', [('notice', 'This software was developed at the National Institute of Standards and Technology (NIST) by employees of the Federal Government in the course of their official duties. Pursuant to title 17 Section 105 of the United States Code this software is not subject to copyright protection and is in the public domain.')]),
 ]
 
 
@@ -46,6 +58,32 @@ NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPO
 NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
 DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT
 OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE."""
+
+
+BSD3 = """BSD 3-Clause License
+
+Copyright (c) {authors}. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification, are permitted
+provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this list of conditions
+   and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright notice, this list of
+   conditions and the following disclaimer in the documentation and/or other materials provided
+   with the distribution.
+3. Neither the name of the copyright holder nor the names of its contributors may be used to
+   endorse or promote products derived from this software without specific prior written
+   permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR
+CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER
+IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
+THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE."""
 
 
 def cargo_metadata():
@@ -118,9 +156,20 @@ def main():
             library['texts'].append(apache)
         if 'MPL-2.0' in spdx and mpl:
             library['texts'].append(mpl)
-    for name, licence, url in ANDROID:
+    for name, licence, url, kinds in ANDROID:
+        shown = []
+        for kind in kinds:
+            if kind == 'apache':
+                if apache:
+                    shown.append(apache)
+            elif kind[0] == 'mit':
+                shown.append(keep(MIT.format(authors=kind[1])))
+            elif kind[0] == 'bsd3':
+                shown.append(keep(BSD3.format(authors=kind[1])))
+            elif kind[0] == 'notice':
+                shown.append(keep(kind[1]))
         libraries.append({'name': name, 'version': '', 'license': licence, 'url': url,
-                          'texts': [apache] if apache else [], 'kind': 'android'})
+                          'texts': shown, 'kind': 'android'})
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, 'w', encoding='utf-8', newline='\n') as f:
         json.dump({'libraries': libraries, 'texts': texts}, f, ensure_ascii=False, separators=(',', ':'))

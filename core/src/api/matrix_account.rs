@@ -66,7 +66,7 @@ fn reason(error: CoreError) -> String {
     }
 }
 
-fn matrix_of(network: &dyn Network) -> Result<&MatrixNetwork, CoreError> {
+pub(super) fn matrix_of(network: &dyn Network) -> Result<&MatrixNetwork, CoreError> {
     network
         .as_any()
         .downcast_ref::<MatrixNetwork>()

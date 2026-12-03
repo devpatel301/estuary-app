@@ -78,6 +78,8 @@ fun ChatRow(
     onLongClick: (() -> Unit)? = null,
     space: SpaceSummary? = null,
     onAvatarClick: (() -> Unit)? = null,
+    /** Set while a call is going on in the chat: its "join" button. */
+    onJoinCall: (() -> Unit)? = null,
 ) {
     val unread = chat.unreadCount > 0u || chat.isMarkedUnread
     val colors = MaterialTheme.colorScheme
@@ -184,14 +186,34 @@ fun ChatRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
+                    onJoinCall?.let { JoinCallChip(it) }
                     UnreadIndicator(chat)
                 }
             } else {
                 Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                    onJoinCall?.let { JoinCallChip(it) }
                     UnreadIndicator(chat)
                 }
             }
         }
+    }
+}
+
+/** A call is going on in the chat: tapping joins it. */
+@Composable
+private fun JoinCallChip(onClick: () -> Unit) {
+    androidx.compose.material3.Surface(
+        onClick = onClick,
+        shape = androidx.compose.foundation.shape.CircleShape,
+        color = androidx.compose.ui.graphics.Color(0xFF1E8E3E),
+        contentColor = androidx.compose.ui.graphics.Color.White,
+        modifier = Modifier.padding(start = 6.dp),
+    ) {
+        Icon(
+            androidx.compose.ui.res.painterResource(R.drawable.ic_call),
+            contentDescription = stringResource(R.string.call_join_ongoing),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp).size(16.dp),
+        )
     }
 }
 

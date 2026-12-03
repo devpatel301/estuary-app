@@ -14,9 +14,9 @@ use tokio::sync::watch;
 use crate::{
     api::types::{
         Account, ChatChange, ChatDetails, ChatMember, ChatSummary, DirectoryPage, EditVersion,
-        ForwardSource, IncomingMessage, IncomingReaction, MediaUpload, Member, MemberAction,
-        Mention, NetworkKind, NewRoom, OwnProfile, PersonResult, PinnedMessage, SpaceChildren,
-        TimelineDiff,
+        ForwardSource, IncomingCall, IncomingMessage, IncomingReaction, MediaUpload, Member,
+        MemberAction, Mention, NetworkKind, NewRoom, OwnProfile, PersonResult, PinnedMessage,
+        SpaceChildren, TimelineDiff,
     },
     error::CoreError,
     search::{MessageMatch, MessageQuery},
@@ -305,6 +305,16 @@ pub trait Network: Send + Sync {
     /// New reactions of others to the user's messages, to notify as they arrive (never history,
     /// nothing from muted chats).
     fn incoming_reactions(&self) -> BoxStream<'static, IncomingReaction> {
+        futures_util::stream::empty().boxed()
+    }
+
+    /// Calls others start in the user's chats, to ring or notify, as they arrive.
+    fn incoming_calls(&self) -> BoxStream<'static, IncomingCall> {
+        futures_util::stream::empty().boxed()
+    }
+
+    /// The chats (IDs) with a call going on: now, then on every change.
+    fn active_calls(&self) -> BoxStream<'static, Vec<String>> {
         futures_util::stream::empty().boxed()
     }
 

@@ -33,6 +33,17 @@ dependencyResolutionManagement {
             }
             filter { includeGroup("org.rustls") }
         }
+        // LiveKit's Android SDK (calls) uses its maintainer's build of Twilio's audioswitch
+        // (Apache-2.0), published only on JitPack. Restricted to that group only.
+        exclusiveContent {
+            forRepository {
+                maven {
+                    name = "jitpack"
+                    url = uri("https://jitpack.io")
+                }
+            }
+            filter { includeGroup("com.github.davidliu") }
+        }
     }
 }
 

@@ -1,5 +1,11 @@
 package chat.estuary.ui.inbox
 
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.catch
+import chat.estuary.core.activeCallsFlow
+import chat.estuary.calls.Calls
 import chat.estuary.prefs.SwipeAction
 import chat.estuary.privacy.ChatLock
 import chat.estuary.privacy.LockChatOption
@@ -124,6 +130,15 @@ fun ChatsTab(
     val filteredAccount = state.accounts.firstOrNull { it.id == state.account }
     val app = androidx.compose.ui.platform.LocalContext.current.applicationContext as EstuaryApplication
     val appPrefs by app.prefs.prefs.collectAsState()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    // Chats with a call going on (Matrix calls on): from the rooms' state, no server requests.
+    val activeCalls by remember(appPrefs.matrixCalls) {
+        if (appPrefs.matrixCalls) {
+            flow { emitAll(app.core.get().activeCallsFlow()) }.catch { emit(emptySet()) }
+        } else {
+            flowOf(emptySet())
+        }
+    }.collectAsState(initial = emptySet())
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
     var optionsFor by remember { mutableStateOf<ChatSummary?>(null) }
     var groupOptionsFor by remember { mutableStateOf<SpaceGroup?>(null) }
@@ -199,6 +214,14 @@ fun ChatsTab(
                     val auth = rememberChatLockAuth()
                     val openTitle = stringResource(R.string.chat_lock_prompt_open)
                     // Swiping a chat, like mail (Settings › Preferences › Chats).
+                    // Rooms with a call going on show a "join" button (Matrix calls on).
+                    val joinCall = { chat: ChatSummary ->
+                        if (appPrefs.matrixCalls && chat.chat in activeCalls) {
+                            { Calls.start(app, context, chat.chat, chat.name, chat.isDirect, video = false) }
+                        } else {
+                            null
+                        }
+                    }
                     val swipe = { chat: ChatSummary, action: SwipeAction ->
                         runSwipeAction(app, chat, action, onSetFavourite, onSetLowPriority)
                     }
@@ -244,7 +267,7 @@ fun ChatsTab(
                             }
                             if (showLocked) {
                                 items(lockedChats, key = { "locked:${it.chat.accountId}:${it.chat.id}" }) { chat ->
-                                    SwipeActionsRow(appPrefs.swipeLeft, appPrefs.swipeRight, { swipe(chat, it) }) {
+                                    SwipeActionsRow(appPrefs.swipeLeft.availableFor(app, chat), appPrefs.swipeRight.availableFor(app, chat), { swipe(chat, it) }) {
                                         ChatRow(
                                             chat = chat,
                                             selected = chat.chat == selectedChat,
@@ -252,6 +275,7 @@ fun ChatsTab(
                                             onLongClick = { optionsFor = chat },
                                             space = chatSpaces.spaceOf(chat),
                                             onAvatarClick = onOpenChatInfo?.let { open -> { open(chat.chat) } },
+                                            onJoinCall = joinCall(chat),
                                         )
                                     }
                                 }
@@ -261,7 +285,7 @@ fun ChatsTab(
                             when (entry) {
                                 is ChatListEntry.Chat -> {
                                     val chat = entry.chat
-                                    SwipeActionsRow(appPrefs.swipeLeft, appPrefs.swipeRight, { swipe(chat, it) }) {
+                                    SwipeActionsRow(appPrefs.swipeLeft.availableFor(app, chat), appPrefs.swipeRight.availableFor(app, chat), { swipe(chat, it) }) {
                                         ChatRow(
                                             chat = chat,
                                             selected = chat.chat == selectedChat,
@@ -269,6 +293,7 @@ fun ChatsTab(
                                             onLongClick = { optionsFor = chat },
                                             space = chatSpaces.spaceOf(chat),
                                             onAvatarClick = onOpenChatInfo?.let { open -> { open(chat.chat) } },
+                                            onJoinCall = joinCall(chat),
                                         )
                                     }
                                 }

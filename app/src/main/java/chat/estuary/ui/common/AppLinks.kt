@@ -2,6 +2,8 @@ package chat.estuary.ui.common
 
 import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
 import androidx.browser.customtabs.CustomTabColorSchemeParams
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.material3.MaterialTheme
@@ -15,14 +17,21 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.core.net.toUri
 import chat.estuary.EstuaryApplication
+import chat.estuary.MainActivity
+import chat.estuary.links.DeepLinks
+import chat.estuary.links.ExternalLinks
+import chat.estuary.links.isWhatsAppHost
+import chat.estuary.links.parseWhatsAppLink
 import chat.estuary.prefs.AppPrefs
 import chat.estuary.prefs.AppPrefsStore
 
 /**
  * Opens links for everything in [content] (every [LocalUriHandler] `openUri`, including clickable
  * links in text): web links in a tab inside the app (Custom Tabs, in the app's colours) while
- * [AppPrefs.linksInApp] is on, else in the browser app. Other kinds of links (`mailto:`, `geo:`,
- * …) open as before. Wrap each activity's content in it, inside the theme.
+ * [AppPrefs.linksInApp] is on, else in the browser app. WhatsApp links Estuary can open (wa.me
+ * chats, group invites, …) open in Estuary, or in the browser while
+ * [AppPrefs.whatsAppLinksInBrowser] is on. Other kinds of links (`mailto:`, `geo:`, …) open as
+ * before. Wrap each activity's content in it, inside the theme.
  */
 @Composable
 fun AppLinks(content: @Composable () -> Unit) {
@@ -48,8 +57,34 @@ private class AppUriHandler(
 
     override fun openUri(uri: String) {
         val parsed = uri.toUri()
+        val app = context.applicationContext as? EstuaryApplication
+        if (app != null && isWhatsAppHost(uri)) {
+            val inEstuary = parseWhatsAppLink(uri) != null && prefs?.current?.whatsAppLinksInBrowser != true
+            if (inEstuary) return openInEstuary(app, parsed)
+            // Named the browser: Estuary (if allowed to open such links) or WhatsApp would claim it.
+            val browser = ExternalLinks.browserPackage(context) ?: return ExternalLinks.openInBrowser(context, parsed)
+            if (prefs?.current?.linksInApp != true) return ExternalLinks.openInBrowser(context, parsed)
+            return openTab(parsed, uri, browser)
+        }
         val web = parsed.scheme?.lowercase() in WEB_SCHEMES
         if (!web || prefs?.current?.linksInApp != true) return fallback.openUri(uri)
+        openTab(parsed, uri, browser = null)
+    }
+
+    /** In the main screen, where its questions (account, joining a group) are asked. */
+    private fun openInEstuary(app: EstuaryApplication, uri: android.net.Uri) {
+        if (context.findActivity() is MainActivity) {
+            DeepLinks.handle(app, uri)
+        } else {
+            // A bubble: the main screen opens with the link.
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, uri, context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
+    }
+
+    /** A Custom Tab, in [browser] if given. */
+    private fun openTab(parsed: android.net.Uri, uri: String, browser: String?) {
         val colors = CustomTabColorSchemeParams.Builder()
             .setToolbarColor(toolbarColor)
             .setNavigationBarColor(toolbarColor)
@@ -59,6 +94,7 @@ private class AppUriHandler(
             .setColorScheme(if (dark) CustomTabsIntent.COLOR_SCHEME_DARK else CustomTabsIntent.COLOR_SCHEME_LIGHT)
             .setShowTitle(true)
             .build()
+        if (browser != null) tab.intent.setPackage(browser)
         try {
             tab.launchUrl(context, parsed)
         } catch (_: ActivityNotFoundException) {
@@ -70,4 +106,10 @@ private class AppUriHandler(
     private companion object {
         val WEB_SCHEMES = setOf("http", "https")
     }
+}
+
+private tailrec fun Context.findActivity(): android.app.Activity? = when (this) {
+    is android.app.Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
