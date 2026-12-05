@@ -6,7 +6,10 @@ import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -27,6 +30,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -35,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import chat.estuary.EstuaryApplication
 import chat.estuary.R
 import chat.estuary.core.ChatRef
+import chat.estuary.core.ChatSummary
 import chat.estuary.core.CoreException
 import chat.estuary.core.NetworkKind
 import chat.estuary.core.UserInfo
@@ -85,6 +90,15 @@ fun UserProfileSheet(
             app.core.get().matrixUserTrust(chat.accountId, userId)
         } catch (_: CoreException) {
             null
+        }
+    }
+    // Groups (WhatsApp) or rooms (Matrix) both are in.
+    var common by remember { mutableStateOf<List<ChatSummary>>(emptyList()) }
+    LaunchedEffect(userId) {
+        common = try {
+            app.core.get().commonChats(chat.accountId, userId)
+        } catch (_: CoreException) {
+            emptyList()
         }
     }
     val toast = { text: String -> Toast.makeText(context, text, Toast.LENGTH_SHORT).show() }
@@ -169,6 +183,40 @@ fun UserProfileSheet(
                         stringResource(if (blocked) R.string.ci_unblock else R.string.ci_block),
                         color = if (blocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                     )
+                }
+            }
+            if (common.isNotEmpty()) {
+                Text(
+                    stringResource(if (whatsApp) R.string.profile_common_groups else R.string.profile_common_rooms, common.size),
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                )
+                // A short list of its own that scrolls, so the popup stays a popup.
+                androidx.compose.foundation.lazy.LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 232.dp),
+                ) {
+                    items(common, key = { it.chat.id }) { group ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    onDismiss()
+                                    app.requestOpenChat(ChatTarget(group.chat, group.name, group.isDirect))
+                                }
+                                .padding(vertical = 6.dp),
+                        ) {
+                            InitialsAvatar(group.name, group.chat.id, size = 36.dp, avatarUrl = group.avatarUrl, accountId = chat.accountId)
+                            Text(
+                                group.name,
+                                style = MaterialTheme.typography.bodyLarge,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(start = 12.dp),
+                            )
+                        }
+                    }
                 }
             }
         }

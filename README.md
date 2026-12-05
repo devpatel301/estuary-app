@@ -155,7 +155,10 @@ The publish step uses HTTPS with a token; CI needs no SSH. The build stops if:
 - the tag doesn't match `versionName`;
 - `changelog/<version>.md` is missing;
 - the build image doesn't have the NDK, Rust and Gradle versions the repository pins;
-- the APK isn't signed with the release certificate.
+- the APK isn't signed with the release certificate;
+- Android couldn't load one of the APK's classes (`ci/check-apk.py`): a class whose superclass or
+  interface is package-private in another package, which R8 can produce (0.3.0 crashed at start
+  because of one; `app/proguard-rules.pro` keeps Kotlin's packages whole since).
 
 **The build image.** The build step runs in `code.iiit.ac.in/estuary/estuary-build:<date>`
 (`ci/Dockerfile`, in the Estuary organisation's container registry). It holds the JDK, the
@@ -243,6 +246,7 @@ own `WhatsAppLinkListener`, adapted in `api/whatsapp_link.rs`).
 |---|---|
 | `-Pestuary.abis=arm64-v8a` | Build only these ABIs (comma-separated; see `RUST_ANDROID_ABIS` in `buildSrc`) |
 | `estuary.cargo=/path/to/cargo` | Use this cargo. By default the build looks in `$CARGO_HOME/bin`, then `~/.cargo/bin`, then `PATH` |
+| `-Pestuary.rustProfile=dev` | Release builds only: build the Rust core with this Cargo profile instead of `release`. `dev` reuses the debug build's core, so a local release APK (to check R8 and other release-only behaviour) takes minutes instead of a fat-LTO build. Never for APKs that ship: CI always builds `release` |
 
 By default only `arm64-v8a` is built (every current phone); add `armeabi-v7a` (32-bit phones) or
 `x86_64` (emulators) to `RUST_ANDROID_ABIS` if needed. When Android Studio deploys to a device, it
@@ -394,6 +398,12 @@ own sessions.
 - **Spaces and communities:** add and remove rooms (groups), create rooms in them, suggested rooms.
   Leaving a Matrix space offers to leave the rooms in it (and its sub-spaces) too, preselecting
   those in no other space of the user's.
+- **Room events** between the messages (Preferences › Chats › Room events): Matrix joins, leaves,
+  name and topic changes; WhatsApp group events from its group notifications, kept as messages of
+  their own (`crates/whatsapp/src/group_events.rs`: people added, joining, leaving or removed,
+  made admins or no longer, new subjects and descriptions). They aren't unread, don't notify, don't
+  move the chat up and aren't its preview. Only events that arrive live (since 0.3.1) show:
+  those in the history WhatsApp syncs aren't read yet.
 - **Messages:** threads (and a room's list of threads), mentions, forwarding and multi-select,
   drafts, pinned messages, retrying failed sends, edit history and (Matrix) view source, stars,
   delete for me, reply privately (a reply bar in the person's chat and a quoted box with the group
@@ -421,9 +431,13 @@ own sessions.
   notifications. Typing `#` suggests the
   account's rooms and spaces. Custom emoji from image packs show inline and can be sent from the
   emoji panel's Custom tab (searchable) or by typing `:`. People tagged with `@` are notified
-  through `m.mentions` and sent as their Matrix ID (`@alice:example.org`, like Element's plain
-  text), without a link (names and links confuse bots); a message without other formatting is sent
-  as plain text.
+  through `m.mentions` and linked the way Element, Element X and FluffyChat send them
+  (`<a href="https://matrix.to/#/@alice:example.org">Alice</a>` in the formatted body, the name as
+  typed in the plain body), so those apps show pills; captions and private replies too. "@room"
+  (Matrix) and "@all" (WhatsApp groups, `nonJidMentions`) are offered first in the `@` suggestions
+  of group chats and notify everyone: Matrix through `m.mentions.room`, which the server honours
+  only for people the room's "notify everyone" power level allows; Estuary offers it either way.
+  An incoming "@all" counts as a mention of you.
 - **Composer:** an emoji panel in the keyboard's place (emoji drawn with the phone's own font from
   androidx emoji2's lists, Recent, search by name (Android's Unicode names, word endings ignored
   so "smile" finds "smiling", a few everyday words like "lol" or "thanks"; flags by country; it
@@ -433,15 +447,26 @@ own sessions.
   Strikethrough and Monospace in the menu over selected text; a formatting bar (Markdown /
   WhatsApp markers) under the field, shown from the attach sheet. Optional: Enter sends;
   incognito keyboard (asks keyboards not to learn).
-- **Sending:** share from other apps (and Direct Share), Gboard GIFs and stickers (GIFs to WhatsApp
-  are converted to looping MP4 on the device), Matrix image-pack stickers, locations (Matrix: live,
-  from a foreground service), contact cards.
+- **Sending:** share from other apps (and Direct Share; opened for a share, the app starts on the
+  chat picker), Gboard GIFs and stickers (GIFs to WhatsApp are converted to looping MP4 on the
+  device), Matrix image-pack stickers, locations (Matrix: live, from a foreground service), contact
+  cards, photos and videos from the camera app. Matrix stickers of your own go to your account's
+  image pack (`im.ponies.user_emotes`, like Extera Next and FluffyChat): "Add" in the sticker panel
+  (a picture, made at most 512 px PNG) or "Save as sticker" on a photo or sticker. Pack images
+  without a usage count as emoji up to 128 px and as stickers above, so they don't show twice.
+- **Albums:** four or more photos or videos in a row from one person (without captions or
+  replies, each within a minute of the one before) show as one grid; WhatsApp's album headers
+  aren't shown on their own.
+- **WhatsApp payments** (UPI requests, payments sent, split bills, declines) show as text with the
+  amount and note; Estuary can't pay.
 - **Media:** auto-download per kind (photos, videos, files: never / Wi-Fi only / always), HD by
   default or not, received media copied to the gallery once (optional), first-page previews of
   PDFs, WhatsApp round video notes and looping GIFs, view-once media (opened once where WhatsApp
   delivers it to linked devices; else "open on your phone"). The viewer swipes through the chat's
   photos and videos (newer to the right), with sender and date.
-- **Chat list:** swipe a chat right or left for an action of your choice, like mail (read/unread,
+- **Chat list:** favourites (Matrix tag, WhatsApp pin) stay at the top, after invitations
+  (Preferences › Chats › Favourites at the top, on by default); swipe a chat right or left for an
+  action of your choice, like mail (read/unread,
   archive, pin, mute; Preferences › Chats); a crossed-out bell and a quiet count on muted chats; an
   @ badge for unread mentions (WhatsApp counts them too: messages that mention you or answer you);
   chats in a Matrix space or WhatsApp community show its picture on their avatar and its name next
@@ -533,6 +558,7 @@ versions. Everything else stays between the phone and the networks.
   - A newer version shows a notification once per version, and a banner at the top of the Chats list (until "Later").
   - Its sheet shows the notes of every version since the installed one.
   - The download is checked against the server's size and SHA-256, then handed to Android's package installer. Android asks once to allow installs from Estuary, then to confirm. It also refuses an APK not signed with the release key.
+  - **Incremental updates** (from 0.3.1). CI's publish step makes a zstd patch (`zstd -19 --long=28 --patch-from`) from the APKs of the two newest published releases to the new one and uploads it (`PUT /api/v1/releases/<version>/patches/<from versionCode>`, with the old APK's SHA-256 in `X-From-Sha256`); the release lists its patches. A phone whose installed APK has exactly that SHA-256 (the published one, not a local build) downloads the patch, the core applies it to the installed APK (`core/src/api/updates.rs`, the `zstd` crate), and the result must have the release's SHA-256 and size; on any mismatch or error the whole APK is downloaded. Our APKs store their files uncompressed, so patches stay small: about 5 MB when only the app's code changed, about 11 MB when the Rust core was rebuilt, instead of 118 MB. Applying one needs about 250 MB of memory for a few seconds.
 - **What's new:** shown once after updating, from `changelog/<version>.md`, which the build bundles as the asset `whats_new.md`. It is also in Settings › About.
 
 ### Calls
@@ -875,7 +901,7 @@ Not built yet, roughly in the planned order:
 
 Later:
 
-- **WhatsApp:** live location, group events, broadcast lists, chat lists, sticker packs, usernames,
+- **WhatsApp:** live location, creating events (dated invitations) in groups, broadcast lists, chat lists, sticker packs, usernames,
   your own QR code, linked-devices list, business tools (quick replies, labels, catalogs),
   transcription and translation, proxy.
 - **Matrix:** rich-text composer, slash commands (`/me`, `/shrug`, `/invite`), account management

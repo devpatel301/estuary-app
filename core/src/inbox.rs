@@ -618,10 +618,15 @@ fn page(conn: &mut Connection, query: &InboxQuery, limit: u32) -> rusqlite::Resu
         |r| r.get(0),
     )?;
     args.push(Box::new(limit));
+    let favourites = if query.favourites_first {
+        "NOT c.is_favourite, "
+    } else {
+        ""
+    };
     let mut stmt = conn.prepare_cached(&format!(
         "SELECT {CHAT_COLUMNS} FROM chats c {filter}
-         ORDER BY c.invite IS NULL, c.is_low_priority, c.last_activity_ms DESC, c.name_key,
-                  c.chat_id
+         ORDER BY c.invite IS NULL, {favourites}c.is_low_priority, c.last_activity_ms DESC,
+                  c.name_key, c.chat_id
          LIMIT ?{}",
         args.len()
     ))?;
@@ -760,6 +765,14 @@ fn escape_like(text: &str) -> String {
 
 /// Starred and hidden messages.
 impl Inbox {
+    /// The first `limit` chats matching `query`, once (no subscription).
+    pub(crate) async fn chats(&self, query: InboxQuery, limit: u32) -> Result<InboxPage, CoreError> {
+        self.db
+            .call(move |conn| page(conn, &query, limit))
+            .await
+            .map_err(|e| CoreError::storage(format!("cannot read the chat list: {e}")))
+    }
+
     pub(crate) async fn star(&self, message: StarredMessage) -> Result<(), CoreError> {
         let body = serde_json::to_string(&message.body)
             .map_err(|e| CoreError::storage(format!("cannot keep the message: {e}")))?;
@@ -1066,9 +1079,11 @@ mod tests {
             inviter_id: Some("@bob:x".into()),
             inviter_name: None,
         });
+        let mut books = chat("mx", "!b", "Books", None, 0);
+        books.is_favourite = true;
         let chats = vec![
             chat("mx", "!a", "Café Crew", Some(30), 2),
-            chat("mx", "!b", "Books", None, 0),
+            books,
             chat("mx", "!c", "50%_off", Some(20), 0),
             invite,
         ];
@@ -1101,6 +1116,15 @@ mod tests {
         assert_eq!(page.chats[1], chat("wa", "1@s", "Zoë", Some(40), 0));
 
         let query = |q: InboxQuery| ids(&inbox, q);
+        // Favourites pinned: after invitations, before the rest.
+        assert_eq!(
+            query(InboxQuery {
+                favourites_first: true,
+                ..Default::default()
+            })
+            .await,
+            ["!inv", "!b", "1@s", "!a", "!c"]
+        );
         assert_eq!(
             query(InboxQuery {
                 network: Some(NetworkKind::WhatsApp),

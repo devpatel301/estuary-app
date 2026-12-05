@@ -106,6 +106,7 @@ fun Resources.stateChangeText(change: StateChange): String = when (change) {
     is StateChange.Membership -> getString(
         when (change.change) {
             MembershipChange.JOINED -> R.string.state_joined
+            MembershipChange.ADDED -> R.string.state_added
             MembershipChange.LEFT -> R.string.state_left
             MembershipChange.INVITED -> R.string.state_invited
             MembershipChange.INVITATION_ACCEPTED -> R.string.state_invitation_accepted
@@ -123,6 +124,10 @@ fun Resources.stateChangeText(change: StateChange): String = when (change) {
         ?.let { getString(R.string.state_display_name_changed, change.user, it) }
         ?: getString(R.string.state_display_name_removed, change.user)
     is StateChange.AvatarChanged -> getString(R.string.state_avatar_changed, change.user)
+    is StateChange.AdminChanged -> getString(
+        if (change.admin) R.string.state_admin_added else R.string.state_admin_removed,
+        change.user,
+    )
     is StateChange.RoomCreated -> getString(R.string.state_room_created)
     is StateChange.RoomNameChanged -> change.name
         ?.let { getString(R.string.state_room_name_changed, it) }

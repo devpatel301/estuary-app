@@ -44,6 +44,22 @@ pub trait MatrixCallListener: Send + Sync {
     fn on_participants(&self, participants: Vec<CallParticipant>);
 }
 
+/// Tells `listener` each change of `states` (the first one too), until the handle is cancelled.
+fn watch_states(
+    mut states: futures_util::stream::BoxStream<'static, bool>,
+    listener: Arc<dyn CallStateListener>,
+) -> Arc<TaskHandle> {
+    TaskHandle::new(runtime::handle().spawn(async move {
+        let mut last = None;
+        while let Some(state) = states.next().await {
+            if last != Some(state) {
+                last = Some(state);
+                listener.on_call_state(state);
+            }
+        }
+    }))
+}
+
 struct Events(Arc<dyn MatrixCallListener>);
 
 impl CallEvents for Events {
@@ -92,16 +108,20 @@ impl EstuaryCore {
         listener: Arc<dyn CallStateListener>,
     ) -> Result<Arc<TaskHandle>, CoreError> {
         let network = self.shared.accounts.get(&chat.account_id)?;
-        let mut states = matrix_of(&*network)?.call_states(&chat.id)?;
-        Ok(TaskHandle::new(runtime::handle().spawn(async move {
-            let mut last = None;
-            while let Some(ongoing) = states.next().await {
-                if last != Some(ongoing) {
-                    last = Some(ongoing);
-                    listener.on_call_state(ongoing);
-                }
-            }
-        })))
+        let states = matrix_of(&*network)?.call_states(&chat.id)?;
+        Ok(watch_states(states, listener))
+    }
+
+    /// Tells `listener` whether the user is in the call of Matrix room `chat` on any of their
+    /// devices, now and whenever that changes (ringing stops when they answer elsewhere).
+    pub fn matrix_watch_own_call(
+        &self,
+        chat: ChatRef,
+        listener: Arc<dyn CallStateListener>,
+    ) -> Result<Arc<TaskHandle>, CoreError> {
+        let network = self.shared.accounts.get(&chat.account_id)?;
+        let states = matrix_of(&*network)?.own_call_states(&chat.id)?;
+        Ok(watch_states(states, listener))
     }
 
     /// Joins the call in the Matrix room `chat`, starting it if nobody is in it (which rings in
@@ -184,7 +204,7 @@ impl EstuaryCore {
                 let mut streams = futures_util::stream::select_all(networks.iter().map(|n| {
                     let account = n.id().to_string();
                     let kind = n.kind();
-                    n.active_calls().map(move |ids| (account.clone(), kind.clone(), ids))
+                    n.active_calls().map(move |ids| (account.clone(), kind, ids))
                 }));
                 let mut by_account: std::collections::HashMap<String, Vec<ChatRef>> =
                     std::collections::HashMap::new();
@@ -198,7 +218,7 @@ impl EstuaryCore {
                         Some((account, kind, ids)) = streams.next() => {
                             let chats = ids
                                 .into_iter()
-                                .map(|id| ChatRef { account_id: account.clone(), network: kind.clone(), id })
+                                .map(|id| ChatRef { account_id: account.clone(), network: kind, id })
                                 .collect();
                             by_account.insert(account, chats);
                             listener.on_active_calls(by_account.values().flatten().cloned().collect());

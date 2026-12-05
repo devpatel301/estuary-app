@@ -9,6 +9,8 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import kotlin.time.Duration
 
 /** All accounts (in the order they were added) and their connection state. */
@@ -103,6 +105,50 @@ fun EstuaryCore.callStateFlow(chat: ChatRef): Flow<Boolean> = callbackFlow {
     })
     awaitClose { handle.cancel(); handle.close() }
 }.conflate()
+
+/** Whether the user is in the call of the Matrix room [chat] on any of their devices: now, then on every change. */
+fun EstuaryCore.ownCallFlow(chat: ChatRef): Flow<Boolean> = callbackFlow {
+    val handle = matrixWatchOwnCall(chat, object : CallStateListener {
+        override fun onCallState(ongoing: Boolean) {
+            trySend(ongoing)
+        }
+    })
+    awaitClose { handle.cancel(); handle.close() }
+}.conflate()
+
+/**
+ * Who's typing in each chat (all accounts), for the chat list: names by chat. A state nobody
+ * repeats lapses after [TYPING_LAPSE_MS].
+ */
+fun EstuaryCore.chatTypingFlow(): Flow<Map<ChatRef, List<String>>> = callbackFlow {
+    val typing = HashMap<ChatRef, Pair<List<String>, Long>>()
+    fun publish() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val current = synchronized(typing) {
+            typing.entries.removeAll { now - it.value.second > TYPING_LAPSE_MS }
+            typing.mapValues { it.value.first }
+        }
+        trySend(current)
+    }
+    val handle = subscribeChatTyping(object : ChatTypingListener {
+        override fun onChatTyping(chat: ChatRef, names: List<String>) {
+            synchronized(typing) {
+                if (names.isEmpty()) typing.remove(chat) else typing[chat] = names to android.os.SystemClock.elapsedRealtime()
+            }
+            publish()
+        }
+    })
+    val lapse = launch {
+        while (true) {
+            kotlinx.coroutines.delay(5_000)
+            publish()
+        }
+    }
+    awaitClose { lapse.cancel(); handle.cancel(); handle.close() }
+}.distinctUntilChanged().conflate()
+
+/** How long "typing" lasts without being repeated. */
+private const val TYPING_LAPSE_MS = 30_000L
 
 /** The chats with a call going on (all accounts): now, then on every change. */
 fun EstuaryCore.activeCallsFlow(): Flow<Set<ChatRef>> = callbackFlow {

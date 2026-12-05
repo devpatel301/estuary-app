@@ -82,6 +82,7 @@ use estuary_base::{
         types::{
             Account, AccountDetails, ChatInvite, ChatPreview, ChatRef, ChatSummary,
             ConnectionState, DirectoryPage, DirectoryRoom, NetworkKind, NewRoom, PersonResult,
+            StickerSource,
         },
     },
     error::CoreError,
@@ -226,6 +227,8 @@ pub struct MatrixNetwork {
     calls: broadcast::Sender<estuary_base::api::types::IncomingCall>,
     /// Rooms with a call going on.
     active_calls: watch::Receiver<Vec<String>>,
+    /// Who's typing in each room (sync's typing events), for the chat list.
+    typing: broadcast::Sender<(String, Vec<String>)>,
     /// Chats read here, shown as read before the server confirms.
     reads: Arc<reads::Reads>,
     /// Names of people the store doesn't know, looked up on the server.
@@ -272,6 +275,34 @@ impl MatrixNetwork {
                     {
                         let _ = requests.send(request);
                     }
+                }
+            },
+        );
+
+        // Who's typing in every room the sync covers, by name (the others, a few at most).
+        let (typing, _) = broadcast::channel(32);
+        let typing_tx = typing.clone();
+        client.add_event_handler(
+            move |event: matrix_sdk::ruma::events::typing::SyncTypingEvent,
+                  room: Room,
+                  client: Client| {
+                let typing = typing_tx.clone();
+                async move {
+                    let own = client.user_id().map(ToOwned::to_owned);
+                    let mut names = Vec::new();
+                    let others = event
+                        .content
+                        .user_ids
+                        .iter()
+                        .filter(|user| Some(*user) != own.as_ref());
+                    for user in others.take(3) {
+                        let name = match room.get_member_no_sync(user).await {
+                            Ok(Some(member)) => member.display_name().map(ToOwned::to_owned),
+                            _ => None,
+                        };
+                        names.push(name.unwrap_or_else(|| user.localpart().to_owned()));
+                    }
+                    let _ = typing.send((room.room_id().to_string(), names));
                 }
             },
         );
@@ -334,6 +365,7 @@ impl MatrixNetwork {
             reactions,
             calls,
             active_calls,
+            typing,
             reads,
             people,
             account,
@@ -394,6 +426,44 @@ impl Network for MatrixNetwork {
 
     fn active_calls(&self) -> BoxStream<'static, Vec<String>> {
         watch_stream(self.active_calls.clone())
+    }
+
+    fn chat_typing(&self) -> BoxStream<'static, (String, Vec<String>)> {
+        estuary_base::util::broadcast_stream(self.typing.subscribe())
+    }
+
+    /// Rooms (not direct chats or spaces) both are in. The server says, where it can
+    /// (`/v1/mutual_rooms`, Matrix 1.19, or MSC2666's unstable path); else the members the store
+    /// knows, where a big room whose members haven't loaded may miss the person.
+    async fn common_chats(&self, user_id: &str) -> Result<Vec<String>, CoreError> {
+        use matrix_sdk::ruma::{UserId, events::room::member::MembershipState};
+        let user = UserId::parse(user_id)
+            .map_err(|e| CoreError::invalid_argument(format!("bad user id: {e}")))?;
+        let shared = match mutual_rooms(&self.client, &user).await {
+            Some(ids) => ids,
+            None => {
+                let mut found = Vec::new();
+                for room in self.client.joined_rooms() {
+                    if let Ok(Some(member)) = room.get_member_no_sync(&user).await
+                        && *member.membership() == MembershipState::Join
+                    {
+                        found.push(room.room_id().to_owned());
+                    }
+                }
+                found
+            }
+        };
+        let mut chats = Vec::new();
+        for id in shared {
+            let Some(room) = self.client.get_room(&id) else {
+                continue;
+            };
+            if room.is_space() || room.is_direct().await.unwrap_or(false) {
+                continue;
+            }
+            chats.push(id.to_string());
+        }
+        Ok(chats)
     }
 
     async fn load_media(&self, source: &str) -> Result<Vec<u8>, CoreError> {
@@ -984,6 +1054,50 @@ impl Network for MatrixNetwork {
 }
 
 impl MatrixNetwork {
+    /// Adds an image to the user's own sticker pack: an `mxc://` one already on the server, or a
+    /// file at `path` (uploaded first). Returns its shortcode.
+    pub async fn add_sticker(
+        &self,
+        source: StickerSource,
+        name: String,
+    ) -> Result<String, CoreError> {
+        let (url, info) = match source {
+            StickerSource::Mxc {
+                url,
+                mimetype,
+                width,
+                height,
+                size,
+            } => (
+                url,
+                serde_json::json!({ "mimetype": mimetype, "w": width, "h": height, "size": size }),
+            ),
+            StickerSource::File {
+                path,
+                mimetype,
+                width,
+                height,
+            } => {
+                let bytes = tokio::fs::read(&path)
+                    .await
+                    .map_err(|e| CoreError::storage(format!("cannot read the picture: {e}")))?;
+                let mime: mime::Mime = mimetype.parse().unwrap_or(mime::IMAGE_PNG);
+                let size = bytes.len();
+                let uploaded = self
+                    .client
+                    .media()
+                    .upload(&mime, bytes, None)
+                    .await
+                    .map_err(|e| CoreError::network(format!("cannot upload the sticker: {e}")))?;
+                (
+                    uploaded.content_uri.to_string(),
+                    serde_json::json!({ "mimetype": mimetype, "w": width, "h": height, "size": size }),
+                )
+            }
+        };
+        extras::add_sticker(&self.client, &url, &name, Some(info)).await
+    }
+
     pub fn client(&self) -> &Client {
         &self.client
     }
@@ -1143,6 +1257,53 @@ async fn apply_room_diff(
 
 fn count(n: u64) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// The rooms the user shares with `user`, asked of the server: the spec's `/v1/mutual_rooms`, then
+/// MSC2666's unstable path (a few pages at most). `None` if the server has neither.
+async fn mutual_rooms(
+    client: &Client,
+    user: &matrix_sdk::ruma::UserId,
+) -> Option<Vec<matrix_sdk::ruma::OwnedRoomId>> {
+    use matrix_sdk::ruma::api::client::membership::get_mutual_rooms::{msc2666, v1};
+    const MAX_PAGES: usize = 5;
+    let mut rooms = Vec::new();
+    let mut from: Option<String> = None;
+    for page in 0..MAX_PAGES {
+        let mut request = v1::Request::new(user.to_owned());
+        request.from = from.clone();
+        match client.send(request).await {
+            Ok(response) => {
+                rooms.extend(response.joined);
+                from = response.next_batch;
+            }
+            Err(_) if page == 0 => break,
+            Err(_) => return Some(rooms),
+        }
+        if from.is_none() {
+            return Some(rooms);
+        }
+    }
+    if !rooms.is_empty() {
+        return Some(rooms);
+    }
+    from = None;
+    for page in 0..MAX_PAGES {
+        let mut request = msc2666::Request::new(user.to_owned());
+        request.from = from.clone();
+        match client.send(request).await {
+            Ok(response) => {
+                rooms.extend(response.joined);
+                from = response.next_batch;
+            }
+            Err(_) if page == 0 => return None,
+            Err(_) => return Some(rooms),
+        }
+        if from.is_none() {
+            return Some(rooms);
+        }
+    }
+    Some(rooms)
 }
 
 async fn chat_summary(room: &Room, account_id: &Arc<str>) -> ChatSummary {

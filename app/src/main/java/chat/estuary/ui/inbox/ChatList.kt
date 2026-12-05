@@ -60,6 +60,7 @@ import chat.estuary.ui.theme.LocalAppearance
 import chat.estuary.ui.media.rememberMedia
 import chat.estuary.ui.timeline.Drafts
 import chat.estuary.ui.timeline.previewText
+import chat.estuary.ui.timeline.typingText
 
 /**
  * One chat in a list: avatar with network badge, name and time, latest message and unread state.
@@ -80,6 +81,8 @@ fun ChatRow(
     onAvatarClick: (() -> Unit)? = null,
     /** Set while a call is going on in the chat: its "join" button. */
     onJoinCall: (() -> Unit)? = null,
+    /** Others typing in the chat, shown instead of the latest message. */
+    typing: List<String>? = null,
 ) {
     val unread = chat.unreadCount > 0u || chat.isMarkedUnread
     val colors = MaterialTheme.colorScheme
@@ -169,19 +172,24 @@ fun ChatRow(
                     if (draft == null) chat.preview?.let { PreviewThumbnail(it, chat.chat.accountId) }
                     // The user's last message is still on its way.
                     if (draft == null && chat.preview?.isSending == true) SendingClock(colors.onSurfaceVariant, Modifier.padding(end = 6.dp))
+                    val typingNow = !typing.isNullOrEmpty()
                     Text(
-                        if (draft != null) {
-                            androidx.compose.ui.text.buildAnnotatedString {
+                        when {
+                            typingNow -> AnnotatedString(typingText(typing.orEmpty(), chat.isDirect))
+                            draft != null -> androidx.compose.ui.text.buildAnnotatedString {
                                 pushStyle(androidx.compose.ui.text.SpanStyle(color = colors.error))
                                 append(stringResource(R.string.preview_draft))
                                 pop()
                                 append(" " + draft.replace('\n', ' '))
                             }
-                        } else {
-                            chat.preview?.let { previewText(it, chat.isDirect) } ?: AnnotatedString("")
+                            else -> chat.preview?.let { previewText(it, chat.isDirect) } ?: AnnotatedString("")
                         },
                         style = MaterialTheme.typography.bodyMedium,
-                        color = if (unread) colors.onSurface else colors.onSurfaceVariant,
+                        color = when {
+                            typingNow -> colors.primary
+                            unread -> colors.onSurface
+                            else -> colors.onSurfaceVariant
+                        },
                         maxLines = if (compact) 1 else appearance.previewLines,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),

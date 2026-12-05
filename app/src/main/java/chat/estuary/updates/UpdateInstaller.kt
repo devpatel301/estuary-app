@@ -22,6 +22,10 @@ import kotlinx.coroutines.withContext
  * Downloads a release's APK from Estuary's server, checks its size and SHA-256 against the
  * server's, and hands it to Android's package installer (which also checks it is signed with the
  * same key as the installed app).
+ *
+ * When the server has a patch from the installed version and the installed APK is the published
+ * one, only the patch is downloaded and applied (in the core) to the installed APK; the result
+ * must have the release's SHA-256, else the whole APK is downloaded after all.
  */
 internal class UpdateInstaller(private val context: Context) {
     private val dir get() = File(context.cacheDir, "updates")
@@ -38,8 +42,51 @@ internal class UpdateInstaller(private val context: Context) {
         // Only the one being downloaded is kept.
         dir.listFiles()?.forEach { it.delete() }
         val target = fileFor(release)
-        val partial = File(dir, target.name + ".part")
-        val connection = URL(release.url).openConnection() as HttpURLConnection
+        try {
+            patched(release, target, onProgress)?.let { return@withContext it }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Any trouble with the patch: the whole APK instead.
+            android.util.Log.w("Estuary", "update patch failed, downloading the whole APK: ${e.message}")
+        }
+        fetch(release.url, File(dir, target.name + ".part"), release.size, release.sha256, onProgress, target)
+    }
+
+    /**
+     * [release]'s APK made from the installed one and a patch, if the server has a patch from the
+     * installed version and the installed APK is the published one (not a local build).
+     */
+    private suspend fun patched(release: Release, target: File, onProgress: (Float) -> Unit): File? {
+        val installedCode = context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode.toInt()
+        val patch = release.patches.firstOrNull { it.fromCode == installedCode } ?: return null
+        val base = File(context.applicationInfo.sourceDir)
+        if (!base.isFile || sha256(base) != patch.fromSha256.lowercase()) return null
+        val patchFile = File(dir, target.name + ".patch")
+        val out = File(dir, target.name + ".patched")
+        try {
+            fetch(patch.url, File(dir, patchFile.name + ".part"), patch.size, patch.sha256, onProgress, patchFile)
+            val app = context.applicationContext as EstuaryApplication
+            val sha = app.core.get().applyUpdatePatch(base.path, patchFile.path, out.path)
+            if (sha != release.sha256.lowercase() || out.length() != release.size) return null
+            if (!out.renameTo(target)) throw IOException("cannot store the download")
+            return target
+        } finally {
+            patchFile.delete()
+            out.delete()
+        }
+    }
+
+    /** Downloads [url] to [target] (through [partial]), checking its size and SHA-256. */
+    private suspend fun fetch(
+        url: String,
+        partial: File,
+        size: Long,
+        sha256: String,
+        onProgress: (Float) -> Unit,
+        target: File,
+    ): File = withContext(Dispatchers.IO) {
+        val connection = URL(url).openConnection() as HttpURLConnection
         try {
             connection.connectTimeout = TIMEOUT_MS
             connection.readTimeout = TIMEOUT_MS
@@ -57,12 +104,12 @@ internal class UpdateInstaller(private val context: Context) {
                         output.write(buffer, 0, read)
                         digest.update(buffer, 0, read)
                         done += read
-                        if (done > release.size) throw IOException("the download is larger than expected")
-                        onProgress(done.toFloat() / release.size)
+                        if (done > size) throw IOException("the download is larger than expected")
+                        onProgress(done.toFloat() / size)
                     }
                 }
             }
-            if (done != release.size || digest.digest().toHex() != release.sha256.lowercase()) {
+            if (done != size || digest.digest().toHex() != sha256.lowercase()) {
                 throw IOException("the download is damaged; try again")
             }
             if (!partial.renameTo(target)) throw IOException("cannot store the download")
@@ -112,8 +159,11 @@ internal class UpdateInstaller(private val context: Context) {
     }
 
     /** Whether [file] is [release]'s APK, by size and hash. */
-    private fun matches(file: File, release: Release): Boolean {
-        if (file.length() != release.size) return false
+    private fun matches(file: File, release: Release): Boolean =
+        file.length() == release.size && sha256(file) == release.sha256.lowercase()
+
+    /** [file]'s SHA-256, hex. */
+    private fun sha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().use { input ->
             val buffer = ByteArray(64 * 1024)
@@ -123,7 +173,7 @@ internal class UpdateInstaller(private val context: Context) {
                 digest.update(buffer, 0, read)
             }
         }
-        return digest.digest().toHex() == release.sha256.lowercase()
+        return digest.digest().toHex()
     }
 
     private fun ByteArray.toHex() = joinToString("") { "%02x".format(it) }

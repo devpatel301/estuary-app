@@ -91,6 +91,27 @@ object WhatsAppCalls {
         }.getOrNull()?.let { it to mime }
     }
 
+    /**
+     * Opens WhatsApp for [chat] (a view-once message to open on the phone): a direct chat at its
+     * conversation, a group at WhatsApp's chat list (WhatsApp has no link to a group by id).
+     */
+    suspend fun openChat(app: EstuaryApplication, context: Context, chat: ChatRef, isGroup: Boolean) {
+        val digits = if (isGroup) {
+            null
+        } else {
+            runCatching { app.core.get().whatsappPhoneNumber(chat.accountId, chat.id) }.getOrNull()
+                ?.filter { it.isDigit() }?.takeIf { it.isNotEmpty() }
+        }
+        withContext(Dispatchers.Main) {
+            val pkg = PACKAGES.firstOrNull { installed(context, it) }
+            when {
+                pkg == null -> toast(context, R.string.call_wa_not_installed)
+                digits != null -> start(context, Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$digits")).setPackage(pkg))
+                else -> context.packageManager.getLaunchIntentForPackage(pkg)?.let { start(context, it) }
+            }
+        }
+    }
+
     /** The phone app with the number filled in (the user presses call: no call permission needed). */
     fun dial(context: Context, digits: String) {
         if (!start(context, Intent(Intent.ACTION_DIAL, Uri.parse("tel:+$digits")))) toast(context, R.string.call_no_phone_app)

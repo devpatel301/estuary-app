@@ -60,6 +60,7 @@ import chat.estuary.R
 import chat.estuary.core.ChatRef
 import chat.estuary.core.CoreException
 import chat.estuary.core.EventContent
+import chat.estuary.core.MediaKind
 import chat.estuary.core.MessageBody
 import chat.estuary.core.NetworkKind
 import chat.estuary.core.ReactionGroup
@@ -223,6 +224,30 @@ fun MessageActionsSheet(
                 Option(stringResource(R.string.message_forward), { Icon(painterResource(R.drawable.ic_forward), null) }) {
                     onForward()
                     onDismiss()
+                }
+            }
+            // A Matrix photo or sticker: into the user's own sticker pack.
+            val picture = (event.content as? EventContent.Message)?.body as? MessageBody.Media
+            val source = picture?.media?.source
+            if (linkChat != null && sent && source != null &&
+                (picture.kind == MediaKind.IMAGE || picture.kind == MediaKind.STICKER)
+            ) {
+                val app = context.applicationContext as EstuaryApplication
+                Option(stringResource(R.string.sticker_save), { Icon(painterResource(R.drawable.ic_image), null) }) {
+                    onDismiss()
+                    app.appScope.launch {
+                        val result = runCatching {
+                            val path = app.core.get().loadMedia(linkChat.accountId, source)
+                            addStickerFromFile(app, linkChat.accountId, java.io.File(path), picture.media?.filename ?: picture.caption.takeIf { it.isNotBlank() })
+                        }
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            Toast.makeText(
+                                app,
+                                if (result.isSuccess) R.string.sticker_saved else R.string.sticker_add_failed,
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    }
                 }
             }
             if (onSelect != null && sent) {

@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.catch
 import chat.estuary.core.activeCallsFlow
+import chat.estuary.core.chatTypingFlow
 import chat.estuary.calls.Calls
 import chat.estuary.prefs.SwipeAction
 import chat.estuary.privacy.ChatLock
@@ -139,6 +140,10 @@ fun ChatsTab(
             flowOf(emptySet())
         }
     }.collectAsState(initial = emptySet())
+    // Who's typing in each chat, shown instead of its latest message.
+    val typing by remember {
+        flow { emitAll(app.core.get().chatTypingFlow()) }.catch { emit(emptyMap()) }
+    }.collectAsState(initial = emptyMap())
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
     var optionsFor by remember { mutableStateOf<ChatSummary?>(null) }
     var groupOptionsFor by remember { mutableStateOf<SpaceGroup?>(null) }
@@ -276,6 +281,7 @@ fun ChatsTab(
                                             space = chatSpaces.spaceOf(chat),
                                             onAvatarClick = onOpenChatInfo?.let { open -> { open(chat.chat) } },
                                             onJoinCall = joinCall(chat),
+                                            typing = typing[chat.chat],
                                         )
                                     }
                                 }
@@ -294,6 +300,7 @@ fun ChatsTab(
                                             space = chatSpaces.spaceOf(chat),
                                             onAvatarClick = onOpenChatInfo?.let { open -> { open(chat.chat) } },
                                             onJoinCall = joinCall(chat),
+                                            typing = typing[chat.chat],
                                         )
                                     }
                                 }

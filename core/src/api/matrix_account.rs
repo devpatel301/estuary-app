@@ -9,7 +9,10 @@ use std::{
 
 use zeroize::Zeroizing;
 
-use super::{EstuaryCore, MatrixVerification, types::ChatRef};
+use super::{
+    EstuaryCore, MatrixVerification,
+    types::{ChatRef, StickerSource},
+};
 use crate::{
     error::CoreError,
     networks::{
@@ -75,6 +78,22 @@ pub(super) fn matrix_of(network: &dyn Network) -> Result<&MatrixNetwork, CoreErr
 
 #[uniffi::export]
 impl EstuaryCore {
+    /// Adds a picture to the user's own sticker pack on Matrix account `account_id` ("Save as
+    /// sticker", or a picture picked to add), named `name`. Returns its shortcode.
+    pub async fn matrix_add_sticker(
+        &self,
+        account_id: String,
+        source: StickerSource,
+        name: String,
+    ) -> Result<String, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            let network = shared.accounts.get(&account_id)?;
+            matrix_of(&*network)?.add_sticker(source, name).await
+        })
+        .await
+    }
+
     // Verifying other people.
 
     /// How far the user trusts `user_id`'s identity (asks the server for their latest keys).

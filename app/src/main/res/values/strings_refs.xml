@@ -6,4 +6,6 @@
     <!-- Composer: what a room suggested for "#" is, when it has no address. -->
     <string name="reference_room">Room</string>
     <string name="reference_space">Space</string>
+    <!-- Composer: "@room" (Matrix) or "@all" (WhatsApp) in the "@" suggestions. -->
+    <string name="mention_everyone">Notify everyone in this chat</string>
 </resources>

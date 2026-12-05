@@ -18,6 +18,7 @@ mod community;
 mod convert;
 mod disappearing;
 mod extras;
+mod group_events;
 mod history;
 mod http;
 mod links;
@@ -25,6 +26,7 @@ mod markup;
 mod media_extra;
 mod mentions;
 mod message_info;
+mod payments;
 pub(crate) mod messages;
 mod rich;
 mod settings;
@@ -804,30 +806,34 @@ impl WhatsAppNetwork {
                     warn!("cannot store a WhatsApp contact: {e}");
                 }
             }
-            Event::GroupUpdate(update) => match &update.action {
-                GroupNotificationAction::Subject { subject, .. } => {
-                    if let Err(e) = self
-                        .store
-                        .set_chat_name(&update.group_jid.to_non_ad().to_string(), subject)
-                        .await
-                    {
-                        warn!("cannot store a WhatsApp group name: {e}");
+            Event::GroupUpdate(update) => {
+                // Shown in the chat (people joining, leaving, …; see `group_events`).
+                self.record_group_event(update).await;
+                match &update.action {
+                    GroupNotificationAction::Subject { subject, .. } => {
+                        if let Err(e) = self
+                            .store
+                            .set_chat_name(&update.group_jid.to_non_ad().to_string(), subject)
+                            .await
+                        {
+                            warn!("cannot store a WhatsApp group name: {e}");
+                        }
                     }
+                    // Communities gained or lost groups, or we were added to a new group.
+                    GroupNotificationAction::Link { .. }
+                    | GroupNotificationAction::Unlink { .. }
+                    | GroupNotificationAction::Create { .. } => {
+                        let this = self.clone();
+                        runtime::handle().spawn(async move { this.sync_groups().await });
+                    }
+                    GroupNotificationAction::Ephemeral { expiration, .. } => {
+                        let group = update.group_jid.to_non_ad().to_string();
+                        self.note_timer(&group, *expiration, update.timestamp.timestamp_millis())
+                            .await;
+                    }
+                    _ => {}
                 }
-                // Communities gained or lost groups, or we were added to a new group.
-                GroupNotificationAction::Link { .. }
-                | GroupNotificationAction::Unlink { .. }
-                | GroupNotificationAction::Create { .. } => {
-                    let this = self.clone();
-                    runtime::handle().spawn(async move { this.sync_groups().await });
-                }
-                GroupNotificationAction::Ephemeral { expiration, .. } => {
-                    let group = update.group_jid.to_non_ad().to_string();
-                    self.note_timer(&group, *expiration, update.timestamp.timestamp_millis())
-                        .await;
-                }
-                _ => {}
-            },
+            }
             Event::ChatPresence(update) => {
                 let wire = update.source.chat.to_non_ad();
                 let chat = if wire.is_group() {
@@ -1598,32 +1604,21 @@ impl WhatsAppNetwork {
         mentions: &[estuary_base::api::types::Mention],
         forwarded: bool,
     ) -> Result<(), CoreError> {
-        // Mentions go out as "@<number>" in the text plus the mentioned JIDs.
-        let mut text = text;
-        let mut mentioned = Vec::new();
-        for mention in mentions {
-            if let Ok(jid) = mention.user_id.parse::<Jid>() {
-                text = text.replacen(&mention.text, &format!("@{}", jid.user), 1);
-                mentioned.push(jid.to_string());
-            }
-        }
         let client = self.client()?;
         let to: Jid = chat
             .parse()
             .map_err(|e| CoreError::invalid_argument(format!("bad chat id: {e}")))?;
+        // Mentions go out as "@<number>" in the text plus the mentioned JIDs; "@all" (groups) as
+        // itself, with `nonJidMentions`.
+        let (text, stored_mentions) = mentions::outgoing(text, mentions, to.is_group());
         let own = self.own_id().await?;
         let (message, stored_reply) = match reply_to {
-            None if mentioned.is_empty() => (wa::Message::text(text.clone()), None),
-            None => (
-                wa::Message::text_with_context(
-                    text.clone(),
-                    wa::ContextInfo {
-                        mentioned_jid: mentioned.clone(),
-                        ..Default::default()
-                    },
-                ),
-                None,
-            ),
+            None if stored_mentions.is_empty() => (wa::Message::text(text.clone()), None),
+            None => {
+                let mut context = wa::ContextInfo::default();
+                mentions::apply(&mut context, &stored_mentions);
+                (wa::Message::text_with_context(text.clone(), context), None)
+            }
             Some(target) => {
                 let quoted = self
                     .store
@@ -1635,7 +1630,7 @@ impl WhatsAppNetwork {
                     quoted.wire_sender.clone(),
                     &wa::Message::text(quote_text(&quoted.body)),
                 );
-                context.mentioned_jid = mentioned.clone();
+                mentions::apply(&mut context, &stored_mentions);
                 (
                     wa::Message::text_with_context(text.clone(), context),
                     Some(StoredReply {
@@ -1660,10 +1655,7 @@ impl WhatsAppNetwork {
                     body: StoredBody::Text {
                         text: text.clone(),
                         preview: None,
-                        mentions: messages::StoredMentions {
-                            people: mentioned.clone(),
-                            groups: Vec::new(),
-                        },
+                        mentions: stored_mentions,
                     },
                     media: None,
                     status: Status::Sending,
@@ -2064,7 +2056,15 @@ impl WhatsAppNetwork {
             MediaKind::Sticker => (MediaType::Sticker, StoredMedia::Sticker),
             MediaKind::File | MediaKind::Location => (MediaType::Document, StoredMedia::Document),
         };
-        let caption = upload.caption.clone().filter(|c| !c.trim().is_empty());
+        let (caption, caption_mentions) =
+            match upload.caption.clone().filter(|c| !c.trim().is_empty()) {
+                Some(caption) => {
+                    let (text, mentions) =
+                        mentions::outgoing(caption, &upload.caption_mentions, to.is_group());
+                    (Some(text), mentions)
+                }
+                None => (None, Default::default()),
+            };
         let seconds = upload
             .duration_ms
             .map(|ms| u32::try_from(ms.div_ceil(1000)).unwrap_or(u32::MAX));
@@ -2115,6 +2115,14 @@ impl WhatsAppNetwork {
             }
             None => (MessageField::default(), None),
         };
+        // The people tagged in the caption.
+        let context = if caption_mentions.is_empty() {
+            context
+        } else {
+            let mut context = context.as_option().cloned().unwrap_or_default();
+            mentions::apply(&mut context, &caption_mentions);
+            MessageField::some(context)
+        };
 
         let id = client.generate_message_id();
         self.store
@@ -2132,7 +2140,7 @@ impl WhatsAppNetwork {
                             kind,
                             caption: caption.clone(),
                             info: Some(info.clone()),
-                            mentions: Default::default(),
+                            mentions: caption_mentions,
                         },
                     ),
                     media: None,
@@ -2406,6 +2414,7 @@ impl WhatsAppNetwork {
                 wa::Message::text_with_context(
                     text,
                     wa::ContextInfo {
+                        non_jid_mentions: mentions.everyone.then_some(1),
                         mentioned_jid: mentions.people,
                         group_mentions: mentions
                             .groups
@@ -2708,6 +2717,56 @@ impl Network for WhatsAppNetwork {
 
     fn incoming(&self) -> BoxStream<'static, estuary_base::api::types::IncomingMessage> {
         estuary_base::util::broadcast_stream(self.incoming.subscribe())
+    }
+
+    /// The groups (not communities themselves) both are in: WhatsApp's list of the user's groups
+    /// with their members, in one request.
+    async fn common_chats(&self, user_id: &str) -> Result<Vec<String>, CoreError> {
+        let client = self.client()?;
+        let mut forms = self.store.forms_of(user_id).await.unwrap_or_default();
+        forms.push(user_id.to_owned());
+        let groups = client
+            .groups()
+            .get_participating()
+            .await
+            .map_err(|e| CoreError::network(format!("cannot load your groups: {e}")))?;
+        let mut found: Vec<String> = groups
+            .values()
+            .filter(|group| !group.is_parent_group)
+            .filter(|group| {
+                group.participants.iter().any(|member| {
+                    [Some(&member.jid), member.phone_number.as_ref(), member.lid.as_ref()]
+                        .into_iter()
+                        .flatten()
+                        .any(|jid| forms.contains(&jid.to_non_ad().to_string()))
+                })
+            })
+            .map(|group| group.id.to_non_ad().to_string())
+            .collect();
+        found.sort();
+        Ok(found)
+    }
+
+    /// Who's typing in each chat WhatsApp tells this device about (a chat's typing states, one
+    /// per person, gathered here).
+    fn chat_typing(&self) -> BoxStream<'static, (String, Vec<String>)> {
+        use std::collections::HashMap;
+        let updates = estuary_base::util::broadcast_stream(self.typing.subscribe());
+        let mut typing: HashMap<String, Vec<(String, String)>> = HashMap::new();
+        updates
+            .map(move |update: Typing| {
+                let people = typing.entry(update.chat.clone()).or_default();
+                people.retain(|(sender, _)| *sender != update.sender);
+                if update.composing {
+                    people.push((update.sender, update.name));
+                }
+                let names = people.iter().map(|(_, name)| name.clone()).collect();
+                if people.is_empty() {
+                    typing.remove(&update.chat);
+                }
+                (update.chat, names)
+            })
+            .boxed()
     }
 
     fn incoming_reactions(&self) -> BoxStream<'static, estuary_base::api::types::IncomingReaction> {

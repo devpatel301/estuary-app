@@ -229,11 +229,14 @@ pub(crate) struct StoredMentions {
     /// Groups (community announcements mention the community's groups).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) groups: Vec<StoredGroupMention>,
+    /// Everyone in the group ("@all": the context's `nonJidMentions`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) everyone: bool,
 }
 
 impl StoredMentions {
     pub(crate) fn is_empty(&self) -> bool {
-        self.people.is_empty() && self.groups.is_empty()
+        self.people.is_empty() && self.groups.is_empty() && !self.everyone
     }
 }
 
@@ -313,6 +316,49 @@ pub(crate) enum StoredBody {
     Unsupported {
         kind: String,
     },
+    /// A change to the group (people added, leaving, a new subject, …), shown as a room event.
+    /// The sender is who made it. Not a message: it isn't unread, doesn't notify, doesn't move
+    /// the chat up the list and isn't its preview.
+    Group { event: StoredGroupEvent },
+}
+
+/// What changed in a group ([`StoredBody::Group`]). People by JID (phone number if known, else
+/// LID), shown by name when the event is.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "change", rename_all = "snake_case")]
+pub(crate) enum StoredGroupEvent {
+    /// Added by someone else.
+    Added { people: Vec<String> },
+    /// Joined themselves (an invite link, an approved request).
+    Joined { people: Vec<String> },
+    Left { people: Vec<String> },
+    /// Removed by an admin.
+    Removed { people: Vec<String> },
+    /// Made admins.
+    Promoted { people: Vec<String> },
+    /// No longer admins.
+    Demoted { people: Vec<String> },
+    Renamed { subject: String },
+    Described {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+    },
+    Created,
+}
+
+impl StoredGroupEvent {
+    /// The people it's about.
+    pub(crate) fn people(&self) -> &[String] {
+        match self {
+            Self::Added { people }
+            | Self::Joined { people }
+            | Self::Left { people }
+            | Self::Removed { people }
+            | Self::Promoted { people }
+            | Self::Demoted { people } => people,
+            Self::Renamed { .. } | Self::Described { .. } | Self::Created => &[],
+        }
+    }
 }
 
 /// File details of a media message, for showing it before it is downloaded.
@@ -704,7 +750,9 @@ impl MessageStore {
             .call(move |conn| {
                 let tx = conn.transaction()?;
                 let outcome = insert_tx(&tx, &message, counts_as_unread)?;
-                if outcome == Inserted::New {
+                // Group events (see `StoredBody::Group`) leave the chat as it was.
+                let event = matches!(message.body, StoredBody::Group { .. });
+                if outcome == Inserted::New && !event {
                     touch_chat(&tx, &message.chat, message.is_group, message.timestamp_ms)?;
                     if counts_as_unread {
                         tx.execute(
@@ -2825,7 +2873,8 @@ fn with_latest(conn: &Connection, mut chat: ChatRow) -> rusqlite::Result<ChatRow
     chat.latest = conn
         .query_row(
             &format!(
-                "{MESSAGE_QUERY} WHERE m.chat = ?1 ORDER BY m.timestamp_ms DESC, m.rowid DESC LIMIT 1"
+                "{MESSAGE_QUERY} WHERE m.chat = ?1 AND json_extract(m.body, '$.type') IS NOT 'group'
+                 ORDER BY m.timestamp_ms DESC, m.rowid DESC LIMIT 1"
             ),
             [&chat.jid],
             message_row,

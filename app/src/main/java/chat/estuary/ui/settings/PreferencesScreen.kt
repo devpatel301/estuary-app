@@ -244,6 +244,12 @@ private fun ChatRows(prefs: AppPrefs, store: AppPrefsStore) {
         onChange = { on -> store.update { it.copy(jumpToUnread = on) } },
     )
     SwitchRow(
+        title = stringResource(R.string.prefs_pin_favourites),
+        summary = stringResource(R.string.prefs_pin_favourites_summary),
+        checked = prefs.pinFavourites,
+        onChange = { on -> store.update { it.copy(pinFavourites = on) } },
+    )
+    SwitchRow(
         title = stringResource(R.string.prefs_show_chat_space),
         summary = stringResource(R.string.prefs_show_chat_space_summary),
         checked = prefs.showChatSpace,

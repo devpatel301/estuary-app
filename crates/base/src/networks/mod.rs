@@ -318,6 +318,18 @@ pub trait Network: Send + Sync {
         futures_util::stream::empty().boxed()
     }
 
+    /// The group chats (IDs) the user shares with person `user_id`, for their profile.
+    async fn common_chats(&self, _user_id: &str) -> Result<Vec<String>, CoreError> {
+        Ok(Vec::new())
+    }
+
+    /// Who's typing, in any chat, for the chat list: the chat's ID and the names of those typing
+    /// there (none once they stop), as it changes. A typing state nobody repeats lapses after
+    /// about 30 seconds.
+    fn chat_typing(&self) -> BoxStream<'static, (String, Vec<String>)> {
+        futures_util::stream::empty().boxed()
+    }
+
     /// The device's network changed: reconnect now instead of waiting for a timeout or backoff.
     async fn reconnect(&self) {}
 
@@ -510,10 +522,12 @@ pub trait NetworkTimeline: Send + Sync {
         Err(CoreError::unsupported("contacts can't be shared here"))
     }
 
-    /// Replies here to message `event_id` of (group) chat `from_chat` ("Reply privately").
+    /// Replies here to message `event_id` of (group) chat `from_chat` ("Reply privately"), with
+    /// `mentions` as in [`Self::send_text`].
     async fn send_private_reply(
         &self,
         _body: String,
+        _mentions: Vec<Mention>,
         _from_chat: String,
         _event_id: String,
     ) -> Result<(), CoreError> {

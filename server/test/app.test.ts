@@ -94,6 +94,20 @@ test('releases are uploaded, published and offered', async () => {
   assert.equal(uploaded.status, 200);
   assert.equal((await uploaded.json()).sha256, sha256);
 
+  // A patch from an earlier release (versionCode 4), before publishing.
+  const patch = Buffer.from('a zstd patch');
+  const patchSha = createHash('sha256').update(patch).digest('hex');
+  const oldSha = 'ab'.repeat(32);
+  const putPatch = (from: string, fromSha: string, body: typeof apk) =>
+    fetch(`${base}/api/v1/releases/0.3.1/patches/${from}`, {
+      method: 'PUT',
+      headers: { authorization: `Bearer ${UPLOAD}`, 'x-from-sha256': fromSha },
+      body,
+    });
+  assert.equal((await putPatch('5', oldSha, patch)).status, 400);
+  assert.equal((await putPatch('4', 'nope', patch)).status, 400);
+  assert.equal((await putPatch('4', oldSha, patch)).status, 200);
+
   // Not offered before it's published, and not published without notes or with another hash.
   assert.equal((await (await fetch(`${base}/api/v1/latest`)).json()).latest, null);
   assert.equal((await json('POST', '/api/v1/releases/0.3.1/publish', { sha256 }, UPLOAD)).status, 409);
@@ -116,6 +130,18 @@ test('releases are uploaded, published and offered', async () => {
   assert.deepEqual(Buffer.from(await download.arrayBuffer()), apk);
   assert.equal((await fetch(`${base}/download/0.3.1/other.apk`)).status, 404);
 
+  // The patch is offered with it, and downloads.
+  assert.equal(latest.latest.patches.length, 1);
+  const offered = latest.latest.patches[0];
+  assert.equal(offered.from_code, 4);
+  assert.equal(offered.from_sha256, oldSha);
+  assert.equal(offered.sha256, patchSha);
+  assert.equal(offered.size, patch.length);
+  const patchDownload = await fetch(offered.url.replace('https://example.test', base));
+  assert.deepEqual(Buffer.from(await patchDownload.arrayBuffer()), patch);
+  // No patches once published.
+  assert.equal((await putPatch('4', oldSha, patch)).status, 409);
+
   // A published release can be uploaded again (rebuilt under the same tag) with its versionCode,
   // not another one. It's taken down until it's published again, and keeps its notes.
   const reupload = (body: typeof apk, code: string) =>
@@ -134,6 +160,8 @@ test('releases are uploaded, published and offered', async () => {
 
   const replaced = await (await fetch(`${base}/api/v1/latest`)).json();
   assert.equal(replaced.latest.sha256, rebuiltSha);
+  // Patches to the old APK went with it.
+  assert.deepEqual(replaced.latest.patches, []);
   assert.equal(replaced.latest.notes, '- Grouped spaces');
   assert.notEqual(replaced.latest.url, latest.latest.url);
   const redownload = await fetch(replaced.latest.url.replace('https://example.test', base));

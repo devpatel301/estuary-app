@@ -937,6 +937,26 @@ pub struct ThreadPage {
     pub next: Option<String>,
 }
 
+/// A picture to add to the user's own Matrix sticker pack ("Save as sticker", or one picked).
+#[derive(Debug, Clone, PartialEq, estuary_ffi::Enum)]
+pub enum StickerSource {
+    /// Already on the server (a sticker or photo someone sent).
+    Mxc {
+        url: String,
+        mimetype: Option<String>,
+        width: Option<u32>,
+        height: Option<u32>,
+        size: Option<u64>,
+    },
+    /// A file on the phone, uploaded first.
+    File {
+        path: String,
+        mimetype: String,
+        width: Option<u32>,
+        height: Option<u32>,
+    },
+}
+
 /// One picture of an image pack (Matrix custom stickers and emoji).
 #[derive(Debug, Clone, PartialEq, estuary_ffi::Record)]
 pub struct PackImage {
@@ -982,6 +1002,9 @@ pub struct MediaUpload {
     pub kind: MediaKind,
     #[uniffi(default = None)]
     pub caption: Option<String>,
+    /// The people (and rooms, custom emoji) tagged in the caption, as for a text message.
+    #[uniffi(default = [])]
+    pub caption_mentions: Vec<Mention>,
     #[uniffi(default = None)]
     pub width: Option<u32>,
     #[uniffi(default = None)]
@@ -1097,6 +1120,11 @@ pub enum StateChange {
     AvatarChanged {
         user: String,
     },
+    /// Made an admin (`admin`), or no longer one (WhatsApp groups).
+    AdminChanged {
+        user: String,
+        admin: bool,
+    },
     RoomCreated,
     RoomNameChanged {
         name: Option<String>,
@@ -1117,6 +1145,8 @@ pub enum StateChange {
 )]
 pub enum MembershipChange {
     Joined,
+    /// Added by someone else (WhatsApp groups).
+    Added,
     Left,
     Invited,
     InvitationAccepted,
@@ -1192,6 +1222,10 @@ pub struct InboxQuery {
     /// phone number).
     #[uniffi(default = None)]
     pub name: Option<String>,
+    /// Favourites (Matrix tag / WhatsApp pin) come first, after invitations; else they're sorted
+    /// with the other chats.
+    #[uniffi(default = false)]
+    pub favourites_first: bool,
 }
 
 /// The first chats matching an [`InboxQuery`].

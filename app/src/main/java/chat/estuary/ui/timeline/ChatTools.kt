@@ -36,12 +36,16 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -289,12 +293,20 @@ fun StickerSheet(accountId: String, load: suspend () -> List<ImagePack>, onDismi
     }
 }
 
-/** The sticker packs (Matrix image packs) as tabs, each a grid; tap one to send it. */
+/**
+ * The sticker packs (Matrix image packs) as tabs, each a grid; tap one to send it. "Add" puts a
+ * picture from the phone in the user's own pack (like Extera Next).
+ */
 @Composable
 fun StickerGrid(accountId: String, load: suspend () -> List<ImagePack>, onSend: (PackImage) -> Unit) {
     var packs by remember { mutableStateOf<List<ImagePack>?>(null) }
     var failed by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) {
+    var reload by remember { mutableStateOf(0) }
+    var adding by remember { mutableStateOf(false) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val app = context.applicationContext as chat.estuary.EstuaryApplication
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(reload) {
         try {
             packs = load().filter { pack -> pack.images.any { it.isSticker } }
         } catch (e: CoreException) {
@@ -302,20 +314,54 @@ fun StickerGrid(accountId: String, load: suspend () -> List<ImagePack>, onSend: 
             packs = emptyList()
         }
     }
+    val pick = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            adding = true
+            scope.launch {
+                try {
+                    addStickerFromUri(app, accountId, uri)
+                    reload++
+                } catch (e: CoreException) {
+                    android.widget.Toast.makeText(context, e.userMessage(), android.widget.Toast.LENGTH_LONG).show()
+                } catch (e: Exception) {
+                    android.widget.Toast.makeText(context, R.string.sticker_add_failed, android.widget.Toast.LENGTH_LONG).show()
+                } finally {
+                    adding = false
+                }
+            }
+        }
+    }
+    val addButton: @Composable () -> Unit = {
+        androidx.compose.material3.AssistChip(
+            onClick = {
+                pick.launch(
+                    androidx.activity.result.PickVisualMediaRequest(
+                        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly,
+                    ),
+                )
+            },
+            enabled = !adding,
+            label = { Text(stringResource(if (adding) R.string.sticker_adding else R.string.sticker_add)) },
+            leadingIcon = { Icon(Icons.Default.Add, null) },
+        )
+    }
     var selected by remember { mutableStateOf(0) }
     val list = packs
     when {
         list == null -> Box(Modifier.fillMaxWidth().height(240.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-        list.isEmpty() -> Text(
-            failed ?: stringResource(R.string.stickers_none),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(24.dp),
-        )
+        list.isEmpty() -> Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(failed ?: stringResource(R.string.stickers_none), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            addButton()
+        }
         else -> Column(Modifier.heightIn(max = 480.dp)) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
             ) {
+                addButton()
                 list.forEachIndexed { index, pack ->
                     FilterChip(selected = index == selected, onClick = { selected = index }, label = { Text(pack.name, maxLines = 1) })
                 }

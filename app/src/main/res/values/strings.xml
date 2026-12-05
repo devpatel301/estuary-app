@@ -109,12 +109,20 @@
     <string name="message_link_copied">Link copied</string>
     <string name="profile_mention">Mention</string>
     <string name="profile_copied">Copied</string>
+    <!-- Profile sheet: the chats shared with the person (count). -->
+    <string name="profile_common_groups">%1$d groups in common</string>
+    <string name="profile_common_rooms">%1$d rooms in common</string>
     <string name="profile_copy_id">Copy ID</string>
     <string name="profile_copy_number">Copy number</string>
     <string name="profile_block_title">Block %s?</string>
     <string name="search_in_chat">Search in this chat</string>
     <string name="search_none">No messages found</string>
-    <string name="stickers_none">No stickers yet. Matrix image packs (from your account or this room) show up here.</string>
+    <string name="stickers_none">No stickers yet. Add pictures of your own, or use Matrix image packs (from your account or this room).</string>
+    <string name="sticker_add">Add</string>
+    <string name="sticker_adding">Adding…</string>
+    <string name="sticker_add_failed">That picture can\'t be made a sticker</string>
+    <string name="sticker_save">Save as sticker</string>
+    <string name="sticker_saved">Added to your stickers</string>
     <string name="attach_stickers">Stickers</string>
     <string name="message_reply_privately">Reply privately</string>
     <string name="message_star">Star</string>
@@ -331,7 +339,9 @@
     <string name="composer_placeholder">Message</string>
     <string name="composer_send">Send</string>
     <string name="timeline_open_bubble">Open as bubble</string>
-    <string name="bubble_needs_approval">To let this chat float as a bubble, tap the bubble button on its notification.</string>
+    <string name="bubble_needs_approval">To let this chat float as a bubble, tap the bubble button on the notification that just came in.</string>
+    <!-- On the chat's notification after "Open as bubble", until Android allows it to bubble. -->
+    <string name="bubble_tap_button">Tap the bubble button at the bottom left of this notification to open the chat as a bubble.</string>
     <string name="bubble_account_gone">The account of this chat is no longer signed in.</string>
 
     <!-- Notifications -->
@@ -392,6 +402,7 @@
 
     <!-- Room/member state changes -->
     <string name="state_joined">%1$s joined</string>
+    <string name="state_added">%1$s was added</string>
     <string name="state_left">%1$s left</string>
     <string name="state_invited">%1$s was invited</string>
     <string name="state_invitation_accepted">%1$s accepted the invitation</string>
@@ -405,6 +416,8 @@
     <string name="state_display_name_changed">%1$s is now %2$s</string>
     <string name="state_display_name_removed">%1$s removed their display name</string>
     <string name="state_avatar_changed">%1$s changed their avatar</string>
+    <string name="state_admin_added">%1$s is now an admin</string>
+    <string name="state_admin_removed">%1$s is no longer an admin</string>
     <string name="state_room_created">Chat created</string>
     <string name="state_room_name_changed">Chat renamed to %1$s</string>
     <string name="state_room_name_removed">Chat name removed</string>
@@ -608,6 +621,7 @@
     <string name="recording_release_cancel">Release to cancel</string>
     <string name="attach_gallery">Photos and videos</string>
     <string name="attach_camera">Camera</string>
+    <string name="attach_video">Record a video</string>
     <string name="attach_file">File</string>
     <string name="media_caption">Add a caption</string>
     <string name="media_prepare_failed">Couldn\'t prepare a file for sending</string>
@@ -633,6 +647,7 @@
     <string name="poll_multiple">Allow several answers</string>
     <string name="poll_show_results">Show votes before it ends</string>
     <string name="poll_send">Send</string>
+    <string name="poll_discard_draft">Discard draft</string>
     <plurals name="poll_voters">
         <item quantity="one">%d vote</item>
         <item quantity="other">%d votes</item>

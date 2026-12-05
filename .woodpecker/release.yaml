@@ -88,6 +88,12 @@ steps:
           echo "The APK isn't signed with the release key (certificate $$CERT)" >&2
           exit 1
         fi
+      # Android must be able to load every class: R8 once made one it refuses, and 0.3.0
+      # crashed at start (ci/check-apk.py).
+      - rm -rf build/apk-check && mkdir -p build/apk-check
+      - unzip -q "$$APK" 'classes*.dex' -d build/apk-check
+      - for dex in build/apk-check/classes*.dex; do "$$BUILD_TOOLS/dexdump" "$$dex" > "$${dex%.dex}.txt"; done
+      - python3 ci/check-apk.py build/apk-check/classes*.txt
       - mkdir -p dist
       - cp "$$APK" "dist/Estuary-$$VERSION.apk"
       - cp "changelog/$$VERSION.md" dist/notes.md
@@ -105,8 +111,9 @@ steps:
       note: dist/notes.md
       file_exists: overwrite
 
-  # The app's update check: upload the APK and its notes to Estuary's server, then publish them
-  # (the server checks the APK it received has the SHA-256 computed here).
+  # The app's update check: upload the APK, patches from earlier releases and its notes to
+  # Estuary's server, then publish them (the server checks the APK it received has the SHA-256
+  # computed here).
   - name: publish
     image: alpine:3.22
     environment:
@@ -114,15 +121,38 @@ steps:
       SERVER_TOKEN:
         from_secret: estuary_server_token
     commands:
-      - apk add --no-cache curl
+      - apk add --no-cache curl jq zstd
       - VERSION="$${CI_COMMIT_TAG#v}"
       - CODE="$$(sed -n 's/^ *versionCode = \([0-9]*\).*/\1/p' app/build.gradle.kts | head -n 1)"
       - APK="dist/Estuary-$$VERSION.apk"
       - SHA="$$(sha256sum "$$APK" | cut -d ' ' -f 1)"
+      # The two newest published releases, to make patches from (before this upload unlists a
+      # re-uploaded version).
+      - curl -fsS --retry 3 "$$SERVER/api/v1/latest" | jq -c ".releases[] | select(.code < $$CODE)" | head -n 2 > earlier.jsonl
       - |
         curl -fsS --retry 3 -X PUT "$$SERVER/api/v1/releases/$$VERSION/apk" \
           -H "Authorization: Bearer $$SERVER_TOKEN" -H "X-Version-Code: $$CODE" \
           -H "Content-Type: application/vnd.android.package-archive" --data-binary "@$$APK"
+      # Incremental updates: a zstd patch from each of them to this APK, which phones running that
+      # release apply to their installed APK (the app checks the result's SHA-256 and falls back
+      # to the whole APK). Skipped when it saves little; a failed patch doesn't stop the release.
+      - |
+        APK_SIZE="$$(stat -c %s "$$APK")"
+        while read -r release; do
+          FROM="$$(echo "$$release" | jq -r .code)"
+          FROM_SHA="$$(echo "$$release" | jq -r .sha256)"
+          rm -f old.apk patch.zst
+          curl -fsS --retry 3 -o old.apk "$$(echo "$$release" | jq -r .url)" || continue
+          [ "$$(sha256sum old.apk | cut -d ' ' -f 1)" = "$$FROM_SHA" ] || continue
+          zstd -q -19 --long=28 --patch-from=old.apk "$$APK" -o patch.zst || continue
+          PATCH_SIZE="$$(stat -c %s patch.zst)"
+          echo "patch from versionCode $$FROM: $$PATCH_SIZE bytes (APK: $$APK_SIZE)"
+          [ "$$PATCH_SIZE" -lt "$$((APK_SIZE * 8 / 10))" ] || continue
+          curl -fsS --retry 3 -X PUT "$$SERVER/api/v1/releases/$$VERSION/patches/$$FROM" \
+            -H "Authorization: Bearer $$SERVER_TOKEN" -H "X-From-Sha256: $$FROM_SHA" \
+            -H "Content-Type: application/zstd" --data-binary "@patch.zst" || true
+        done < earlier.jsonl
+        rm -f old.apk patch.zst earlier.jsonl
       - |
         curl -fsS --retry 3 -X PUT "$$SERVER/api/v1/releases/$$VERSION/notes" \
           -H "Authorization: Bearer $$SERVER_TOKEN" -H "Content-Type: text/markdown" \

@@ -201,6 +201,7 @@ impl ChatTimeline {
     pub async fn send_private_reply(
         &self,
         body: String,
+        mentions: Vec<Mention>,
         from_chat: String,
         event_id: String,
     ) -> Result<(), CoreError> {
@@ -209,7 +210,12 @@ impl ChatTimeline {
             return Err(CoreError::invalid_argument("nothing to send"));
         }
         let inner = self.inner.clone();
-        runtime::run(async move { inner.send_private_reply(body, from_chat, event_id).await }).await
+        runtime::run(async move {
+            inner
+                .send_private_reply(body, mentions, from_chat, event_id)
+                .await
+        })
+        .await
     }
 
     /// Image packs usable here (Matrix custom stickers and emoji).

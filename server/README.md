@@ -62,6 +62,7 @@ The login is one user. The password and a recovery key are stored only as scrypt
 | `DELETE /api/v1/installs/:id` | the app, on opt-out | Deletes the report. |
 | `GET /download/:version/Estuary-:version.apk` | anyone | The APK. |
 | `PUT /api/v1/releases/:version/apk` | `UPLOAD_TOKEN` | Uploads the APK (CI). Needs the header `X-Version-Code`. |
+| `PUT /api/v1/releases/:version/patches/:from` | `UPLOAD_TOKEN` | Uploads a zstd patch from the APK of versionCode `:from` (CI, before publishing). Needs the header `X-From-Sha256`: that APK's SHA-256. Listed with the release as `patches`; uploading the APK again drops them. |
 | `PUT /api/v1/releases/:version/notes` | `UPLOAD_TOKEN` | Uploads what's new, in Markdown (CI). |
 | `POST /api/v1/releases/:version/publish` | `UPLOAD_TOKEN` | Publishes the release (CI). Send `{"sha256": …}`; the APK on the server must have that hash. |
 

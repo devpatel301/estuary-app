@@ -25,6 +25,17 @@ export interface ReleaseRow {
   notes: string;
   /** Date it was published; `null` while CI is still uploading it. */
   published: string | null;
+  /** Patches from earlier releases' APKs to this one (smaller downloads). */
+  patches?: PatchRow[];
+}
+
+/** A zstd patch (`zstd --patch-from`) from the APK of release `from` (whose SHA-256 is `fromSha256`). */
+export interface PatchRow {
+  from: number;
+  fromSha256: string;
+  file: string;
+  size: number;
+  sha256: string;
 }
 
 interface Saved {

@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
@@ -98,8 +99,9 @@ data class InboxUiState(
     val respondingInvites: Set<ChatRef> = emptySet(),
 )
 
+/** [favouritesFirst]: Settings › Preferences › Chats › Favourites at the top. */
 @OptIn(ExperimentalCoroutinesApi::class)
-class InboxViewModel(private val holder: CoreHolder) : ViewModel() {
+class InboxViewModel(private val holder: CoreHolder, favouritesFirst: Flow<Boolean>) : ViewModel() {
 
     private val filters = MutableStateFlow<List<ChatFilter>>(emptyList())
     private val account = MutableStateFlow<String?>(null)
@@ -109,8 +111,8 @@ class InboxViewModel(private val holder: CoreHolder) : ViewModel() {
 
     /** The core filters and pages the inbox; a new query or limit is a new subscription. */
     private val page: Flow<InboxPage?> =
-        combine(filters, limit, account) { filters, limit, account ->
-            filters.toSet().toQuery().copy(accountId = account) to limit
+        combine(filters, limit, account, favouritesFirst.distinctUntilChanged()) { filters, limit, account, pinned ->
+            filters.toSet().toQuery().copy(accountId = account, favouritesFirst = pinned) to limit
         }
             .flatMapLatest { (query, limit) -> flow<InboxPage?> { emitAll(holder.get().inboxFlow(query, limit)) } }
             .onStart { emit(null) }

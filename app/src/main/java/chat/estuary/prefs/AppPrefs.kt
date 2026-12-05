@@ -76,7 +76,7 @@ data class AppPrefs(
     val enterSends: Boolean = false,
     /** Swiping a message to the left replies to it. */
     val swipeToReply: Boolean = true,
-    /** Matrix: joins, leaves, name changes and other room events in the timeline. */
+    /** Joins, leaves, name changes and other room and group events in the timeline. */
     val showRoomEvents: Boolean = true,
     /** A message of only a few emoji shows them large. */
     val largeEmoji: Boolean = true,
@@ -132,6 +132,8 @@ data class AppPrefs(
     val swipeRight: SwipeAction = SwipeAction.ReadUnread,
     /** Swiping a chat to the left (towards the start). */
     val swipeLeft: SwipeAction = SwipeAction.Archive,
+    /** Favourites (Matrix tag / WhatsApp pin) stay at the top of the Chats list. */
+    val pinFavourites: Boolean = true,
     /** Chats in a space (Matrix) or community (WhatsApp) show it in the chat list, like WhatsApp. */
     val showChatSpace: Boolean = true,
     /**
@@ -237,6 +239,7 @@ class AppPrefsStore(context: Context) {
                 ?.let { name -> SwipeAction.entries.firstOrNull { it.name == name } } ?: defaults.swipeRight,
             swipeLeft = stored.getString("swipe_left", null)
                 ?.let { name -> SwipeAction.entries.firstOrNull { it.name == name } } ?: defaults.swipeLeft,
+            pinFavourites = bool("pin_favourites", defaults.pinFavourites),
             showChatSpace = bool("show_chat_space", defaults.showChatSpace),
             groupSpaceChats = bool("group_space_chats", defaults.groupSpaceChats),
             spaceGrouping = stored.getStringSet("grouped_spaces", null).orEmpty().associateWith { true } +
@@ -273,6 +276,7 @@ class AppPrefsStore(context: Context) {
         putString("start_tab", p.startTab.name)
         putString("swipe_right", p.swipeRight.name)
         putString("swipe_left", p.swipeLeft.name)
+        putBoolean("pin_favourites", p.pinFavourites)
         putBoolean("show_chat_space", p.showChatSpace)
         putBoolean("group_space_chats", p.groupSpaceChats)
         putStringSet("grouped_spaces", p.spaceGrouping.filterValues { it }.keys.toSet())

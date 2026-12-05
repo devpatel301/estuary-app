@@ -238,7 +238,10 @@ pub(crate) fn quote_text(body: &StoredBody) -> String {
             .and_then(|c| c.name.clone())
             .map_or_else(|| "Contact".to_owned(), |n| format!("Contact: {n}")),
         StoredBody::ViewOnce { kind, .. } => super::view_once::label(*kind).to_owned(),
-        StoredBody::Pending | StoredBody::Revoked | StoredBody::Unsupported { .. } => String::new(),
+        StoredBody::Pending
+        | StoredBody::Revoked
+        | StoredBody::Unsupported { .. }
+        | StoredBody::Group { .. } => String::new(),
     }
 }
 
@@ -385,6 +388,14 @@ pub(crate) fn body(message: &wa::Message) -> Option<StoredBody> {
             });
         }
     }
+    // Payments (UPI): requests, sent payments and split bills, as formatted text.
+    if let Some(text) = super::payments::text(base) {
+        return Some(StoredBody::Text {
+            text,
+            preview: None,
+            mentions,
+        });
+    }
     // Business, interactive and event messages, as formatted text.
     if let Some(text) = super::rich::text(base) {
         return Some(StoredBody::Text {
@@ -401,7 +412,9 @@ pub(crate) fn body(message: &wa::Message) -> Option<StoredBody> {
 }
 
 fn unsupported_kind(message: &wa::Message) -> Option<&'static str> {
-    let checks: [(&str, bool); 9] = [
+    // Albums aren't here: WhatsApp sends an album's photos as messages of their own, after a
+    // header that has nothing to show.
+    let checks: [(&str, bool); 8] = [
         ("call", message.call.is_set()),
         ("group_invite", message.group_invite_message.is_set()),
         ("event", message.event_message.is_set()),
@@ -410,7 +423,6 @@ fn unsupported_kind(message: &wa::Message) -> Option<&'static str> {
         ("template", message.template_message.is_set()),
         ("product", message.product_message.is_set()),
         ("order", message.order_message.is_set()),
-        ("album", message.album_message.is_set()),
     ];
     checks.iter().find(|(_, set)| *set).map(|(name, _)| *name)
 }
@@ -518,6 +530,10 @@ pub(crate) fn message_body(body: &StoredBody, at: Option<(&str, &str)>) -> Messa
         StoredBody::Revoked => MessageBody::Redacted,
         StoredBody::Unsupported { kind } => MessageBody::Unsupported {
             event_type: kind.clone(),
+        },
+        // Shown as room events (timeline), never as a message.
+        StoredBody::Group { .. } => MessageBody::Unsupported {
+            event_type: "group".to_owned(),
         },
     }
 }

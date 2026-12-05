@@ -21,6 +21,8 @@ data class Release(
     val notes: String,
     /** `YYYY-MM-DD`. */
     val published: String,
+    /** Smaller downloads: patches to this release from earlier ones' APKs. */
+    val patches: List<Patch> = emptyList(),
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("version", version)
@@ -30,6 +32,7 @@ data class Release(
         .put("url", url)
         .put("notes", notes)
         .put("published", published)
+        .put("patches", JSONArray().apply { patches.forEach { put(it.toJson()) } })
 
     companion object {
         fun fromJson(json: JSONObject) = Release(
@@ -40,10 +43,42 @@ data class Release(
             url = json.getString("url"),
             notes = json.optString("notes"),
             published = json.optString("published"),
+            patches = json.optJSONArray("patches")?.let { array ->
+                (0 until array.length()).mapNotNull { runCatching { Patch.fromJson(array.getJSONObject(it)) }.getOrNull() }
+            }.orEmpty(),
         )
 
         fun listFromJson(array: JSONArray?): List<Release> =
             if (array == null) emptyList() else (0 until array.length()).map { fromJson(array.getJSONObject(it)) }
+    }
+}
+
+/**
+ * A zstd patch (`zstd --patch-from`) that turns the APK of release [fromCode] into this one: for
+ * a phone whose installed APK has SHA-256 [fromSha256] (the published one, not a local build).
+ */
+data class Patch(
+    val fromCode: Int,
+    val fromSha256: String,
+    val size: Long,
+    val sha256: String,
+    val url: String,
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("from_code", fromCode)
+        .put("from_sha256", fromSha256)
+        .put("size", size)
+        .put("sha256", sha256)
+        .put("url", url)
+
+    companion object {
+        fun fromJson(json: JSONObject) = Patch(
+            fromCode = json.getInt("from_code"),
+            fromSha256 = json.getString("from_sha256"),
+            size = json.getLong("size"),
+            sha256 = json.getString("sha256"),
+            url = json.getString("url"),
+        )
     }
 }
 

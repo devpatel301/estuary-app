@@ -50,6 +50,7 @@ import chat.estuary.ui.inbox.InboxViewModel
 import chat.estuary.ui.create.ShareLinkSheet
 import chat.estuary.ui.search.SearchTab
 import chat.estuary.ui.spaces.SpacesTab
+import kotlinx.coroutines.flow.map
 
 /**
  * The list pane of the app: Chats, Spaces and Search tabs under a floating tab bar, whose New
@@ -72,9 +73,9 @@ fun HomeScreen(
     onOpenChatInfo: ((ChatRef) -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val inbox = coreViewModel { InboxViewModel(it) }
-    val inboxState by inbox.state.collectAsStateWithLifecycle()
     val app = context.applicationContext as EstuaryApplication
+    val inbox = coreViewModel { InboxViewModel(it, app.prefs.prefs.map { prefs -> prefs.pinFavourites }) }
+    val inboxState by inbox.state.collectAsStateWithLifecycle()
     val core by produceState<EstuaryCore?>(null) { value = app.core.get() }
     // The tab the app opens on (Settings › Preferences › Start-up); back leads to it.
     val prefs by app.prefs.prefs.collectAsStateWithLifecycle()

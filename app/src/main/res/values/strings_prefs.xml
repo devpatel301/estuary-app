@@ -15,7 +15,7 @@
     <string name="prefs_swipe_reply">Swipe to reply</string>
     <string name="prefs_swipe_reply_summary">Swipe a message to the left to reply to it</string>
     <string name="prefs_room_events">Show room events</string>
-    <string name="prefs_room_events_summary">Matrix: show joins, leaves, name changes and other room events in chats</string>
+    <string name="prefs_room_events_summary">Show who joins, leaves or is added, name changes and other group events in chats</string>
     <string name="prefs_large_emoji">Large emoji</string>
     <string name="prefs_large_emoji_summary">A message of only a few emoji shows them big, without a bubble</string>
     <string name="prefs_mark_forwarded">Mark forwarded messages</string>
@@ -97,6 +97,8 @@
     <string name="prefs_wallpaper_preview_mine">Wow, lovely 😍</string>
     <string name="prefs_wallpaper_failed">Couldn\'t use that picture</string>
     <string name="prefs_jump_to_unread">Open at first unread message</string>
+    <string name="prefs_pin_favourites">Favourites at the top</string>
+    <string name="prefs_pin_favourites_summary">Favourite chats (pinned on WhatsApp) stay above the others in Chats</string>
     <string name="prefs_jump_to_unread_summary">Chats with new messages open where you left off, instead of at the newest message</string>
     <string name="prefs_show_chat_space">Show spaces in the chat list</string>
     <string name="prefs_reaction_notifications">Reactions</string>

@@ -346,6 +346,74 @@ pub(super) async fn stop_live_location(room: &Room) -> Result<(), CoreError> {
 
 // --- Image packs -------------------------------------------------------------------------------
 
+/// An image of a pack without a usage is an emoji up to this size (pixels), else a sticker.
+const MAX_EMOJI_SIDE: u32 = 128;
+
+/// The user's own image pack (account data), where "Save as sticker" adds images.
+const USER_PACK: &str = "im.ponies.user_emotes";
+
+/// Adds a sticker to the user's own pack (`im.ponies.user_emotes`, as Extera and FluffyChat
+/// keep it): `url` is an `mxc://` image, `name` its shortcode (made unique in the pack). Returns
+/// the shortcode it got. Other fields of the pack, from other clients, are kept as they are.
+pub(super) async fn add_sticker(
+    client: &Client,
+    url: &str,
+    name: &str,
+    info: Option<serde_json::Value>,
+) -> Result<String, CoreError> {
+    if !url.starts_with("mxc://") {
+        return Err(CoreError::invalid_argument("not a Matrix image"));
+    }
+    let kind = GlobalAccountDataEventType::from(USER_PACK);
+    let current = client
+        .account()
+        .fetch_account_data(kind.clone())
+        .await
+        .map_err(failed("cannot load your stickers"))?;
+    let mut pack: serde_json::Map<String, serde_json::Value> = current
+        .and_then(|raw| serde_json::from_str(raw.json().get()).ok())
+        .unwrap_or_default();
+    let images = pack
+        .entry("images")
+        .or_insert_with(|| serde_json::Value::Object(Default::default()));
+    let serde_json::Value::Object(images) = images else {
+        return Err(CoreError::storage("your sticker pack can't be read"));
+    };
+    // A shortcode of letters, digits, "-" and "_", unique in the pack.
+    let base: String = name
+        .trim()
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' })
+        .collect::<String>()
+        .trim_matches('_')
+        .chars()
+        .take(32)
+        .collect();
+    let base = if base.is_empty() { "sticker".to_owned() } else { base };
+    let mut shortcode = base.clone();
+    let mut n = 2;
+    while images.contains_key(&shortcode) {
+        shortcode = format!("{base}_{n}");
+        n += 1;
+    }
+    let mut image = serde_json::Map::new();
+    image.insert("url".into(), url.into());
+    image.insert("body".into(), name.trim().into());
+    image.insert("usage".into(), serde_json::json!(["sticker"]));
+    if let Some(info) = info {
+        image.insert("info".into(), info);
+    }
+    images.insert(shortcode.clone(), serde_json::Value::Object(image));
+    let raw = serde_json::value::to_raw_value(&pack)
+        .map_err(|e| CoreError::storage(format!("cannot save your stickers: {e}")))?;
+    client
+        .account()
+        .set_account_data_raw(kind, matrix_sdk::ruma::serde::Raw::from_json(raw))
+        .await
+        .map_err(failed("cannot save your stickers"))?;
+    Ok(shortcode)
+}
+
 #[derive(Deserialize, Default)]
 struct RawPack {
     #[serde(default)]
@@ -450,8 +518,21 @@ fn to_pack(id: String, fallback_name: String, raw: RawPack) -> ImagePack {
             } else {
                 &image.usage
             };
-            let either = usage.is_empty();
             let info = image.info;
+            // Without a usage the spec says "both", which showed every such image twice (stickers
+            // and custom emoji): small ones count as emoji, the rest as stickers.
+            let small = info
+                .as_ref()
+                .and_then(|i| i.w.max(i.h))
+                .is_some_and(|side| side <= MAX_EMOJI_SIDE);
+            let (is_sticker, is_emoticon) = if usage.is_empty() {
+                (!small, small)
+            } else {
+                (
+                    usage.iter().any(|u| u == "sticker"),
+                    usage.iter().any(|u| u == "emoticon"),
+                )
+            };
             PackImage {
                 shortcode,
                 url: image.url,
@@ -460,8 +541,8 @@ fn to_pack(id: String, fallback_name: String, raw: RawPack) -> ImagePack {
                 width: info.as_ref().and_then(|i| i.w),
                 height: info.as_ref().and_then(|i| i.h),
                 size: info.as_ref().and_then(|i| i.size),
-                is_sticker: either || usage.iter().any(|u| u == "sticker"),
-                is_emoticon: either || usage.iter().any(|u| u == "emoticon"),
+                is_sticker,
+                is_emoticon,
             }
         })
         .collect();

@@ -30,8 +30,9 @@ android {
         applicationId = "chat.estuary"
         minSdk = 31
         targetSdk = 37
-        versionCode = 4
-        versionName = "0.3.0"
+        // 5 was the 0.3.99 update test.
+        versionCode = 6
+        versionName = "0.3.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -101,6 +102,11 @@ run {
     }
 }
 
+// The Rust profile of release builds. A local release build can take a quicker one
+// (-Pestuary.rustProfile=dev reuses the debug build's core) to check release-only behaviour such as
+// R8; shipped APKs (CI) always use `release`.
+val releaseRustProfile = providers.gradleProperty("estuary.rustProfile").orElse("release")
+
 androidComponents {
     val ndkDirectory = sdkComponents.ndkDirectory
 
@@ -115,7 +121,7 @@ androidComponents {
             sources.from(rustSources)
             cargoExecutable.set(rustCargo)
             cargoPackage.set("estuary-core")
-            cargoProfile.set(if (isRelease) "release" else "dev")
+            if (isRelease) cargoProfile.set(releaseRustProfile) else cargoProfile.set("dev")
             locked.set(isRelease)
             abis.set(rustAbiSelection)
             apiLevel.set(variant.minSdk.apiLevel)

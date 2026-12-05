@@ -18,6 +18,7 @@ mod security;
 mod space;
 mod task;
 mod timeline;
+mod updates;
 pub mod types;
 mod whatsapp_extra;
 mod whatsapp_link;
@@ -33,7 +34,8 @@ use futures_util::StreamExt;
 use tokio::{sync::OnceCell, time::MissedTickBehavior};
 
 use self::types::{
-    Account, AccountsListener, ChatRef, ChatSummary, DirectoryPage, InboxListener, InboxQuery,
+    Account, AccountsListener, ChatRef, ChatSummary, ChatTypingListener, DirectoryPage,
+    InboxListener, InboxQuery,
     MessageSearchPage, NewRoom, PersonResult, QrMatrix, SpaceListListener, WhatsAppLinkListener,
 };
 pub use estuary_base::api::OAuthClientConfig;
@@ -213,6 +215,35 @@ impl EstuaryCore {
         listener: Arc<dyn InboxListener>,
     ) -> Arc<TaskHandle> {
         TaskHandle::new(self.shared.inbox.subscribe(query, limit, listener))
+    }
+
+    /// Tells `listener` who's typing in any chat of any account, as it changes (the chat list's
+    /// "typing…").
+    pub fn subscribe_chat_typing(&self, listener: Arc<dyn ChatTypingListener>) -> Arc<TaskHandle> {
+        let registry = self.shared.accounts.clone();
+        TaskHandle::new(runtime::handle().spawn(async move {
+            let mut list = registry.subscribe();
+            loop {
+                let networks = list.borrow_and_update().clone();
+                let mut streams = futures_util::stream::select_all(networks.iter().map(|n| {
+                    let account = n.id().to_string();
+                    let kind = n.kind();
+                    n.chat_typing()
+                        .map(move |(id, names)| (account.clone(), kind, id, names))
+                }));
+                loop {
+                    tokio::select! {
+                        changed = list.changed() => {
+                            if changed.is_err() { return; }
+                            break;
+                        }
+                        Some((account_id, network, id, names)) = streams.next() => {
+                            listener.on_chat_typing(ChatRef { account_id, network, id }, names);
+                        }
+                    }
+                }
+            }
+        }))
     }
 
     /// Streams the spaces of all accounts (top-level ones first, by name).
@@ -665,6 +696,33 @@ impl EstuaryCore {
                 .get(&chat.account_id)?
                 .user_info(&chat.id, &user_id)
                 .await
+        })
+        .await
+    }
+
+    /// The group chats the user shares with person `user_id` of account `account_id` (Matrix
+    /// rooms, WhatsApp groups), as in the chat list, for their profile.
+    pub async fn common_chats(
+        &self,
+        account_id: String,
+        user_id: String,
+    ) -> Result<Vec<ChatSummary>, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            let ids = shared
+                .accounts
+                .get(&account_id)?
+                .common_chats(&user_id)
+                .await?;
+            if ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            let query = InboxQuery {
+                account_id: Some(account_id),
+                chat_ids: Some(ids),
+                ..Default::default()
+            };
+            Ok(shared.inbox.chats(query, 100).await?.chats)
         })
         .await
     }

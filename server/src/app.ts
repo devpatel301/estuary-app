@@ -54,6 +54,17 @@ export interface Release {
   notes: string;
   /** Publication date, `YYYY-MM-DD`. */
   published: string;
+  /** Patches from earlier releases (the app applies one to its installed APK). */
+  patches: Patch[];
+}
+
+/** A patch as the app sees it. */
+export interface Patch {
+  from_code: number;
+  from_sha256: string;
+  size: number;
+  sha256: string;
+  url: string;
 }
 
 const VERSION = /^\d{1,3}\.\d{1,3}(\.\d{1,3})?$/;
@@ -107,6 +118,37 @@ function param(req: Request, name: string): string {
 function field(req: Request, name: string): string {
   const value = (req.body as Record<string, unknown> | undefined)?.[name];
   return typeof value === 'string' ? value : '';
+}
+
+/**
+ * Streams an upload to `dir/file` (through a temporary name, so a broken upload leaves nothing),
+ * with its size and SHA-256.
+ */
+async function receive(req: Request, dir: string, file: string): Promise<{ size: number; sha256: string }> {
+  mkdirSync(dir, { recursive: true });
+  const partial = join(dir, `.upload-${randomUUID()}`);
+  const hash = createHash('sha256');
+  let size = 0;
+  const meter = new Transform({
+    transform(chunk: Buffer, _encoding: BufferEncoding, done: TransformCallback) {
+      size += chunk.length;
+      if (size > MAX_APK_BYTES) {
+        done(new HttpError(413, 'the upload is too large'));
+        return;
+      }
+      hash.update(chunk);
+      done(null, chunk);
+    },
+  });
+  try {
+    await pipeline(req, meter, createWriteStream(partial));
+    if (size === 0) throw new HttpError(400, 'empty upload');
+  } catch (error) {
+    rmSync(partial, { force: true });
+    throw error;
+  }
+  renameSync(partial, join(dir, file));
+  return { size, sha256: hash.digest('hex') };
 }
 
 function checkVersion(value: string): string {
@@ -172,6 +214,13 @@ export function createApp(config: Config) {
     url: `${config.publicUrl}/download/${row.version}/${row.file}?sha256=${row.sha256.slice(0, 16)}`,
     notes: row.notes,
     published: row.published ?? today(),
+    patches: (row.patches ?? []).map((patch) => ({
+      from_code: patch.from,
+      from_sha256: patch.fromSha256,
+      size: patch.size,
+      sha256: patch.sha256,
+      url: `${config.publicUrl}/download/${row.version}/${patch.file}?sha256=${patch.sha256.slice(0, 16)}`,
+    })),
   });
 
   const stats = (): Stats => {
@@ -294,9 +343,11 @@ export function createApp(config: Config) {
 
   app.get('/download/:version/:file', (req, res, next) => {
     const row = store.release(param(req, 'version'));
-    if (!row?.published || row.file !== param(req, 'file')) throw new HttpError(404, 'not found');
-    res.attachment(row.file);
-    res.sendFile(row.file, {
+    const file = param(req, 'file');
+    const known = row?.file === file || row?.patches?.some((patch) => patch.file === file);
+    if (!row?.published || !known) throw new HttpError(404, 'not found');
+    res.attachment(file);
+    res.sendFile(file, {
       root: join(releasesDir, row.version),
       headers: { 'Cache-Control': 'public, max-age=31536000, immutable' },
     }, (error) => {
@@ -321,33 +372,30 @@ export function createApp(config: Config) {
     const sameCode = store.releaseWithCode(code);
     if (sameCode && sameCode.version !== version) throw new HttpError(409, `versionCode ${code} belongs to ${sameCode.version}`);
     const dir = join(releasesDir, version);
-    mkdirSync(dir, { recursive: true });
     const file = `Estuary-${version}.apk`;
-    const partial = join(dir, `.upload-${randomUUID()}`);
-    const hash = createHash('sha256');
-    let size = 0;
-    const meter = new Transform({
-      transform(chunk: Buffer, _encoding: BufferEncoding, done: TransformCallback) {
-        size += chunk.length;
-        if (size > MAX_APK_BYTES) {
-          done(new HttpError(413, 'the APK is too large'));
-          return;
-        }
-        hash.update(chunk);
-        done(null, chunk);
-      },
-    });
-    try {
-      await pipeline(req, meter, createWriteStream(partial));
-      if (size === 0) throw new HttpError(400, 'empty upload');
-    } catch (error) {
-      rmSync(partial, { force: true });
-      throw error;
-    }
-    renameSync(partial, join(dir, file));
-    const sha256 = hash.digest('hex');
-    store.putRelease({ version, code, file, size, sha256, notes: store.release(version)?.notes ?? '', published: null });
+    const { size, sha256 } = await receive(req, dir, file);
+    // A new APK: patches to the old one don't make it.
+    store.putRelease({ version, code, file, size, sha256, notes: store.release(version)?.notes ?? '', published: null, patches: [] });
     res.json({ version, code, size, sha256 });
+  });
+
+  // Step 1b (optional): a patch from an earlier release's APK (`zstd --patch-from`), whose
+  // versionCode is in the path and SHA-256 in X-From-Sha256. Only before publishing.
+  app.put('/api/v1/releases/:version/patches/:from', uploader, async (req, res) => {
+    const version = checkVersion(param(req, 'version'));
+    const from = Number(param(req, 'from'));
+    const fromSha256 = (req.get('x-from-sha256') ?? '').toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(fromSha256)) throw new HttpError(400, 'X-From-Sha256 must be the SHA-256 of the earlier APK');
+    const row = store.release(version);
+    if (!row) throw new HttpError(404, 'upload the APK first');
+    if (row.published) throw new HttpError(409, `${version} is already published`);
+    if (!Number.isInteger(from) || from < 1 || from >= row.code) throw new HttpError(400, 'a patch comes from an earlier versionCode');
+    const file = `Estuary-${version}-from-${from}.zst`;
+    const { size, sha256 } = await receive(req, join(releasesDir, version), file);
+    const patches = (row.patches ?? []).filter((patch) => patch.from !== from);
+    patches.push({ from, fromSha256, file, size, sha256 });
+    store.putRelease({ ...store.release(version)!, patches });
+    res.json({ version, from, size, sha256 });
   });
 
   // Step 2: what's new (Markdown).

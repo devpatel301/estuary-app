@@ -69,6 +69,7 @@ import chat.estuary.core.ForwardSource
 import chat.estuary.core.InboxQuery
 import chat.estuary.core.MediaUpload
 import chat.estuary.core.Member
+import chat.estuary.core.Mention
 import chat.estuary.core.MessageBody
 import chat.estuary.core.PinnedMessage
 import chat.estuary.core.ThreadInfo
@@ -302,16 +303,56 @@ fun mentionQuery(text: String): String? {
     return query.takeIf { it.length <= 32 && it.none { c -> c == '\n' } && query.count { it == ' ' } <= 1 }
 }
 
-/** People matching the "@…" being typed, above the composer. */
+/**
+ * The mention of everyone in a group chat that matches the "@…" being typed: Matrix "@room",
+ * WhatsApp "@all" (it notifies everyone who hasn't muted it). `null` in direct chats or when it
+ * doesn't match.
+ */
+fun everyoneMention(query: String, whatsApp: Boolean, isDirect: Boolean): Mention? {
+    if (isDirect) return null
+    val word = if (whatsApp) "all" else "room"
+    val typed = query.lowercase()
+    val matches = word.startsWith(typed) || (typed.isNotEmpty() && "everyone".startsWith(typed))
+    return if (matches) Mention("@$word", "@$word") else null
+}
+
+/** People matching the "@…" being typed, above the composer; [everyone] first if it matches. */
 @Composable
-fun MentionSuggestions(members: List<Member>, accountId: String, onPick: (Member) -> Unit) {
-    if (members.isEmpty()) return
+fun MentionSuggestions(
+    members: List<Member>,
+    accountId: String,
+    onPick: (Member) -> Unit,
+    everyone: Mention? = null,
+    onPickEveryone: (Mention) -> Unit = {},
+) {
+    if (members.isEmpty() && everyone == null) return
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
     ) {
         LazyColumn(Modifier.heightIn(max = 220.dp)) {
+            if (everyone != null) {
+                item(key = "everyone") {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().clickable { onPickEveryone(everyone) }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        InitialsAvatar(everyone.text.removePrefix("@"), everyone.userId, size = 32.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text(everyone.text, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+                            Text(
+                                stringResource(R.string.mention_everyone),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
             items(members, key = { it.userId }) { member ->
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

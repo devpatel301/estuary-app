@@ -5,8 +5,9 @@
 //! phone-number JID or LID, and lists the JIDs in the message's context (`mentioned_jid`). A
 //! group mention (community announcements mention the community's groups) lists the group's
 //! JID and subject (`group_mentions`); the text has `@<group JID>` (as WhatsApp Web sends it),
-//! and `@<number part>` or `@<subject>` are recognised too. Both lists are stored with the
-//! message ([`StoredMentions`]). Messages stored before that have none: in them, `@<number>`
+//! and `@<number part>` or `@<subject>` are recognised too. "@all" mentions everyone in the
+//! group: the text has `@all` and the context `nonJidMentions` (1), listing nobody. All of it is
+//! stored with the message ([`StoredMentions`]). Messages stored before that have none: in them, `@<number>`
 //! of someone we know (or of one of our groups) counts as a mention.
 //!
 //! Mentions are named when a message is shown (timeline, chat list, notifications), from what
@@ -85,7 +86,56 @@ pub(crate) fn stored(context: Option<&wa::ContextInfo>) -> StoredMentions {
             })
         })
         .collect();
-    StoredMentions { people, groups }
+    StoredMentions {
+        people,
+        groups,
+        everyone: mentions_everyone(Some(context)),
+    }
+}
+
+/// The text is written "@all" and the context says it mentions everyone in the group
+/// (`nonJidMentions`, which WhatsApp sets instead of listing them).
+pub(crate) const EVERYONE: &str = "@all";
+
+/// `text` as sent, with the people the app's `mentions` stand for written as `@<number>`, and who
+/// it mentions: those people, and everyone if "@all" was picked and is in the text (groups only).
+pub(crate) fn outgoing(
+    text: String,
+    mentions: &[estuary_base::api::types::Mention],
+    group: bool,
+) -> (String, StoredMentions) {
+    let mut text = text;
+    let mut people = Vec::new();
+    let mut everyone = false;
+    for mention in mentions {
+        if mention.user_id == EVERYONE {
+            everyone = group && text.contains(EVERYONE);
+        } else if let Ok(jid) = mention.user_id.parse::<Jid>() {
+            text = text.replacen(&mention.text, &format!("@{}", jid.user), 1);
+            if !people.contains(&jid.to_string()) {
+                people.push(jid.to_string());
+            }
+        }
+    }
+    let mentions = StoredMentions {
+        people,
+        groups: Vec::new(),
+        everyone,
+    };
+    (text, mentions)
+}
+
+/// Puts who `mentions` lists in `context`.
+pub(crate) fn apply(context: &mut wa::ContextInfo, mentions: &StoredMentions) {
+    context.mentioned_jid = mentions.people.clone();
+    context.non_jid_mentions = mentions.everyone.then_some(1);
+}
+
+/// A message with `context` mentions everyone in its group.
+fn mentions_everyone(context: Option<&wa::ContextInfo>) -> bool {
+    context
+        .and_then(|context| context.non_jid_mentions)
+        .is_some_and(|n| n > 0)
 }
 
 /// The text of `body` that can mention someone (a text, a caption), and who it mentions.
@@ -184,6 +234,18 @@ pub(crate) struct MentionNames {
 impl MentionNames {
     fn is_empty(&self) -> bool {
         self.people.is_empty() && self.groups.is_empty()
+    }
+
+    /// How to show person `jid` (a phone-number JID or LID) by name: the name known for them,
+    /// else their phone number, else the id.
+    pub(crate) fn label_of(&self, jid: &str) -> String {
+        let user = jid.split('@').next().unwrap_or(jid);
+        let stored = StoredMentions {
+            people: vec![jid.to_owned()],
+            ..Default::default()
+        };
+        self.person(user, &stored)
+            .map_or_else(|| user.to_owned(), |shown| shown.name())
     }
 
     /// The person `@<digits>` mentions, if it is one (by what the message says or the store
@@ -394,8 +456,13 @@ pub(crate) struct Wanted {
 /// Who `bodies` may mention.
 pub(crate) fn wanted<'a>(bodies: impl IntoIterator<Item = &'a StoredBody>) -> Wanted {
     let mut wanted = Wanted::default();
-    for (text, stored) in bodies.into_iter().filter_map(text_of) {
-        candidates(text, stored, &mut wanted.people, &mut wanted.groups);
+    for body in bodies {
+        if let StoredBody::Group { event } = body {
+            // The people a group event is about, to name them.
+            wanted.people.extend(event.people().iter().cloned());
+        } else if let Some((text, stored)) = text_of(body) {
+            candidates(text, stored, &mut wanted.people, &mut wanted.groups);
+        }
     }
     for list in [&mut wanted.people, &mut wanted.groups] {
         list.sort_unstable();
@@ -483,6 +550,9 @@ const LEARN_LIMIT: usize = 16;
 impl WhatsAppNetwork {
     /// `message` mentions the user, by phone number or LID.
     pub(super) fn mentions_me(&self, message: &wa::Message) -> bool {
+        if mentions_everyone(rich::context_info(message.get_base_message())) {
+            return true;
+        }
         let mentioned = mentioned_users(message);
         if mentioned.is_empty() {
             return false;
@@ -598,7 +668,26 @@ mod tests {
                     subject: subject.map(Into::into),
                 })
                 .collect(),
+            everyone: false,
         }
+    }
+
+    #[test]
+    fn everyone_is_mentioned_without_a_list() {
+        let context = wa::ContextInfo {
+            non_jid_mentions: Some(1),
+            ..Default::default()
+        };
+        let all = stored(Some(&context));
+        assert!(all.everyone);
+        assert!(all.people.is_empty());
+        assert!(!all.is_empty());
+        assert!(!stored(Some(&wa::ContextInfo::default())).everyone);
+        // Kept with the message, and older rows (without it) read back as before.
+        let json = serde_json::to_string(&all).unwrap();
+        assert_eq!(json, r#"{"everyone":true}"#);
+        let old: StoredMentions = serde_json::from_str(r#"{"people":["1@s.whatsapp.net"]}"#).unwrap();
+        assert!(!old.everyone);
     }
 
     #[test]

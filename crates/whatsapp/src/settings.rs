@@ -110,6 +110,20 @@ impl WhatsAppNetwork {
             details.peer_id = Some(chat.to_owned());
             details.peer_blocked = client.blocking().is_blocked(&jid).await.ok();
             details.disappearing_seconds = Some(self.chat_timer_seconds(chat).await);
+            // Their About, where a group has its description (if their privacy lets us see it).
+            let wire = match self.store.phone_of(chat).await.ok().flatten() {
+                Some(digits) => format!("{digits}@s.whatsapp.net").parse().unwrap_or(jid),
+                None => jid,
+            };
+            details.topic = client
+                .contacts()
+                .get_user_info(std::slice::from_ref(&wire))
+                .await
+                .ok()
+                .and_then(|mut infos| infos.drain().next().map(|(_, info)| info))
+                .and_then(|info| info.status)
+                .map(|about| about.trim().to_owned())
+                .filter(|about| !about.is_empty());
             return Ok(details);
         }
         let meta = client

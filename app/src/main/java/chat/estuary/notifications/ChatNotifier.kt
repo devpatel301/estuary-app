@@ -119,7 +119,20 @@ class ChatNotifier(private val context: Context) {
             // "Selected conversations": only a conversation the user has bubbled before.
             else -> conversation?.conversationId != null && conversation.canBubble()
         }
-        return if (allowed) BubbleResult.Shown else BubbleResult.NeedsConversationApproval
+        if (allowed) return BubbleResult.Shown
+        // Android first wants the user to tap the bubble button on the chat's notification: show
+        // one now, saying so, instead of waiting for the next message.
+        val hintText = context.getString(R.string.bubble_tap_button)
+        val hint = NotificationLine(
+            text = hintText,
+            timestampMs = System.currentTimeMillis(),
+            senderName = context.getString(R.string.app_name),
+            senderId = APP_SENDER_KEY,
+            // Not a message: shown even with message text hidden.
+            hiddenText = hintText,
+        )
+        post(target, lines + hint, unreadCount = 0, openBubble = false, silent = false, chatIcon = chatIcon)
+        return BubbleResult.NeedsConversationApproval
     }
 
     private fun canPost(): Boolean =
@@ -151,7 +164,10 @@ class ChatNotifier(private val context: Context) {
             .build()
         val senders = shown.map { line ->
             line.senderName?.let { name ->
-                if (target.isDirect) {
+                if (line.senderId == APP_SENDER_KEY) {
+                    // Estuary itself (how to open the bubble), never the other person.
+                    Person.Builder().setName(name).setKey(APP_SENDER_KEY).setIcon(avatarIcon(name, APP_SENDER_KEY)).build()
+                } else if (target.isDirect) {
                     target.person(chatIcon)
                 } else {
                     Person.Builder()
@@ -276,5 +292,7 @@ class ChatNotifier(private val context: Context) {
         private const val CHANNEL_MESSAGES = "messages"
         private const val NOTIFICATION_ID = 1
         private const val SELF_KEY = "self"
+        /** The person key of lines written by Estuary itself. */
+        private const val APP_SENDER_KEY = "estuary"
     }
 }

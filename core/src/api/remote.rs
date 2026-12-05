@@ -77,6 +77,7 @@ estuary_base::__uniffi_remote_GalleryPage!();
 estuary_base::__uniffi_remote_ThreadSummary!();
 estuary_base::__uniffi_remote_ThreadPage!();
 estuary_base::__uniffi_remote_PackImage!();
+estuary_base::__uniffi_remote_StickerSource!();
 estuary_base::__uniffi_remote_ImagePack!();
 estuary_base::__uniffi_remote_ContactCard!();
 estuary_base::__uniffi_remote_MediaUpload!();

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -209,81 +210,124 @@ private fun PollVotesSheet(question: String, answers: List<PollAnswer>, onDismis
     }
 }
 
-/** Question, 2 to 12 answers, one or several choices; on Matrix also whether votes show while open. */
+/** A poll being written, kept while the app runs when its sheet is closed without sending. */
+private class PollDraft(val question: String, val answers: List<String>, val maxSelections: Int, val disclosed: Boolean)
+
+/** Unsent polls by chat ([CreatePollDialog]'s `draftKey`). */
+private val pollDrafts = java.util.concurrent.ConcurrentHashMap<String, PollDraft>()
+
+/**
+ * Question, 2 to 12 answers, one or several choices; on Matrix also whether votes show while
+ * open. A sheet from the bottom, like the app's other ones; closed without sending, what was
+ * written comes back next time in the same chat ([draftKey]) while the app runs.
+ */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun CreatePollDialog(
     canHideResults: Boolean,
     onDismiss: () -> Unit,
     onCreate: (question: String, answers: List<String>, maxSelections: Int, disclosed: Boolean) -> Unit,
+    draftKey: String? = null,
 ) {
-    var question by remember { mutableStateOf("") }
-    val answers = remember { mutableStateListOf("", "") }
-    var maxSelections by remember { mutableStateOf(1) }
-    var disclosed by remember { mutableStateOf(true) }
+    val draft = remember(draftKey) { draftKey?.let(pollDrafts::get) }
+    var question by remember { mutableStateOf(draft?.question.orEmpty()) }
+    val answers = remember { mutableStateListOf<String>().apply { addAll(draft?.answers ?: listOf("", "")) } }
+    var maxSelections by remember { mutableStateOf(draft?.maxSelections ?: 1) }
+    var disclosed by remember { mutableStateOf(draft?.disclosed ?: true) }
     val filled = answers.map { it.trim() }.filter { it.isNotEmpty() }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.poll_create)) },
-        text = {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
-            ) {
-                OutlinedTextField(
-                    value = question,
-                    onValueChange = { question = it },
-                    label = { Text(stringResource(R.string.poll_question)) },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                answers.forEachIndexed { i, answer ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
-                            value = answer,
-                            onValueChange = { answers[i] = it },
-                            label = { Text(stringResource(R.string.poll_answer, i + 1)) },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (answers.size > 2) {
-                            IconButton(onClick = { answers.removeAt(i) }) {
-                                Icon(Icons.Default.Close, stringResource(R.string.poll_remove_answer))
-                            }
+    fun close() {
+        if (draftKey != null) {
+            if (question.isBlank() && filled.isEmpty()) {
+                pollDrafts.remove(draftKey)
+            } else {
+                pollDrafts[draftKey] = PollDraft(question, answers.toList(), maxSelections, disclosed)
+            }
+        }
+        onDismiss()
+    }
+    androidx.compose.material3.ModalBottomSheet(
+        onDismissRequest = ::close,
+        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 16.dp),
+        ) {
+            Text(stringResource(R.string.poll_create), style = MaterialTheme.typography.titleLarge)
+            OutlinedTextField(
+                value = question,
+                onValueChange = { question = it },
+                label = { Text(stringResource(R.string.poll_question)) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            answers.forEachIndexed { i, answer ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = answer,
+                        onValueChange = { answers[i] = it },
+                        label = { Text(stringResource(R.string.poll_answer, i + 1)) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (answers.size > 2) {
+                        IconButton(onClick = { answers.removeAt(i) }) {
+                            Icon(Icons.Default.Close, stringResource(R.string.poll_remove_answer))
                         }
                     }
                 }
-                if (answers.size < 12) {
-                    TextButton(onClick = { answers.add("") }) {
-                        Icon(Icons.Default.Add, null)
-                        Text(stringResource(R.string.poll_add_answer))
-                    }
-                }
-                // How many answers one person may pick, 1 up to all of them.
-                val most = filled.size.coerceAtLeast(1)
-                val cap = maxSelections.coerceIn(1, most)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.poll_max_choices), modifier = Modifier.weight(1f))
-                    IconButton(onClick = { maxSelections = (cap - 1).coerceAtLeast(1) }, enabled = cap > 1) {
-                        Text("−", style = MaterialTheme.typography.titleLarge)
-                    }
-                    Text("$cap", style = MaterialTheme.typography.titleMedium)
-                    IconButton(onClick = { maxSelections = (cap + 1).coerceAtMost(most) }, enabled = cap < most) {
-                        Icon(Icons.Default.Add, null)
-                    }
-                }
-                if (canHideResults) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(stringResource(R.string.poll_show_results), modifier = Modifier.weight(1f))
-                        Switch(checked = disclosed, onCheckedChange = { disclosed = it })
-                    }
+            }
+            if (answers.size < 12) {
+                TextButton(onClick = { answers.add("") }) {
+                    Icon(Icons.Default.Add, null)
+                    Text(stringResource(R.string.poll_add_answer))
                 }
             }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = question.isNotBlank() && filled.size >= 2,
-                onClick = { onCreate(question.trim(), filled, maxSelections.coerceIn(1, filled.size), disclosed) },
-            ) { Text(stringResource(R.string.poll_send)) }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } },
-    )
+            // How many answers one person may pick, 1 up to all of them.
+            val most = filled.size.coerceAtLeast(1)
+            val cap = maxSelections.coerceIn(1, most)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.poll_max_choices), modifier = Modifier.weight(1f))
+                IconButton(onClick = { maxSelections = (cap - 1).coerceAtLeast(1) }, enabled = cap > 1) {
+                    Text("−", style = MaterialTheme.typography.titleLarge)
+                }
+                Text("$cap", style = MaterialTheme.typography.titleMedium)
+                IconButton(onClick = { maxSelections = (cap + 1).coerceAtMost(most) }, enabled = cap < most) {
+                    Icon(Icons.Default.Add, null)
+                }
+            }
+            if (canHideResults) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.poll_show_results), modifier = Modifier.weight(1f))
+                    Switch(checked = disclosed, onCheckedChange = { disclosed = it })
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                // Throws away what was written (and the kept draft), to start again.
+                if (question.isNotBlank() || filled.isNotEmpty()) {
+                    TextButton(onClick = {
+                        draftKey?.let(pollDrafts::remove)
+                        question = ""
+                        answers.clear()
+                        answers.addAll(listOf("", ""))
+                        maxSelections = 1
+                        disclosed = true
+                    }) { Text(stringResource(R.string.poll_discard_draft), color = MaterialTheme.colorScheme.error) }
+                }
+                androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+                TextButton(onClick = ::close) { Text(stringResource(R.string.action_cancel)) }
+                androidx.compose.material3.Button(
+                    enabled = question.isNotBlank() && filled.size >= 2,
+                    onClick = {
+                        draftKey?.let(pollDrafts::remove)
+                        onCreate(question.trim(), filled, maxSelections.coerceIn(1, filled.size), disclosed)
+                    },
+                ) { Text(stringResource(R.string.poll_send)) }
+            }
+        }
+    }
 }

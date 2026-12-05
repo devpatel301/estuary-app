@@ -147,8 +147,9 @@ sealed interface Route {
 }
 
 /** A back stack. Kept in a ViewModel so it survives configuration changes. */
-class NavViewModel(private val startRoute: Route) : ViewModel() {
-    val backStack = mutableStateListOf(startRoute)
+/** [then]: a screen on top of [startRoute] from the start (the share picker, when opened for a share). */
+class NavViewModel(private val startRoute: Route, then: Route? = null) : ViewModel() {
+    val backStack = mutableStateListOf(*listOfNotNull(startRoute, then).toTypedArray())
 
     /** Back to the start, e.g. when the navigation graph is shown again later. */
     fun reset() {
@@ -200,8 +201,8 @@ class NavViewModel(private val startRoute: Route) : ViewModel() {
  * account), so coming back never lands on a stale screen.
  */
 @Composable
-private fun rememberNav(key: String, startRoute: Route): NavViewModel {
-    val nav: NavViewModel = viewModel(key = key) { NavViewModel(startRoute) }
+private fun rememberNav(key: String, startRoute: Route, then: () -> Route? = { null }): NavViewModel {
+    val nav: NavViewModel = viewModel(key = key) { NavViewModel(startRoute, then()) }
     val activity = LocalActivity.current
     DisposableEffect(nav) {
         onDispose { if (activity?.isChangingConfigurations != true) nav.reset() }
@@ -216,8 +217,18 @@ private fun rememberNav(key: String, startRoute: Route): NavViewModel {
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
 @Composable
 fun MainNavigation(modifier: Modifier = Modifier) {
-    val nav = rememberNav("nav:main", Route.Home)
     val app = LocalContext.current.applicationContext as EstuaryApplication
+    // Opened for a share from another app: the chat picker straight away, without drawing the
+    // chat list first.
+    val nav = rememberNav("nav:main", Route.Home) {
+        val share = app.shareRequests.value
+        if (share != null && share.target == null && app.consumeShare(share)) {
+            app.activeShare = share
+            Route.Share
+        } else {
+            null
+        }
+    }
 
     // Chats opened from notifications and conversation shortcuts.
     LaunchedEffect(nav) {

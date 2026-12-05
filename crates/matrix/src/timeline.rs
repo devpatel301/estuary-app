@@ -872,7 +872,10 @@ impl NetworkTimeline for MatrixTimeline {
                 AttachmentInfo, BaseAudioInfo, BaseFileInfo, BaseImageInfo, BaseVideoInfo,
                 Thumbnail,
             },
-            ruma::{UInt, events::room::message::TextMessageEventContent},
+            ruma::{
+                UInt,
+                events::room::message::{MessageType, TextMessageEventContent},
+            },
         };
         use matrix_sdk_ui::timeline::{AttachmentConfig, AttachmentSource};
 
@@ -935,7 +938,7 @@ impl NetworkTimeline for MatrixTimeline {
             Some(source) if upload.forwarded => self.forward_object(source).await,
             _ => None,
         };
-        let (caption, extra_content) = match forward {
+        let (caption, mentions, extra_content) = match forward {
             Some((object, _)) => {
                 let via = self.via(Some(&object));
                 let via: Vec<&str> = via.iter().map(String::as_str).collect();
@@ -944,21 +947,40 @@ impl NetworkTimeline for MatrixTimeline {
                 extra.insert(forward::KEY.to_owned(), serde_json::Value::Object(object));
                 (
                     Some(TextMessageEventContent::html(plain, html)),
+                    None,
                     Some(extra),
                 )
             }
-            None => (
-                upload
-                    .caption
-                    .filter(|c| !c.trim().is_empty())
-                    .map(TextMessageEventContent::markdown),
-                upload.forwarded.then(super::message_info::forwarded_marker),
-            ),
+            None => {
+                // Written like a text message: Markdown, with the people tagged linked.
+                let (caption, mentions) = match upload.caption.filter(|c| !c.trim().is_empty()) {
+                    Some(text) => {
+                        let content = super::outgoing::content(
+                            self.timeline.room(),
+                            &text,
+                            &upload.caption_mentions,
+                        )
+                        .await;
+                        let caption = match content.msgtype {
+                            MessageType::Text(text) => text,
+                            other => TextMessageEventContent::plain(other.body()),
+                        };
+                        (Some(caption), content.mentions)
+                    }
+                    None => (None, None),
+                };
+                (
+                    caption,
+                    mentions,
+                    upload.forwarded.then(super::message_info::forwarded_marker),
+                )
+            }
         };
         let config = AttachmentConfig {
             info: Some(info),
             thumbnail,
             caption,
+            mentions,
             in_reply_to,
             extra_content,
             ..Default::default()
@@ -1046,6 +1068,7 @@ impl NetworkTimeline for MatrixTimeline {
     async fn send_private_reply(
         &self,
         body: String,
+        mentions: Vec<estuary_base::api::types::Mention>,
         from_chat: String,
         event_id: String,
     ) -> Result<(), CoreError> {
@@ -1075,7 +1098,7 @@ impl NetworkTimeline for MatrixTimeline {
             event_id: target.to_string(),
             sender: sender.as_ref().map(ToString::to_string),
         };
-        let answer = super::outgoing::content(self.timeline.room(), &body, &[]).await;
+        let answer = super::outgoing::content(self.timeline.room(), &body, &mentions).await;
         let (text, html) = match &answer.msgtype {
             MessageType::Text(text) => (
                 text.body.clone(),

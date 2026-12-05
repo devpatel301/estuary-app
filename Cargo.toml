@@ -74,6 +74,9 @@ tracing-subscriber = { version = "=0.3.23", default-features = false, features =
 unicode-normalization = "=0.1.26"
 uniffi = "=0.33.0"
 zeroize = "=1.9.2"
+# Incremental updates: the app applies the server's zstd patches (`zstd --patch-from`) to its own APK
+# (core/src/api/updates.rs). BSD-3-Clause; libzstd BSD.
+zstd = { version = "=0.14.5", default-features = false }
 # estuary-ffi's derive macros (the versions uniffi's own macros already use; MIT OR Apache-2.0).
 proc-macro2 = "=1.0.107"
 quote = "=1.0.47"

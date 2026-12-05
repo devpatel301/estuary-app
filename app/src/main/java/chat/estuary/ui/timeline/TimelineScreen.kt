@@ -131,6 +131,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import chat.estuary.EstuaryApplication
+import chat.estuary.calls.WhatsAppCalls
 import chat.estuary.R
 import chat.estuary.core.ChatRef
 import chat.estuary.core.EventContent
@@ -159,6 +160,7 @@ import chat.estuary.media.VoiceRecorder
 import chat.estuary.service.LiveLocationService
 import chat.estuary.ui.media.MediaContent
 import chat.estuary.ui.media.MediaViewer
+import chat.estuary.ui.media.CaptionMentions
 import chat.estuary.ui.media.SendMediaDialog
 import chat.estuary.ui.media.ViewerItem
 import chat.estuary.ui.media.formatDuration
@@ -248,6 +250,7 @@ private fun TimelineContent(
                 creatingPoll = false
                 viewModel.sendPoll(question, answers, maxSelections, disclosed)
             },
+            draftKey = "${chat.accountId}/${chat.id}",
         )
     }
     var picked by remember { mutableStateOf<List<android.net.Uri>?>(null) }
@@ -337,16 +340,29 @@ private fun TimelineContent(
     val takePicture = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.TakePicture(),
     ) { ok -> if (ok) cameraUri?.let { picked = listOf(it) } }
+    val takeVideo = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CaptureVideo(),
+    ) { ok -> if (ok) cameraUri?.let { picked = listOf(it) } }
+    // The camera app takes a photo or records a video into a file of ours.
+    var cameraVideo by remember { mutableStateOf(false) }
     val openCamera = {
-        val file = java.io.File(context.cacheDir, "core/outgoing/camera_${System.currentTimeMillis()}.jpg")
+        val video = cameraVideo
+        val name = if (video) "camera_${System.currentTimeMillis()}.mp4" else "camera_${System.currentTimeMillis()}.jpg"
+        val file = java.io.File(context.cacheDir, "core/outgoing/$name")
         file.parentFile?.mkdirs()
         val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", file)
         cameraUri = uri
-        takePicture.launch(uri)
+        if (video) takeVideo.launch(uri) else takePicture.launch(uri)
     }
     val cameraPermission = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
     ) { granted -> if (granted) openCamera() }
+    val startCamera = { video: Boolean ->
+        cameraVideo = video
+        val granted = androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (granted) openCamera() else cameraPermission.launch(android.Manifest.permission.CAMERA)
+    }
     if (attaching) {
         AttachSheet(
             onDismiss = { attaching = false },
@@ -357,11 +373,8 @@ private fun TimelineContent(
                     ),
                 )
             },
-            onCamera = {
-                val granted = androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) ==
-                    android.content.pm.PackageManager.PERMISSION_GRANTED
-                if (granted) openCamera() else cameraPermission.launch(android.Manifest.permission.CAMERA)
-            },
+            onCamera = { startCamera(false) },
+            onVideo = { startCamera(true) },
             onFile = { pickFiles.launch(arrayOf("*/*")) },
             onPoll = { creatingPoll = true },
             onLocation = {
@@ -391,6 +404,7 @@ private fun TimelineContent(
         SendMediaDialog(
             uris = uris,
             caption = pickedCaption,
+            mentionsIn = CaptionMentions(chat.accountId, viewModel::members, chat.network == NetworkKind.WHATS_APP, isDirect),
             onDismiss = {
                 picked = null
                 pickedCaption = null
@@ -896,6 +910,15 @@ private fun TimelineList(
                             looks = looks,
                         )
                     }
+                    is TimelineRow.Gallery -> GalleryRow(
+                        row = row,
+                        accountId = chat.accountId,
+                        onOpen = { event, item ->
+                            viewerFrom = event
+                            viewer = item
+                        },
+                        onLongPress = { actionsFor = it },
+                    )
                     is TimelineRow.Notice -> CenteredNote(stateChangeText(row.change), chip = looks.onWallpaper)
                     is TimelineRow.DateDivider -> DateChip(formatDateDivider(row.timestampMs))
                     is TimelineRow.ReadMarker -> ReadMarker()
@@ -1368,12 +1391,28 @@ private fun BubbleBody(
         is MessageBody.Redacted,
         is MessageBody.UnableToDecrypt,
         is MessageBody.Unsupported,
-        -> Text(
-            messageBodyText(body),
-            style = MaterialTheme.typography.bodyMedium,
-            fontStyle = FontStyle.Italic,
-            color = muted,
-        )
+        -> {
+            // A WhatsApp view-once message that opens on the phone only: tapping opens WhatsApp.
+            val chat = LocalBubbleExtras.current?.chat
+            val inWhatsApp = chat != null && (body as? MessageBody.Unsupported)?.eventType == "view_once_unavailable"
+            val context = LocalContext.current
+            Text(
+                messageBodyText(body),
+                style = MaterialTheme.typography.bodyMedium,
+                fontStyle = FontStyle.Italic,
+                color = if (inWhatsApp) MaterialTheme.colorScheme.primary else muted,
+                modifier = if (inWhatsApp && chat != null) {
+                    Modifier.clickable {
+                        val app = context.applicationContext as EstuaryApplication
+                        app.appScope.launch {
+                            WhatsAppCalls.openChat(app, context, chat, isGroup = chat.id.endsWith("@g.us"))
+                        }
+                    }
+                } else {
+                    Modifier
+                },
+            )
+        }
         is MessageBody.Media -> MediaContent(body, accountId, onOpenMedia, received)
         is MessageBody.Location -> LocationContent(body)
         is MessageBody.Contact -> ContactContent(body, accountId)
@@ -1705,13 +1744,23 @@ private fun Composer(
                 modifier = Modifier.padding(start = 12.dp, bottom = 4.dp),
             )
         }
-        if (suggestions.isNotEmpty() && mentionQuery != null) {
-            MentionSuggestions(suggestions, accountId) { member ->
-                val label = "@" + member.name
-                setText(text.substring(0, text.lastIndexOf('@')) + label + " ")
-                mentions += Mention(member.userId, label)
-                suggestions = emptyList()
-            }
+        if (mentionQuery != null) {
+            MentionSuggestions(
+                members = suggestions,
+                accountId = accountId,
+                onPick = { member ->
+                    val label = "@" + member.name
+                    setText(text.substring(0, text.lastIndexOf('@')) + label + " ")
+                    mentions += Mention(member.userId, label)
+                    suggestions = emptyList()
+                },
+                everyone = everyoneMention(mentionQuery, whatsApp, isDirect),
+                onPickEveryone = { everyone ->
+                    setText(text.substring(0, text.lastIndexOf('@')) + everyone.text + " ")
+                    mentions += everyone
+                    suggestions = emptyList()
+                },
+            )
         }
         ReferenceSuggestionList(references, text, accountId) { newText, reference ->
             setText(newText)
@@ -1902,13 +1951,14 @@ private fun RecordingBar(elapsedMs: Long, cancelling: Boolean, modifier: Modifie
     }
 }
 
-/** Attach: photos and videos, the camera, or any file. */
+/** Attach: photos and videos, the camera (a photo or a video), or any file. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AttachSheet(
     onDismiss: () -> Unit,
     onGallery: () -> Unit,
     onCamera: () -> Unit,
+    onVideo: () -> Unit,
     onFile: () -> Unit,
     onPoll: () -> Unit,
     onLocation: () -> Unit,
@@ -1921,6 +1971,7 @@ private fun AttachSheet(
             listOf(
                 Triple(R.drawable.ic_image, R.string.attach_gallery, onGallery),
                 Triple(R.drawable.ic_camera, R.string.attach_camera, onCamera),
+                Triple(R.drawable.ic_videocam, R.string.attach_video, onVideo),
                 Triple(R.drawable.ic_file, R.string.attach_file, onFile),
                 Triple(R.drawable.ic_poll, R.string.attach_poll, onPoll),
                 Triple(R.drawable.ic_location, R.string.attach_location, onLocation),
@@ -1947,7 +1998,7 @@ private fun AttachSheet(
 
 /** "Alice is typing…", "Alice and Bob are typing…", "Several people are typing…". */
 @Composable
-private fun typingText(names: List<String>, isDirect: Boolean): String = when {
+internal fun typingText(names: List<String>, isDirect: Boolean): String = when {
     isDirect || names.isEmpty() -> stringResource(R.string.typing_direct)
     names.size == 1 -> stringResource(R.string.typing_one, names[0])
     names.size == 2 -> stringResource(R.string.typing_two, names[0], names[1])

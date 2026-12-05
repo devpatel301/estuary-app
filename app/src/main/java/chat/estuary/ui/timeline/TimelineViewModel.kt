@@ -65,6 +65,16 @@ sealed interface TimelineRow {
         val avatarSlot: Boolean = false,
     ) : TimelineRow
 
+    /** Photos and videos sent together, shown as one grid (see `Gallery.kt`). */
+    data class Gallery(
+        override val key: String,
+        val events: List<TimelineEvent>,
+        val groupStart: Boolean,
+        val groupEnd: Boolean,
+        val showSender: Boolean,
+        val avatarSlot: Boolean,
+    ) : TimelineRow
+
     data class Notice(override val key: String, val change: StateChange) : TimelineRow
     data class DateDivider(override val key: String, val timestampMs: ULong) : TimelineRow
     data class ReadMarker(override val key: String) : TimelineRow
@@ -209,7 +219,7 @@ class TimelineViewModel(
                             all.filter { (it.content as? TimelineItemContent.Event)?.event?.threadRoot == null }
                         }.filter { (it.content as? TimelineItemContent.Event)?.event?.eventId !in hidden }
                             .let { if (showEvents) it else withoutRoomEvents(it) }
-                        withDivider(toRows(items, isDirect), unreadAtOpen.await()) to
+                        withGalleries(withDivider(toRows(items, isDirect), unreadAtOpen.await())) to
                             items.lastOrNull { it.message() != null }.message()
                     }
                     .flowOn(Dispatchers.Default)
@@ -338,7 +348,7 @@ class TimelineViewModel(
             stopTyping()
             viewModelScope.launch {
                 try {
-                    opened.await().sendPrivateReply(text, privateReply.fromChat.id, privateReply.event.eventId!!)
+                    opened.await().sendPrivateReply(text, mentions, privateReply.fromChat.id, privateReply.event.eventId!!)
                 } catch (e: CoreException) {
                     _state.update { it.copy(error = e.userMessage()) }
                 }

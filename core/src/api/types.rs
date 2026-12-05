@@ -33,6 +33,13 @@ pub trait InboxListener: Send + Sync {
     fn on_inbox(&self, page: InboxPage);
 }
 
+/// Told who's typing in a chat (all accounts), for the chat list: `names` empty once they stop.
+/// A typing state that isn't repeated lapses after about 30 seconds (the app forgets it).
+#[uniffi::export(foreign)]
+pub trait ChatTypingListener: Send + Sync {
+    fn on_chat_typing(&self, chat: ChatRef, names: Vec<String>);
+}
+
 /// Receives all spaces of all accounts on every change.
 #[uniffi::export(foreign)]
 pub trait SpaceListListener: Send + Sync {

@@ -322,6 +322,22 @@ impl MatrixNetwork {
         Ok(stream::once(async move { now }).chain(changes).boxed())
     }
 
+    /// Whether the user is in the room's call on any of their devices, now and whenever that
+    /// changes (from the room's state): ringing stops when they answer elsewhere.
+    pub fn own_call_states(&self, chat_id: &str) -> Result<BoxStream<'static, bool>, CoreError> {
+        let room = self.room(chat_id)?;
+        let own = self
+            .client
+            .user_id()
+            .ok_or_else(|| CoreError::not_signed_in("not signed in"))?
+            .to_owned();
+        let now = room.active_room_call_participants().contains(&own);
+        let changes = room
+            .subscribe_info()
+            .map(move |info| info.active_room_call_participants().contains(&own));
+        Ok(stream::once(async move { now }).chain(changes).boxed())
+    }
+
     /// Joins the room's call (starting it if nobody is in it, which rings in a direct chat):
     /// returns the session and how to connect to its media. `events` hears others' keys and
     /// who's in the call.

@@ -42,6 +42,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -67,6 +68,11 @@ import chat.estuary.EstuaryApplication
 import chat.estuary.R
 import chat.estuary.core.ChatRef
 import chat.estuary.core.CoreException
+import chat.estuary.core.Member
+import chat.estuary.core.Mention
+import chat.estuary.ui.timeline.MentionSuggestions
+import chat.estuary.ui.timeline.everyoneMention
+import chat.estuary.ui.timeline.mentionQuery
 import chat.estuary.core.MediaKind
 import chat.estuary.core.MediaUpload
 import chat.estuary.core.NetworkKind
@@ -78,13 +84,28 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** One picked file on its way out: its caption and, for pictures, the edited version. */
+/**
+ * One picked file on its way out: its caption (with the people tagged in it) and, for pictures,
+ * the edited version.
+ */
 class Draft(val uri: Uri, val mime: String) {
     var caption by mutableStateOf("")
+    val mentions = mutableStateListOf<Mention>()
     var edited by mutableStateOf<Bitmap?>(null)
     val isImage get() = mime.startsWith("image/") && mime != "image/gif"
     val isVideo get() = mime.startsWith("video/")
+
+    /** The tagged people still in the caption. */
+    fun captionMentions(): List<Mention> = mentions.filter { caption.contains(it.text) }.distinct()
 }
+
+/** What tagging people in captions needs: the chat's account and members, and its kind. */
+class CaptionMentions(
+    val accountId: String,
+    val searchMembers: suspend (String) -> List<Member>,
+    val whatsApp: Boolean,
+    val isDirect: Boolean,
+)
 
 /** Preview of what will be sent: swipe through it, add captions, edit pictures, choose HD. */
 @Composable
@@ -94,6 +115,8 @@ fun SendMediaDialog(
     onSend: (List<Draft>, hd: Boolean) -> Unit,
     /** The first file's caption to start with (e.g. text shared along with it). */
     caption: String? = null,
+    /** "@" in a caption suggests people (and everyone) when given. */
+    mentionsIn: CaptionMentions? = null,
 ) {
     val context = LocalContext.current
     val drafts = remember(uris) {
@@ -156,6 +179,9 @@ fun SendMediaDialog(
                         ) { DraftPreview(draft, small = true) }
                     }
                 }
+            }
+            if (mentionsIn != null && current != null) {
+                CaptionMentionSuggestions(current, mentionsIn)
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -268,6 +294,40 @@ private fun DraftPreview(draft: Draft, small: Boolean = false) {
  * Prepares (compresses) and sends [drafts] one by one in the app's scope, so it carries on if
  * the chat is closed. Problems show as a toast.
  */
+/** People (and everyone) matching the "@…" being typed in [draft]'s caption, above it. */
+@Composable
+private fun CaptionMentionSuggestions(draft: Draft, mentionsIn: CaptionMentions) {
+    val query = mentionQuery(draft.caption)
+    var members by remember(draft) { mutableStateOf<List<Member>>(emptyList()) }
+    LaunchedEffect(query, draft) {
+        members = if (query == null) {
+            emptyList()
+        } else {
+            kotlinx.coroutines.delay(150)
+            try {
+                mentionsIn.searchMembers(query)
+            } catch (_: CoreException) {
+                emptyList()
+            }
+        }
+    }
+    if (query == null) return
+    fun pick(mention: Mention) {
+        draft.caption = draft.caption.substring(0, draft.caption.lastIndexOf('@')) + mention.text + " "
+        draft.mentions += mention
+        members = emptyList()
+    }
+    Box(Modifier.padding(horizontal = 12.dp)) {
+        MentionSuggestions(
+            members = members,
+            accountId = mentionsIn.accountId,
+            onPick = { member -> pick(Mention(member.userId, "@" + member.name)) },
+            everyone = everyoneMention(query, mentionsIn.whatsApp, mentionsIn.isDirect),
+            onPickEveryone = ::pick,
+        )
+    }
+}
+
 fun sendDrafts(app: EstuaryApplication, chat: ChatRef, drafts: List<Draft>, hd: Boolean, replyTo: String?) {
     app.appScope.launch {
         val timeline = try {
@@ -281,6 +341,7 @@ fun sendDrafts(app: EstuaryApplication, chat: ChatRef, drafts: List<Draft>, hd: 
                 // WhatsApp shows GIFs only as videos marked to play like GIFs.
                 if (chat.network == NetworkKind.WHATS_APP && draft.mime == "image/gif" && draft.edited == null) {
                     val gif = GifToMp4.prepare(app, draft.uri, draft.caption.takeIf { it.isNotBlank() }, replyTo.takeIf { i == 0 })
+                        ?.copy(captionMentions = draft.captionMentions())
                     if (gif != null) {
                         try {
                             app.core.get().sendGif(chat, gif)
@@ -293,6 +354,7 @@ fun sendDrafts(app: EstuaryApplication, chat: ChatRef, drafts: List<Draft>, hd: 
                 }
                 val upload = try {
                     MediaPrep.prepare(app, draft.uri, draft.caption.takeIf { it.isNotBlank() }, hd, draft.edited, replyTo.takeIf { i == 0 })
+                        .copy(captionMentions = draft.captionMentions())
                 } catch (e: Exception) {
                     toast(app, app.getString(R.string.media_prepare_failed))
                     return@forEachIndexed

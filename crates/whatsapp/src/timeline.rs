@@ -387,9 +387,11 @@ impl NetworkTimeline for WhatsAppTimeline {
         self.network()?.send_contact(&self.chat, name, vcard).await
     }
 
+    /// WhatsApp has no mentions in direct chats, where private replies go.
     async fn send_private_reply(
         &self,
         body: String,
+        _mentions: Vec<estuary_base::api::types::Mention>,
         from_chat: String,
         event_id: String,
     ) -> Result<(), CoreError> {
@@ -662,7 +664,11 @@ fn event(
     names: &MentionNames,
 ) -> TimelineEvent {
     let sent = matches!(row.status, Status::Sent | Status::Delivered | Status::Read);
-    let shown = !matches!(row.body, StoredBody::Pending | StoredBody::Revoked);
+    // Group events (`StoredBody::Group`) are shown, but there is nothing to delete.
+    let shown = !matches!(
+        row.body,
+        StoredBody::Pending | StoredBody::Revoked | StoredBody::Group { .. }
+    );
     let sender_name = if row.from_me {
         None
     } else if is_group {
@@ -682,8 +688,13 @@ fn event(
         sender_name,
         is_own: row.from_me,
         timestamp_ms: millis(row.timestamp_ms),
-        content: EventContent::Message {
-            body: mentions::shown_body(&row.body, Some((chat, &row.id)), names),
+        content: match &row.body {
+            StoredBody::Group { event } => EventContent::State {
+                change: super::group_events::state_change(event, |jid| names.label_of(jid)),
+            },
+            body => EventContent::Message {
+                body: mentions::shown_body(body, Some((chat, &row.id)), names),
+            },
         },
         is_edited: row.edited,
         send_state: match row.status {
@@ -712,8 +723,7 @@ fn event(
             }),
             from_chat: None,
         }),
-        can_reply: !matches!(row.status, Status::Sending | Status::Failed)
-            && !matches!(row.body, StoredBody::Pending | StoredBody::Revoked),
+        can_reply: !matches!(row.status, Status::Sending | Status::Failed) && shown,
         read_by,
         reactions,
         can_edit: row.from_me

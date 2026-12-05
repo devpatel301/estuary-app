@@ -18,12 +18,16 @@ import chat.estuary.core.ChatRef
 import chat.estuary.core.CoreState
 import chat.estuary.core.IncomingCall
 import chat.estuary.core.callStateFlow
+import chat.estuary.core.ownCallFlow
 import chat.estuary.core.incomingCalls
 import chat.estuary.notifications.ChatTarget
 import chat.estuary.notifications.openIntent
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
@@ -117,15 +121,22 @@ object CallNotifier {
             .build()
             .apply { flags = flags or Notification.FLAG_INSISTENT }
         post(app, code, notification)
-        // Until the caller gives up (the call ends) or the time is up.
+        // Until the caller gives up (the call ends), the user answers on another device, or the
+        // time is up.
         ringing[call.chat] = app.appScope.launch {
-            withTimeoutOrNull(remaining) {
-                runCatching { app.core.get().callStateFlow(call.chat).drop(1).first { !it } }
-            }
+            val answeredElsewhere = withTimeoutOrNull(remaining) {
+                runCatching {
+                    val core = app.core.get()
+                    merge(
+                        core.callStateFlow(call.chat).drop(1).filter { !it }.map { false },
+                        core.ownCallFlow(call.chat).filter { it }.map { true },
+                    ).first()
+                }.getOrDefault(false)
+            } ?: false
             // Not answered here (answering or declining cancels this first).
             ringing.remove(call.chat)
             NotificationManagerCompat.from(app).cancel(code)
-            if (OngoingCall.chat.value != call.chat) missed(app, call, target)
+            if (!answeredElsewhere && OngoingCall.chat.value != call.chat) missed(app, call, target)
         }
     }
 
