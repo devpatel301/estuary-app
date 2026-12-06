@@ -72,7 +72,8 @@ app/src/main/java/chat/estuary/
   updates/              update checks against Estuary's server, the usage-numbers choice,
                         downloading and installing an update
   calls/                calls: Matrix (MatrixRTC with LiveKit: call screen, ringing, service)
-                        and WhatsApp (handed to WhatsApp or the phone app)
+                        and WhatsApp (in Estuary with Android's Opus codec, or handed to
+                        WhatsApp or the phone app)
   links/                links Estuary opens (matrix.to, wa.me, invites), opening in the browser
   ui/accounts/          welcome / add account (choose a network)
   ui/login/             Matrix: server → OAuth (Custom Tab) and/or password
@@ -606,9 +607,36 @@ The call button in a chat's top bar (and "Call" as a chat-list swipe) works per 
   - **In the background** a foreground service (microphone, camera) keeps the call going, with an
     ongoing-call notification (the system's call pill) to return or hang up. Leaving the call
     screen with video on (any side) shows it picture-in-picture; a voice call just goes to the pill.
-- **WhatsApp: handed to WhatsApp or the phone app** (Preferences › Calls; whatsapp-rust's own VoIP
-  isn't used). One call button, no voice/video choice: WhatsApp has no public way to start a
-  call, so it decides. With the contacts permission, Estuary opens WhatsApp's own "Voice call" row
+- **WhatsApp in Estuary (experimental, the default):** Preferences › Calls › WhatsApp calls (In
+  Estuary; switching back to it from another choice shows a warning: these calls don't look exactly
+  like the official apps', Opus instead of WhatsApp's own MLOW codec, which WhatsApp could notice).
+  Voice calls with one person, made and answered on the same call screen as Matrix calls.
+  - **The core** (`crates/whatsapp/src/calls.rs`) uses whatsapp-rust 0.8's `voip-encoded` and
+    `voip-relay-native` features: its signalling, relays and SRTP, with WhatsApp's native-Opus
+    profile (16 kHz, one packet per 60 ms, PT 120), and `voip-libopus` to encode the microphone
+    the way WhatsApp's apps do: one 60 ms SILK frame per packet, 24 kbit/s (libopus, BSD-3-Clause,
+    built with CMake; Windows builds use the SDK's Ninja). Android's own encoder can't make that
+    shape (20 ms frames), and WhatsApp receives but doesn't play other shapes. Not `voip-mlow` (a
+    reimplementation of Meta's codec). rcgen is pinned to 0.14.10: 0.14.11's P-384 keys break the
+    relay's DTLS handshake.
+  - **The app** (`calls/WhatsAppAudio.kt`) records the voice-call microphone (the phone's echo
+    cancelling and noise suppression) and hands the core 16 kHz PCM; the other side's packets go
+    through Android's Opus decoder to a voice-call output. AudioSwitch picks earpiece, speaker or
+    headset. Mute sends silence.
+  - **Ringing:** offers ring like Matrix calls (full screen, Answer/Decline, missed call), only
+    when the WhatsApp app isn't installed unless "Ring here too" is on. Ringing stops when the
+    caller gives up or another of your devices answers or declines. Estuary asks once at start to
+    allow full-screen notifications (Android 14+).
+- **Calls in chats:** one entry per call (`StateChange::CallLog`: voice or video, how it went, how
+  long), drawn as a chip with the time; tap to call back (Matrix: join). WhatsApp's come from the
+  calls this device saw and from WhatsApp's call history (calls taken on the phone, synced through
+  app state, and the history from linking; `crates/whatsapp/src/call_log.rs`), in chats that exist;
+  they move the chat up and can be its preview, never unread. Matrix's from call notifications.
+  - **Not yet:** video (a video call is answered with voice), group calls, calls during another
+    call (they don't ring here), push (calls only ring while Estuary is connected), and a peer that
+    insists on MLOW can't be heard.
+- **WhatsApp: handed to WhatsApp or the phone app** (Preferences › Calls, the default). One call
+  button, no voice/video choice: WhatsApp has no public way to start a call, so it decides. With the contacts permission, Estuary opens WhatsApp's own "Voice call" row
   of the contact (`vnd.com.whatsapp.voip.call`); otherwise the chat opens in WhatsApp. Intents name
   WhatsApp's package, so they never come back to Estuary's own wa.me handling. "Phone call" opens
   the dialer with the number. Group chats have no call button (WhatsApp offers no way in for group
@@ -881,7 +909,8 @@ bumping it.
   the room to let you "Start or join calls"; keys aren't rotated when someone leaves; a call that
   rings keeps ringing until its time is up when answered on another of your devices. Legacy
   one-to-one Matrix calls (`m.call.*`) aren't supported (Element X doesn't take them either).
-  WhatsApp calls happen in WhatsApp or the phone app.
+  WhatsApp calls in Estuary are experimental and voice-only with one person; otherwise they happen
+  in WhatsApp or the phone app.
 - **Search:** Matrix messages are searchable once they reached the device (see [Message search](#message-search)). Languages
   written without spaces (Chinese, Japanese, Thai) only match at the start of a run of text.
 
@@ -894,8 +923,8 @@ Not built yet, roughly in the planned order:
 2. **Push notifications** (UnifiedPush or FCM) instead of the always-on service.
 3. **WhatsApp Status and Channels:** viewing and posting stories; browsing, following and reading
    channels.
-4. **Calls, the rest:** Matrix calls are in (experimental); WhatsApp calls inside Estuary could use
-   whatsapp-rust's `voip` feature (one-to-one voice, its own MLOW codec), not used yet.
+4. **Calls, the rest:** Matrix calls and one-to-one WhatsApp voice calls are in (experimental);
+   WhatsApp video (H.264 through Android's codecs) and group calls aren't yet.
 5. **Chat export and storage management:** export a chat to a file, restore on a new phone, see and
    clear media per chat.
 

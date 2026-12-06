@@ -463,7 +463,20 @@ pub(super) fn event_content(content: &SdkContent) -> EventContent {
         SdkContent::FailedToParseState { event_type, .. } => state(StateChange::Other {
             event_type: event_type.to_string(),
         }),
-        SdkContent::CallInvite | SdkContent::RtcNotification { .. } => state(StateChange::Call),
+        // Someone started a call (the room's MatrixRTC call; legacy 1:1 calls as voice).
+        SdkContent::RtcNotification { call_intent, .. } => state(StateChange::CallLog {
+            video: matches!(
+                call_intent,
+                Some(matrix_sdk::ruma::events::rtc::notification::CallIntent::Video)
+            ),
+            outcome: estuary_base::api::types::CallOutcome::Started,
+            duration_secs: None,
+        }),
+        SdkContent::CallInvite => state(StateChange::CallLog {
+            video: false,
+            outcome: estuary_base::api::types::CallOutcome::Started,
+            duration_secs: None,
+        }),
     }
 }
 

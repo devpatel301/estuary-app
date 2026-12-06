@@ -122,13 +122,13 @@ impl WhatsAppNetwork {
             network: NetworkKind::WhatsApp,
             id: jid,
         });
-        let members = info.size.or_else(|| {
+        let members = info.participant_count.or_else(|| {
             u32::try_from(info.participants.len())
                 .ok()
                 .filter(|n| *n > 0)
         });
         Ok(WhatsAppInvite {
-            name: info.subject,
+            name: info.subject.unwrap_or_default(),
             description: info
                 .description
                 .map(|d| d.trim().to_owned())

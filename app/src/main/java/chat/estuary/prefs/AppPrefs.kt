@@ -56,13 +56,19 @@ enum class SwipeAction {
     Call,
 }
 
-/** Where WhatsApp calls go: Estuary can't make them itself (see chat.estuary.calls.WhatsAppCalls). */
+/** Where WhatsApp calls go (see chat.estuary.calls.WhatsAppCalls). */
 enum class WhatsAppCallMode {
     /** The WhatsApp app (the call itself when possible, else the chat). */
     WhatsApp,
 
     /** The phone app, with the person's number. */
     Phone,
+
+    /**
+     * Estuary itself (experimental; the default): voice calls with one person, made and answered
+     * here, and calls ring here (see [AppPrefs.whatsAppRingWithApp]).
+     */
+    Estuary,
 }
 
 /**
@@ -121,8 +127,13 @@ data class AppPrefs(
     val whatsAppLinksInBrowser: Boolean = false,
 
     // --- Calls ---
-    /** Where WhatsApp calls go. */
-    val whatsAppCalls: WhatsAppCallMode = WhatsAppCallMode.WhatsApp,
+    /** Where WhatsApp calls go (in Estuary by default, since 0.3.2). */
+    val whatsAppCalls: WhatsAppCallMode = WhatsAppCallMode.Estuary,
+    /**
+     * With WhatsApp calls in Estuary: calls ring here even when the WhatsApp app is on the
+     * phone (it rings too). Off: they ring here only without the WhatsApp app.
+     */
+    val whatsAppRingWithApp: Boolean = false,
     /** Matrix calls (MatrixRTC, experimental): the call button in Matrix rooms, and ringing. */
     val matrixCalls: Boolean = true,
 
@@ -231,8 +242,13 @@ class AppPrefsStore(context: Context) {
             sendLinkPreviews = bool("send_link_previews", defaults.sendLinkPreviews),
             whatsAppLinksInBrowser = bool("whatsapp_links_in_browser", defaults.whatsAppLinksInBrowser),
             matrixCalls = bool("matrix_calls", defaults.matrixCalls),
-            whatsAppCalls = stored.getString("whatsapp_calls", null)
-                ?.let { name -> WhatsAppCallMode.entries.firstOrNull { it.name == name } } ?: defaults.whatsAppCalls,
+            // Stored under a new key since calls in Estuary became the default: of the old one only
+            // "Phone" was ever chosen ("WhatsApp" was its default, written along with everything).
+            whatsAppCalls = (
+                stored.getString("whatsapp_call_mode", null)
+                    ?: stored.getString("whatsapp_calls", null)?.takeIf { it == WhatsAppCallMode.Phone.name }
+                )?.let { name -> WhatsAppCallMode.entries.firstOrNull { it.name == name } } ?: defaults.whatsAppCalls,
+            whatsAppRingWithApp = bool("whatsapp_ring_with_app", defaults.whatsAppRingWithApp),
             startTab = stored.getString("start_tab", null)
                 ?.let { name -> StartTab.entries.firstOrNull { it.name == name } } ?: defaults.startTab,
             swipeRight = stored.getString("swipe_right", null)
@@ -271,7 +287,8 @@ class AppPrefsStore(context: Context) {
         putBoolean("links_in_app", p.linksInApp)
         putBoolean("send_link_previews", p.sendLinkPreviews)
         putBoolean("whatsapp_links_in_browser", p.whatsAppLinksInBrowser)
-        putString("whatsapp_calls", p.whatsAppCalls.name)
+        putString("whatsapp_call_mode", p.whatsAppCalls.name)
+        putBoolean("whatsapp_ring_with_app", p.whatsAppRingWithApp)
         putBoolean("matrix_calls", p.matrixCalls)
         putString("start_tab", p.startTab.name)
         putString("swipe_right", p.swipeRight.name)

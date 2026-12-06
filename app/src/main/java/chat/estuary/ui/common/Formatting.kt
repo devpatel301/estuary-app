@@ -5,6 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import chat.estuary.R
+import chat.estuary.core.CallOutcome
 import chat.estuary.core.EventContent
 import chat.estuary.core.MediaKind
 import chat.estuary.core.MembershipChange
@@ -56,11 +57,14 @@ fun formatDateDivider(epochMs: ULong): String {
 @Composable
 fun messageBodyText(body: MessageBody): String = LocalResources.current.messageBodyText(body)
 
+/** [isOwn]: the user's (a call they made reads differently from one they got). */
 @Composable
-fun eventContentText(content: EventContent): String = LocalResources.current.eventContentText(content)
+fun eventContentText(content: EventContent, isOwn: Boolean = false): String =
+    LocalResources.current.eventContentText(content, isOwn)
 
 @Composable
-fun stateChangeText(change: StateChange): String = LocalResources.current.stateChangeText(change)
+fun stateChangeText(change: StateChange, isOwn: Boolean = false): String =
+    LocalResources.current.stateChangeText(change, isOwn)
 
 // Plain (non-Compose) versions, also used for notifications.
 
@@ -97,12 +101,12 @@ fun Resources.mediaLabel(kind: MediaKind): String = getString(
     },
 )
 
-fun Resources.eventContentText(content: EventContent): String = when (content) {
+fun Resources.eventContentText(content: EventContent, isOwn: Boolean = false): String = when (content) {
     is EventContent.Message -> messageBodyText(content.body)
-    is EventContent.State -> stateChangeText(content.change)
+    is EventContent.State -> stateChangeText(content.change, isOwn)
 }
 
-fun Resources.stateChangeText(change: StateChange): String = when (change) {
+fun Resources.stateChangeText(change: StateChange, isOwn: Boolean = false): String = when (change) {
     is StateChange.Membership -> getString(
         when (change.change) {
             MembershipChange.JOINED -> R.string.state_joined
@@ -138,5 +142,35 @@ fun Resources.stateChangeText(change: StateChange): String = when (change) {
     is StateChange.RoomAvatarChanged -> getString(R.string.state_room_avatar_changed)
     is StateChange.EncryptionEnabled -> getString(R.string.state_encryption_enabled)
     is StateChange.Call -> getString(R.string.state_call)
+    is StateChange.CallLog -> callText(change, isOwn)
     is StateChange.Other -> getString(R.string.state_other, change.eventType)
+}
+
+/**
+ * A call in a chat: "Missed voice call", "Voice call · 2:31", "Video call · No answer", …
+ * [isOwn]: the user made it.
+ */
+fun Resources.callText(call: StateChange.CallLog, isOwn: Boolean): String {
+    val kind = getString(if (call.video) R.string.call_log_video else R.string.call_log_voice)
+    fun with(detail: String) = getString(R.string.call_log_detail, kind, detail)
+    return when (call.outcome) {
+        CallOutcome.STARTED -> getString(if (call.video) R.string.call_log_started_video else R.string.call_log_started_voice)
+        CallOutcome.ANSWERED -> call.durationSecs?.let { with(callDuration(it.toLong())) } ?: kind
+        CallOutcome.ANSWERED_ELSEWHERE -> with(getString(R.string.call_log_elsewhere))
+        CallOutcome.MISSED -> if (isOwn) {
+            with(getString(R.string.call_log_no_answer))
+        } else {
+            getString(if (call.video) R.string.call_log_missed_video else R.string.call_log_missed_voice)
+        }
+        CallOutcome.DECLINED -> with(getString(R.string.call_log_declined))
+        CallOutcome.FAILED -> with(getString(R.string.call_log_failed))
+    }
+}
+
+/** "0:45", "2:31", "1:02:03". */
+fun callDuration(seconds: Long): String {
+    val h = seconds / 3600
+    val m = (seconds % 3600) / 60
+    val s = seconds % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
 }

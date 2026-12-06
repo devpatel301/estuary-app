@@ -241,7 +241,8 @@ pub(crate) fn quote_text(body: &StoredBody) -> String {
         StoredBody::Pending
         | StoredBody::Revoked
         | StoredBody::Unsupported { .. }
-        | StoredBody::Group { .. } => String::new(),
+        | StoredBody::Group { .. }
+        | StoredBody::Call { .. } => String::new(),
     }
 }
 
@@ -535,13 +536,16 @@ pub(crate) fn message_body(body: &StoredBody, at: Option<(&str, &str)>) -> Messa
         StoredBody::Group { .. } => MessageBody::Unsupported {
             event_type: "group".to_owned(),
         },
+        StoredBody::Call { .. } => MessageBody::Unsupported {
+            event_type: "call".to_owned(),
+        },
     }
 }
 
 /// The message to keep for downloading its media later (the media key, direct path and hashes
 /// live in it; URLs expire, these don't). `None` for messages without a file.
 pub(crate) fn media_reference(message: &wa::Message, body: &StoredBody) -> Option<Vec<u8>> {
-    use whatsapp_rust::buffa::Message as _;
+    use whatsapp_rust::protobuf::Message as _;
     match body {
         StoredBody::Media { kind, .. }
             if !matches!(kind, StoredMedia::Location | StoredMedia::Contact) =>
@@ -561,10 +565,8 @@ pub(crate) fn media_reference(message: &wa::Message, body: &StoredBody) -> Optio
 /// Chats we show: direct chats and groups. Status updates, broadcast lists, channels
 /// (newsletters) and bots are left out for now.
 pub(crate) fn is_supported_chat(jid: &Jid) -> bool {
-    matches!(
-        jid.server,
-        Server::Pn | Server::Lid | Server::Group | Server::Legacy
-    ) && !jid.is_status_broadcast()
+    matches!(jid.server, Server::Pn | Server::Lid | Server::Group)
+        && !jid.is_status_broadcast()
         && !jid.is_psa()
 }
 
@@ -625,10 +627,10 @@ mod tests {
 
     #[test]
     fn classifies_messages() {
-        let text = wa::Message {
+        let text = whatsapp_rust::waproto::proto!(wa::Message {
             conversation: Some("hi".into()),
             ..Default::default()
-        };
+        });
         assert_eq!(
             incoming(&text),
             Incoming::New(StoredBody::Text {
@@ -638,49 +640,53 @@ mod tests {
             })
         );
 
-        let revoke = wa::Message {
-            protocol_message: MessageField::some(wa::message::ProtocolMessage {
-                r#type: Some(wa::message::protocol_message::Type::REVOKE),
-                key: MessageField::some(wa::MessageKey {
-                    id: Some("X".into()),
+        let revoke = whatsapp_rust::waproto::proto!(wa::Message {
+            protocol_message: MessageField::some(whatsapp_rust::waproto::proto!(
+                wa::message::ProtocolMessage {
+                    r#type: Some(wa::message::protocol_message::Type::REVOKE),
+                    key: MessageField::some(whatsapp_rust::waproto::proto!(wa::MessageKey {
+                        id: Some("X".into()),
+                        ..Default::default()
+                    })),
                     ..Default::default()
-                }),
-                ..Default::default()
-            }),
+                }
+            )),
             ..Default::default()
-        };
+        });
         assert_eq!(incoming(&revoke), Incoming::Revoke { target: "X".into() });
 
-        let reaction = wa::Message {
+        let reaction = whatsapp_rust::waproto::proto!(wa::Message {
             reaction_message: MessageField::some(Default::default()),
             ..Default::default()
-        };
+        });
         assert_eq!(incoming(&reaction), Incoming::Ignore);
     }
 
     #[test]
     fn marks_video_notes_and_gifs() {
-        let video = |gif: Option<bool>| wa::message::VideoMessage {
-            mimetype: Some("video/mp4".into()),
-            gif_playback: gif,
-            ..Default::default()
+        let video = |gif: Option<bool>| {
+            whatsapp_rust::waproto::proto!(wa::message::VideoMessage {
+                mimetype: Some("video/mp4".into()),
+                gif_playback: gif,
+                ..Default::default()
+            })
         };
-        let note = wa::Message {
+        let note = whatsapp_rust::waproto::proto!(wa::Message {
             ptv_message: MessageField::some(video(None)),
             ..Default::default()
-        };
+        });
         let info = media_info(&note).unwrap();
         assert!(info.round && !info.gif);
-        let gif = wa::Message {
+        let gif = whatsapp_rust::waproto::proto!(wa::Message {
             video_message: MessageField::some(video(Some(true))),
             ..Default::default()
-        };
+        });
         let info = media_info(&gif).unwrap();
         assert!(info.gif && !info.round);
-        let plain = wa::Message {
+        let plain = whatsapp_rust::waproto::proto!(wa::Message {
             video_message: MessageField::some(video(Some(false))),
             ..Default::default()
-        };
+        });
         let info = media_info(&plain).unwrap();
         assert!(!info.gif && !info.round);
 

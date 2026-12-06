@@ -319,7 +319,17 @@ pub(crate) enum StoredBody {
     /// A change to the group (people added, leaving, a new subject, …), shown as a room event.
     /// The sender is who made it. Not a message: it isn't unread, doesn't notify, doesn't move
     /// the chat up the list and isn't its preview.
-    Group { event: StoredGroupEvent },
+    Group {
+        event: StoredGroupEvent,
+    },
+    /// A call (see `call_log`), shown as a room event. The sender is who made it. It moves the
+    /// chat up and can be its preview, but isn't unread and doesn't notify.
+    Call {
+        video: bool,
+        outcome: estuary_base::api::types::CallOutcome,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_secs: Option<u32>,
+    },
 }
 
 /// What changed in a group ([`StoredBody::Group`]). People by JID (phone number if known, else
@@ -328,17 +338,31 @@ pub(crate) enum StoredBody {
 #[serde(tag = "change", rename_all = "snake_case")]
 pub(crate) enum StoredGroupEvent {
     /// Added by someone else.
-    Added { people: Vec<String> },
+    Added {
+        people: Vec<String>,
+    },
     /// Joined themselves (an invite link, an approved request).
-    Joined { people: Vec<String> },
-    Left { people: Vec<String> },
+    Joined {
+        people: Vec<String>,
+    },
+    Left {
+        people: Vec<String>,
+    },
     /// Removed by an admin.
-    Removed { people: Vec<String> },
+    Removed {
+        people: Vec<String>,
+    },
     /// Made admins.
-    Promoted { people: Vec<String> },
+    Promoted {
+        people: Vec<String>,
+    },
     /// No longer admins.
-    Demoted { people: Vec<String> },
-    Renamed { subject: String },
+    Demoted {
+        people: Vec<String>,
+    },
+    Renamed {
+        subject: String,
+    },
     Described {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         description: Option<String>,
@@ -772,6 +796,44 @@ impl MessageStore {
             self.changed(&chat);
         }
         Ok(outcome)
+    }
+
+    /// Stores a call's entry ([`StoredBody::Call`]), or updates the one stored for the same call
+    /// (a fuller record of it). Only in chats there are: calls with people never written to stay
+    /// in WhatsApp's call list.
+    pub(crate) async fn put_call(&self, message: NewMessage) -> Result<(), CoreError> {
+        let chat = message.chat.clone();
+        let changed = self
+            .db
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                let known = tx
+                    .query_row("SELECT 1 FROM chats WHERE jid = ?1", [&message.chat], |_| {
+                        Ok(())
+                    })
+                    .optional()?
+                    .is_some();
+                if !known {
+                    return Ok(false);
+                }
+                if insert_tx(&tx, &message, false)? == Inserted::Duplicate {
+                    let body = serde_json::to_string(&message.body)
+                        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+                    tx.execute(
+                        "UPDATE messages SET body = ?4 WHERE chat = ?1 AND sender = ?2 AND id = ?3",
+                        params![message.chat, message.sender, message.id, body],
+                    )?;
+                } else {
+                    touch_chat(&tx, &message.chat, message.is_group, message.timestamp_ms)?;
+                }
+                tx.commit()?;
+                Ok(true)
+            })
+            .await?;
+        if changed {
+            self.changed(&chat);
+        }
+        Ok(())
     }
 
     /// Imports chats and messages from history sync in one transaction, without touching what's

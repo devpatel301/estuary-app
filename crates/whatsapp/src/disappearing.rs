@@ -47,7 +47,10 @@ impl WhatsAppNetwork {
     /// How to send message `id` (already stored) in `chat`: with its id and, in a chat with a
     /// timer, the timer (the message then disappears here too).
     pub(super) async fn send_options(&self, chat: &str, id: &str) -> SendOptions {
-        let options = SendOptions::default().with_message_id(id.to_owned());
+        let mut options = SendOptions::default();
+        if let Ok(id) = whatsapp_rust::MessageId::new(id) {
+            options = options.with_message_id(id);
+        }
         let seconds = self.timer_for_send(chat, id).await;
         if seconds == 0 {
             return options;

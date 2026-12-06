@@ -318,13 +318,17 @@ private fun CallRows(prefs: AppPrefs, store: AppPrefsStore) {
         checked = prefs.matrixCalls,
         onChange = { on -> store.update { it.copy(matrixCalls = on) } },
     )
-    if (prefs.matrixCalls) FullScreenCallsRow()
+    val inEstuary = prefs.whatsAppCalls == WhatsAppCallMode.Estuary
+    if (prefs.matrixCalls || inEstuary) FullScreenCallsRow()
+    // Calls in Estuary are a risk WhatsApp may act on: said once, before they're turned on.
+    var confirmEstuary by remember { mutableStateOf(false) }
     ChoiceRow(
         title = stringResource(R.string.prefs_whatsapp_calls),
         summary = stringResource(
             when (prefs.whatsAppCalls) {
                 WhatsAppCallMode.WhatsApp -> R.string.prefs_whatsapp_calls_summary_whatsapp
                 WhatsAppCallMode.Phone -> R.string.prefs_whatsapp_calls_summary_phone
+                WhatsAppCallMode.Estuary -> R.string.prefs_whatsapp_calls_summary_estuary
             },
         ),
         options = WhatsAppCallMode.entries,
@@ -334,11 +338,42 @@ private fun CallRows(prefs: AppPrefs, store: AppPrefsStore) {
                 when (it) {
                     WhatsAppCallMode.WhatsApp -> R.string.prefs_whatsapp_calls_whatsapp
                     WhatsAppCallMode.Phone -> R.string.prefs_whatsapp_calls_phone
+                    WhatsAppCallMode.Estuary -> R.string.prefs_whatsapp_calls_estuary
                 },
             )
         },
-        onSelect = { mode -> store.update { it.copy(whatsAppCalls = mode) } },
+        onSelect = { mode ->
+            if (mode == WhatsAppCallMode.Estuary && !inEstuary) {
+                confirmEstuary = true
+            } else {
+                store.update { it.copy(whatsAppCalls = mode) }
+            }
+        },
     )
+    if (inEstuary) {
+        SwitchRow(
+            title = stringResource(R.string.prefs_whatsapp_ring_with_app),
+            summary = stringResource(R.string.prefs_whatsapp_ring_with_app_summary),
+            checked = prefs.whatsAppRingWithApp,
+            onChange = { on -> store.update { it.copy(whatsAppRingWithApp = on) } },
+        )
+    }
+    if (confirmEstuary) {
+        AlertDialog(
+            onDismissRequest = { confirmEstuary = false },
+            title = { Text(stringResource(R.string.prefs_whatsapp_calls_estuary_title)) },
+            text = { Text(stringResource(R.string.prefs_whatsapp_calls_estuary_warning)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmEstuary = false
+                    store.update { it.copy(whatsAppCalls = WhatsAppCallMode.Estuary) }
+                }) { Text(stringResource(R.string.prefs_whatsapp_calls_estuary_confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmEstuary = false }) { Text(stringResource(R.string.action_cancel)) }
+            },
+        )
+    }
 }
 
 @Composable

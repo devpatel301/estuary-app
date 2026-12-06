@@ -20,6 +20,7 @@ mod task;
 mod timeline;
 mod updates;
 pub mod types;
+mod whatsapp_calls;
 mod whatsapp_extra;
 mod whatsapp_link;
 

@@ -20,8 +20,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Calls with WhatsApp people. Estuary doesn't make WhatsApp calls itself: it hands them to the
- * WhatsApp app or to the phone app, as [chat.estuary.prefs.AppPrefs.whatsAppCalls] says.
+ * Calls with WhatsApp people handed to another app: the WhatsApp app or the phone app, as
+ * [chat.estuary.prefs.AppPrefs.whatsAppCalls] says (unless calls are made in Estuary, see
+ * [ActiveCall]).
  *
  * WhatsApp has no public way to start a call. When the user let Estuary read the phone's
  * contacts (Settings, for names) and the person is in them, WhatsApp's own "Voice call" entry in
@@ -41,7 +42,8 @@ object WhatsAppCalls {
         withContext(Dispatchers.Main) {
             when (app.prefs.current.whatsAppCalls) {
                 WhatsAppCallMode.Phone -> if (digits != null) dial(context, digits) else toast(context, R.string.call_wa_no_number)
-                WhatsAppCallMode.WhatsApp -> inWhatsApp(context, digits, video)
+                // Made in Estuary: Calls.start doesn't come here then.
+                WhatsAppCallMode.WhatsApp, WhatsAppCallMode.Estuary -> inWhatsApp(context, digits, video)
             }
         }
     }
@@ -110,6 +112,16 @@ object WhatsAppCalls {
                 else -> context.packageManager.getLaunchIntentForPackage(pkg)?.let { start(context, it) }
             }
         }
+    }
+
+    /**
+     * Whether WhatsApp calls ring in Estuary: when they're made here, and either the WhatsApp app
+     * isn't on the phone (else it rings itself) or the user wants both to ring.
+     */
+    fun ringsHere(app: EstuaryApplication): Boolean {
+        val prefs = app.prefs.current
+        if (prefs.whatsAppCalls != WhatsAppCallMode.Estuary) return false
+        return prefs.whatsAppRingWithApp || PACKAGES.none { installed(app, it) }
     }
 
     /** The phone app with the number filled in (the user presses call: no call permission needed). */

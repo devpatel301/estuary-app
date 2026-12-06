@@ -248,26 +248,30 @@ mod tests {
     use super::*;
 
     fn photo(view_once: bool) -> wa::Message {
-        wa::Message {
-            image_message: MessageField::some(wa::message::ImageMessage {
-                caption: Some("look".into()),
-                mimetype: Some("image/jpeg".into()),
-                view_once: Some(view_once),
-                ..Default::default()
-            }),
+        whatsapp_rust::waproto::proto!(wa::Message {
+            image_message: MessageField::some(whatsapp_rust::waproto::proto!(
+                wa::message::ImageMessage {
+                    caption: Some("look".into()),
+                    mimetype: Some("image/jpeg".into()),
+                    view_once: Some(view_once),
+                    ..Default::default()
+                }
+            )),
             ..Default::default()
-        }
+        })
     }
 
     #[test]
     fn view_once_messages_are_recognised() {
         // The inline flag and the old wrapper.
-        let wrapped = wa::Message {
-            view_once_message_v2: MessageField::some(wa::message::FutureProofMessage {
-                message: MessageField::some(photo(false)),
-            }),
+        let wrapped = whatsapp_rust::waproto::proto!(wa::Message {
+            view_once_message_v2: MessageField::some(whatsapp_rust::waproto::proto!(
+                wa::message::FutureProofMessage {
+                    message: MessageField::some(photo(false)),
+                }
+            )),
             ..Default::default()
-        };
+        });
         for message in [photo(true), wrapped] {
             let body = convert::body(&message).unwrap();
             let StoredBody::ViewOnce {

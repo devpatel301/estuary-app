@@ -17,9 +17,12 @@ import chat.estuary.R
 import chat.estuary.core.ChatRef
 import chat.estuary.core.CoreState
 import chat.estuary.core.IncomingCall
+import chat.estuary.core.NetworkKind
+import chat.estuary.core.WhatsAppRingEnd
 import chat.estuary.core.callStateFlow
 import chat.estuary.core.ownCallFlow
 import chat.estuary.core.incomingCalls
+import chat.estuary.core.whatsAppRingEndFlow
 import chat.estuary.notifications.ChatTarget
 import chat.estuary.notifications.openIntent
 import kotlinx.coroutines.Job
@@ -33,10 +36,12 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Calls others start in Matrix rooms, while Matrix calls are on: a direct chat's call rings (a
- * call-style notification with Answer and Decline, full screen over the lock screen, with the
- * phone's ringtone) until answered, declined, given up by the caller, or its time is up (then a
- * missed-call notification); a group call shows a quiet "started a call" notification to join.
+ * Calls others start in Matrix rooms, while Matrix calls are on, and WhatsApp calls while they're
+ * made in Estuary ([WhatsAppCalls.ringsHere]): a direct chat's call rings (a call-style
+ * notification with Answer and Decline, full screen over the lock screen, with the phone's
+ * ringtone) until answered, declined, given up by the caller, answered on another device, or its
+ * time is up (then a missed-call notification); a group call shows a quiet "started a call"
+ * notification to join.
  */
 object CallNotifier {
 
@@ -69,7 +74,11 @@ object CallNotifier {
     }
 
     private fun onCall(app: EstuaryApplication, call: IncomingCall) {
-        if (!app.prefs.current.matrixCalls) return
+        val wanted = when (call.chat.network) {
+            NetworkKind.MATRIX -> app.prefs.current.matrixCalls
+            NetworkKind.WHATS_APP -> WhatsAppCalls.ringsHere(app)
+        }
+        if (!wanted) return
         // Already in it (another device of ours rang it, or we joined first).
         if (OngoingCall.chat.value == call.chat) return
         if (call.ring) ring(app, call) else announce(app, call)
@@ -127,10 +136,14 @@ object CallNotifier {
             val answeredElsewhere = withTimeoutOrNull(remaining) {
                 runCatching {
                     val core = app.core.get()
-                    merge(
-                        core.callStateFlow(call.chat).drop(1).filter { !it }.map { false },
-                        core.ownCallFlow(call.chat).filter { it }.map { true },
-                    ).first()
+                    when (call.chat.network) {
+                        NetworkKind.MATRIX -> merge(
+                            core.callStateFlow(call.chat).drop(1).filter { !it }.map { false },
+                            core.ownCallFlow(call.chat).filter { it }.map { true },
+                        ).first()
+                        // Declined on another device isn't missed either.
+                        NetworkKind.WHATS_APP -> core.whatsAppRingEndFlow(call.chat, call.eventId).first() != WhatsAppRingEnd.MISSED
+                    }
                 }.getOrDefault(false)
             } ?: false
             // Not answered here (answering or declining cancels this first).
@@ -191,7 +204,14 @@ object CallNotifier {
     fun decline(app: EstuaryApplication, chat: ChatRef, eventId: String?) {
         stopRinging(app, chat)
         if (eventId == null) return
-        app.appScope.launch { runCatching { app.core.get().matrixDeclineCall(chat, eventId) } }
+        app.appScope.launch {
+            runCatching {
+                when (chat.network) {
+                    NetworkKind.MATRIX -> app.core.get().matrixDeclineCall(chat, eventId)
+                    NetworkKind.WHATS_APP -> app.core.get().whatsappDeclineCall(chat, eventId)
+                }
+            }
+        }
     }
 }
 

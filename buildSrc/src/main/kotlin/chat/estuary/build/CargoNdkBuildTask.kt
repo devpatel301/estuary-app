@@ -14,6 +14,7 @@ import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
 import org.gradle.process.ExecOperations
 import org.gradle.work.DisableCachingByDefault
+import java.io.File
 import javax.inject.Inject
 
 /**
@@ -73,6 +74,7 @@ abstract class CargoNdkBuildTask @Inject constructor(
             useCargo(cargoExecutable.get(), workspaceDir.get().asFile)
             workingDir = workspaceDir.get().asFile
             environment("ANDROID_NDK_HOME", ndkPath.get())
+            useNinjaOnWindows(File(ndkPath.get()))
             args("ndk")
             abis.get().forEach { args("--target", it) }
             args("--platform", apiLevel.get().toString())
@@ -81,4 +83,24 @@ abstract class CargoNdkBuildTask @Inject constructor(
             if (locked.get()) args("--locked")
         }
     }
+}
+
+/**
+ * C libraries built with CMake (libopus, for WhatsApp calls) get cargo-ndk's NDK toolchain file,
+ * but on Windows CMake then picks Visual Studio, which can't build for Android. They get Ninja
+ * instead, from the newest CMake the Android SDK has (it ships ninja.exe), first on PATH. Other
+ * hosts default to Makefiles, which work.
+ */
+private fun org.gradle.process.ExecSpec.useNinjaOnWindows(ndk: File) {
+    if (!System.getProperty("os.name").orEmpty().startsWith("Windows")) return
+    // <sdk>/ndk/<version> -> <sdk>/cmake/<version>/bin
+    val sdkCMake = ndk.parentFile?.parentFile?.resolve("cmake")
+    val bin = sdkCMake?.listFiles()
+        ?.map { it.resolve("bin") }
+        ?.filter { it.resolve("ninja.exe").isFile }
+        ?.maxByOrNull { it.parentFile.name }
+        ?: return
+    environment("CMAKE_GENERATOR", "Ninja")
+    val key = environment.keys.firstOrNull { it.equals("PATH", ignoreCase = true) } ?: "PATH"
+    environment(key, bin.absolutePath + File.pathSeparator + environment[key]?.toString().orEmpty())
 }

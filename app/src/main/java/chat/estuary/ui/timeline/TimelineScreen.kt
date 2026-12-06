@@ -11,6 +11,7 @@ import chat.estuary.ui.media.LocalMessageGestures
 import chat.estuary.ui.media.MessageGestures
 import android.content.Context
 import androidx.compose.runtime.mutableIntStateOf
+import chat.estuary.core.CallOutcome
 import chat.estuary.core.ImagePack
 import chat.estuary.core.PackImage
 import chat.estuary.ui.emoji.EmojiData
@@ -131,6 +132,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import chat.estuary.EstuaryApplication
+import chat.estuary.calls.Calls
 import chat.estuary.calls.WhatsAppCalls
 import chat.estuary.R
 import chat.estuary.core.ChatRef
@@ -793,6 +795,7 @@ private fun TimelineList(
         }
     }
 
+    val listContext = LocalContext.current
     // Opened from a search result: load older messages until it is there, then scroll to it.
     val app = LocalContext.current.applicationContext as EstuaryApplication
     val focus by app.pendingFocus.collectAsStateWithLifecycle()
@@ -920,6 +923,14 @@ private fun TimelineList(
                         onLongPress = { actionsFor = it },
                     )
                     is TimelineRow.Notice -> CenteredNote(stateChangeText(row.change), chip = looks.onWallpaper)
+                    is TimelineRow.CallLog -> CallLogRow(
+                        row,
+                        onCall = if (Calls.canCall(app, chat, isDirect)) {
+                            { Calls.start(app, listContext, chat, chatName, isDirect, row.call.video) }
+                        } else {
+                            null
+                        },
+                    )
                     is TimelineRow.DateDivider -> DateChip(formatDateDivider(row.timestampMs))
                     is TimelineRow.ReadMarker -> ReadMarker()
                     is TimelineRow.Start -> CenteredNote(stringResource(R.string.timeline_start), chip = looks.onWallpaper)
@@ -1493,6 +1504,49 @@ private fun CenteredNote(text: String, chip: Boolean = false) {
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
             )
+        }
+    }
+}
+
+/**
+ * A call in the chat: its kind and how it went, and when; tapping calls back (Matrix: joins the
+ * call while it lasts). A missed call shows in red.
+ */
+@Composable
+private fun CallLogRow(row: TimelineRow.CallLog, onCall: (() -> Unit)?) {
+    val missed = row.call.outcome == CallOutcome.MISSED && !row.isOwn
+    val color = if (missed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+    val label = stateChangeText(row.call, row.isOwn)
+    val callBack = stringResource(R.string.call_log_call_back)
+    Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.9f),
+            modifier = if (onCall != null) {
+                Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClickLabel = callBack, onClick = onCall)
+            } else {
+                Modifier
+            },
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Icon(
+                    painterResource(if (row.call.video) R.drawable.ic_videocam else R.drawable.ic_call),
+                    contentDescription = null,
+                    tint = color,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(label, style = MaterialTheme.typography.labelLarge, color = color)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    formatTime(row.timestampMs.toULong()),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }

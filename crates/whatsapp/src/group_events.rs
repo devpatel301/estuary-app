@@ -30,7 +30,7 @@ pub(crate) fn event_of(update: &GroupUpdate) -> Option<StoredGroupEvent> {
             .as_ref()
             .is_none_or(|actor| people.len() == 1 && &people[0] == actor)
     };
-    Some(match &update.action {
+    Some(match &*update.action {
         GroupNotificationAction::Add { participants, .. } => {
             let people = people(participants);
             if people.is_empty() {
@@ -53,10 +53,10 @@ pub(crate) fn event_of(update: &GroupUpdate) -> Option<StoredGroupEvent> {
                 StoredGroupEvent::Removed { people }
             }
         }
-        GroupNotificationAction::Promote { participants } => StoredGroupEvent::Promoted {
+        GroupNotificationAction::Promote { participants, .. } => StoredGroupEvent::Promoted {
             people: non_empty(people(participants))?,
         },
-        GroupNotificationAction::Demote { participants } => StoredGroupEvent::Demoted {
+        GroupNotificationAction::Demote { participants, .. } => StoredGroupEvent::Demoted {
             people: non_empty(people(participants))?,
         },
         GroupNotificationAction::Subject { subject, .. } => StoredGroupEvent::Renamed {
@@ -97,7 +97,13 @@ fn people(participants: &[GroupParticipantInfo]) -> Vec<String> {
 
 /// The room event to show for `event`, naming people with `name` (by JID).
 pub(crate) fn state_change(event: &StoredGroupEvent, name: impl Fn(&str) -> String) -> StateChange {
-    let names = |people: &[String]| people.iter().map(|jid| name(jid)).collect::<Vec<_>>().join(", ");
+    let names = |people: &[String]| {
+        people
+            .iter()
+            .map(|jid| name(jid))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     let membership = |people: &[String], change| StateChange::Membership {
         user: names(people),
         change,
@@ -151,7 +157,7 @@ impl WhatsAppNetwork {
             },
             None => chat.clone(),
         };
-        let timestamp_ms = update.timestamp.timestamp_millis();
+        let timestamp_ms = update.timestamp.as_millis();
         // The same notification can arrive again (offline delivery): the same id each time.
         let id = format!(
             "group-{}-{}",

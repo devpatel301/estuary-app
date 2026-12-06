@@ -5,7 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/** The Matrix call Estuary is in, if any (one at a time), shared by the call screen and its notification. */
+/** The call Estuary is in, if any (one at a time), shared by the call screen and its notification. */
 object OngoingCall {
 
     private val _chat = MutableStateFlow<ChatRef?>(null)

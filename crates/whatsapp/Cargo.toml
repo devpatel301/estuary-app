@@ -1,17 +1,21 @@
 [package]
 name = "estuary-whatsapp"
-version = "0.3.1"
+version = "0.3.2"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 description = "Estuary's WhatsApp backend (whatsapp-rust, as a linked device)."
 
 [dependencies]
+async-channel.workspace = true
 async-trait.workspace = true
+bytes.workspace = true
 chrono.workspace = true
 estuary-base.workspace = true
 futures-util.workspace = true
 reqwest.workspace = true
+# Only to pin it (see the workspace Cargo.toml).
+rcgen.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true

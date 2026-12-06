@@ -81,7 +81,7 @@ where
         use wa::message::buttons_response_message::Response;
         return match &m.response {
             Some(Response::SelectedDisplayText(text)) => clean(Some(text)),
-            None => None,
+            _ => None,
         };
     }
     if let Some(m) = base.list_message.as_option() {
@@ -230,7 +230,7 @@ fn template(m: &wa::message::TemplateMessage) -> Option<String> {
         Some(Format::HydratedFourRowTemplate(t)) => hydrated(t),
         Some(Format::InteractiveMessageTemplate(i)) => interactive(i),
         // Its text needs WhatsApp's localisation data; the hydrated copy below has it.
-        Some(Format::FourRowTemplate(_)) | None => None,
+        _ => None,
     };
     shown.or_else(|| m.hydrated_template.as_option().and_then(hydrated))
 }
@@ -256,6 +256,7 @@ fn hydrated(t: &wa::message::template_message::HydratedFourRowTemplate) -> Optio
                 HydratedButton::CallButton(b) => {
                     labelled(b.display_text.as_ref(), b.phone_number.as_ref())
                 }
+                _ => None,
             })
             .collect(),
     }
@@ -440,22 +441,26 @@ mod tests {
             buttons_message::{Button, Header, button::ButtonText},
             buttons_response_message::Response,
         };
-        let button = |text: &str| Button {
-            button_text: MessageField::some(ButtonText {
-                display_text: Some(text.into()),
-            }),
-            ..Default::default()
-        };
-        let message = wa::Message {
-            buttons_message: MessageField::some(wa::message::ButtonsMessage {
-                header: Some(Header::Text("Your order".into())),
-                content_text: Some("Is it still wanted?".into()),
-                footer_text: Some("Shop".into()),
-                buttons: vec![button("Yes"), button(" No ")],
+        let button = |text: &str| {
+            whatsapp_rust::waproto::proto!(Button {
+                button_text: MessageField::some(whatsapp_rust::waproto::proto!(ButtonText {
+                    display_text: Some(text.into()),
+                })),
                 ..Default::default()
-            }),
-            ..Default::default()
+            })
         };
+        let message = whatsapp_rust::waproto::proto!(wa::Message {
+            buttons_message: MessageField::some(whatsapp_rust::waproto::proto!(
+                wa::message::ButtonsMessage {
+                    header: Some(Header::Text("Your order".into())),
+                    content_text: Some("Is it still wanted?".into()),
+                    footer_text: Some("Shop".into()),
+                    buttons: vec![button("Yes"), button(" No ")],
+                    ..Default::default()
+                }
+            )),
+            ..Default::default()
+        });
         assert_eq!(
             shown(&message).as_deref(),
             Some("*Your order*\nIs it still wanted?\n_Shop_\n\n• Yes\n• No")
@@ -467,18 +472,22 @@ mod tests {
         let html = crate::markup::to_html(&text).unwrap();
         assert!(html.starts_with("<b>Your order</b><br>"), "{html}");
 
-        let answer = wa::Message {
-            buttons_response_message: MessageField::some(wa::message::ButtonsResponseMessage {
-                selected_button_id: Some("1".into()),
-                response: Some(Response::SelectedDisplayText("Yes".into())),
-                context_info: MessageField::some(wa::ContextInfo {
-                    stanza_id: Some("Q".into()),
+        let answer = whatsapp_rust::waproto::proto!(wa::Message {
+            buttons_response_message: MessageField::some(whatsapp_rust::waproto::proto!(
+                wa::message::ButtonsResponseMessage {
+                    selected_button_id: Some("1".into()),
+                    response: Some(Response::SelectedDisplayText("Yes".into())),
+                    context_info: MessageField::some(whatsapp_rust::waproto::proto!(
+                        wa::ContextInfo {
+                            stanza_id: Some("Q".into()),
+                            ..Default::default()
+                        }
+                    )),
                     ..Default::default()
-                }),
-                ..Default::default()
-            }),
+                }
+            )),
             ..Default::default()
-        };
+        });
         assert_eq!(shown(&answer).as_deref(), Some("Yes"));
         // It quotes the message it answers.
         assert_eq!(convert::quote(&answer).map(|q| q.id).as_deref(), Some("Q"));
@@ -487,34 +496,40 @@ mod tests {
     #[test]
     fn lists_templates_and_interactive() {
         use wa::message::list_message::{Row, Section};
-        let row = |title: &str, description: Option<&str>| Row {
-            title: Some(title.into()),
-            description: description.map(Into::into),
-            ..Default::default()
-        };
-        let list = wa::Message {
-            list_message: MessageField::some(wa::message::ListMessage {
-                title: Some("Menu".into()),
-                description: Some("Pick one".into()),
-                sections: vec![Section {
-                    title: Some("Food".into()),
-                    rows: vec![row("Pizza", Some("Cheese")), row("Salad", None)],
-                }],
+        let row = |title: &str, description: Option<&str>| {
+            whatsapp_rust::waproto::proto!(Row {
+                title: Some(title.into()),
+                description: description.map(Into::into),
                 ..Default::default()
-            }),
-            ..Default::default()
+            })
         };
+        let list = whatsapp_rust::waproto::proto!(wa::Message {
+            list_message: MessageField::some(whatsapp_rust::waproto::proto!(
+                wa::message::ListMessage {
+                    title: Some("Menu".into()),
+                    description: Some("Pick one".into()),
+                    sections: vec![whatsapp_rust::waproto::proto!(Section {
+                        title: Some("Food".into()),
+                        rows: vec![row("Pizza", Some("Cheese")), row("Salad", None)],
+                    })],
+                    ..Default::default()
+                }
+            )),
+            ..Default::default()
+        });
         assert_eq!(
             shown(&list).as_deref(),
             Some("*Menu*\nPick one\n\n• Pizza — Cheese\n• Salad")
         );
-        let answer = wa::Message {
-            list_response_message: MessageField::some(wa::message::ListResponseMessage {
-                title: Some("Pizza".into()),
-                ..Default::default()
-            }),
+        let answer = whatsapp_rust::waproto::proto!(wa::Message {
+            list_response_message: MessageField::some(whatsapp_rust::waproto::proto!(
+                wa::message::ListResponseMessage {
+                    title: Some("Pizza".into()),
+                    ..Default::default()
+                }
+            )),
             ..Default::default()
-        };
+        });
         assert_eq!(shown(&answer).as_deref(), Some("Pizza"));
 
         use wa::{
@@ -524,29 +539,33 @@ mod tests {
                 Format, HydratedFourRowTemplate, hydrated_four_row_template::Title,
             },
         };
-        let template = wa::Message {
-            template_message: MessageField::some(wa::message::TemplateMessage {
-                format: Some(Format::HydratedFourRowTemplate(Box::new(
-                    HydratedFourRowTemplate {
-                        title: Some(Title::HydratedTitleText("Ticket".into())),
-                        hydrated_content_text: Some("Seat 4A".into()),
-                        hydrated_buttons: vec![HydratedTemplateButton {
-                            hydrated_button: Some(HydratedButton::UrlButton(Box::new(
-                                HydratedURLButton {
-                                    display_text: Some("Open".into()),
-                                    url: Some("https://example.com/t".into()),
+        let template = whatsapp_rust::waproto::proto!(wa::Message {
+            template_message: MessageField::some(whatsapp_rust::waproto::proto!(
+                wa::message::TemplateMessage {
+                    format: Some(Format::HydratedFourRowTemplate(Box::new(
+                        whatsapp_rust::waproto::proto!(HydratedFourRowTemplate {
+                            title: Some(Title::HydratedTitleText("Ticket".into())),
+                            hydrated_content_text: Some("Seat 4A".into()),
+                            hydrated_buttons: vec![whatsapp_rust::waproto::proto!(
+                                HydratedTemplateButton {
+                                    hydrated_button: Some(HydratedButton::UrlButton(Box::new(
+                                        whatsapp_rust::waproto::proto!(HydratedURLButton {
+                                            display_text: Some("Open".into()),
+                                            url: Some("https://example.com/t".into()),
+                                            ..Default::default()
+                                        }),
+                                    ))),
                                     ..Default::default()
-                                },
-                            ))),
+                                }
+                            )],
                             ..Default::default()
-                        }],
-                        ..Default::default()
-                    },
-                ))),
-                ..Default::default()
-            }),
+                        }),
+                    ))),
+                    ..Default::default()
+                }
+            )),
             ..Default::default()
-        };
+        });
         assert_eq!(
             shown(&template).as_deref(),
             Some("*Ticket*\nSeat 4A\n\n• Open — https://example.com/t")
@@ -556,49 +575,59 @@ mod tests {
             Body, InteractiveMessage as Kind, NativeFlowMessage,
             native_flow_message::NativeFlowButton,
         };
-        let interactive = wa::Message {
-            interactive_message: MessageField::some(wa::message::InteractiveMessage {
-                body: MessageField::some(Body {
-                    text: Some("Choose".into()),
-                }),
-                interactive_message: Some(Kind::NativeFlowMessage(Box::new(NativeFlowMessage {
-                    buttons: vec![
-                        NativeFlowButton {
-                            name: Some("quick_reply".into()),
-                            button_params_json: Some(r#"{"display_text":"Later","id":"x"}"#.into()),
-                        },
-                        NativeFlowButton {
-                            name: Some("broken".into()),
-                            button_params_json: Some("{".into()),
-                        },
-                    ],
+        let interactive = whatsapp_rust::waproto::proto!(wa::Message {
+            interactive_message: MessageField::some(whatsapp_rust::waproto::proto!(
+                wa::message::InteractiveMessage {
+                    body: MessageField::some(whatsapp_rust::waproto::proto!(Body {
+                        text: Some("Choose".into()),
+                    })),
+                    interactive_message: Some(Kind::NativeFlowMessage(Box::new(
+                        whatsapp_rust::waproto::proto!(NativeFlowMessage {
+                            buttons: vec![
+                                whatsapp_rust::waproto::proto!(NativeFlowButton {
+                                    name: Some("quick_reply".into()),
+                                    button_params_json: Some(
+                                        r#"{"display_text":"Later","id":"x"}"#.into()
+                                    ),
+                                }),
+                                whatsapp_rust::waproto::proto!(NativeFlowButton {
+                                    name: Some("broken".into()),
+                                    button_params_json: Some("{".into()),
+                                }),
+                            ],
+                            ..Default::default()
+                        })
+                    ))),
                     ..Default::default()
-                }))),
-                ..Default::default()
-            }),
+                }
+            )),
             ..Default::default()
-        };
+        });
         assert_eq!(shown(&interactive).as_deref(), Some("Choose\n\n• Later"));
     }
 
     #[test]
     fn events_products_and_orders() {
-        let event = wa::Message {
-            event_message: MessageField::some(wa::message::EventMessage {
-                name: Some("Dinner".into()),
-                // 2026-11-30 13:00 UTC = 18:30 at +05:30, until 20:30.
-                start_time: Some(1_796_043_600),
-                end_time: Some(1_796_050_800),
-                location: MessageField::some(wa::message::LocationMessage {
-                    name: Some("Cafe".into()),
-                    address: Some("Main St 1".into()),
+        let event = whatsapp_rust::waproto::proto!(wa::Message {
+            event_message: MessageField::some(whatsapp_rust::waproto::proto!(
+                wa::message::EventMessage {
+                    name: Some("Dinner".into()),
+                    // 2026-11-30 13:00 UTC = 18:30 at +05:30, until 20:30.
+                    start_time: Some(1_796_043_600),
+                    end_time: Some(1_796_050_800),
+                    location: MessageField::some(whatsapp_rust::waproto::proto!(
+                        wa::message::LocationMessage {
+                            name: Some("Cafe".into()),
+                            address: Some("Main St 1".into()),
+                            ..Default::default()
+                        }
+                    )),
+                    description: Some("Bring friends".into()),
                     ..Default::default()
-                }),
-                description: Some("Bring friends".into()),
-                ..Default::default()
-            }),
+                }
+            )),
             ..Default::default()
-        };
+        });
         assert_eq!(
             shown(&event).as_deref(),
             Some("*Dinner*\n📅 Mon 30 Nov 2026, 18:30 – 20:30\n📍 Cafe — Main St 1\nBring friends")
@@ -608,30 +637,34 @@ mod tests {
         assert!(shown(&cancelled).unwrap().starts_with("~Dinner~\n"));
 
         use wa::message::product_message::ProductSnapshot;
-        let product = wa::Message {
-            product_message: MessageField::some(wa::message::ProductMessage {
-                product: MessageField::some(ProductSnapshot {
-                    title: Some("Mug".into()),
-                    currency_code: Some("INR".into()),
-                    price_amount1000: Some(499_500),
+        let product = whatsapp_rust::waproto::proto!(wa::Message {
+            product_message: MessageField::some(whatsapp_rust::waproto::proto!(
+                wa::message::ProductMessage {
+                    product: MessageField::some(whatsapp_rust::waproto::proto!(ProductSnapshot {
+                        title: Some("Mug".into()),
+                        currency_code: Some("INR".into()),
+                        price_amount1000: Some(499_500),
+                        ..Default::default()
+                    })),
                     ..Default::default()
-                }),
-                ..Default::default()
-            }),
+                }
+            )),
             ..Default::default()
-        };
+        });
         assert_eq!(shown(&product).as_deref(), Some("*Mug*\nINR 499.50"));
 
-        let order = wa::Message {
-            order_message: MessageField::some(wa::message::OrderMessage {
-                order_title: Some("Order".into()),
-                item_count: Some(3),
-                total_amount1000: Some(1_200_000),
-                total_currency_code: Some("EUR".into()),
-                ..Default::default()
-            }),
+        let order = whatsapp_rust::waproto::proto!(wa::Message {
+            order_message: MessageField::some(whatsapp_rust::waproto::proto!(
+                wa::message::OrderMessage {
+                    order_title: Some("Order".into()),
+                    item_count: Some(3),
+                    total_amount1000: Some(1_200_000),
+                    total_currency_code: Some("EUR".into()),
+                    ..Default::default()
+                }
+            )),
             ..Default::default()
-        };
+        });
         assert_eq!(
             shown(&order).as_deref(),
             Some("*Order*\n3 items · EUR 1200.00")

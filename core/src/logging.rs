@@ -82,6 +82,15 @@ pub(crate) fn init() {
             })
             .with_target("matrix_sdk_ui::sync_service", LevelFilter::INFO)
             .with_target("matrix_sdk::oauth", LevelFilter::INFO);
+        // WhatsApp calls' media and signalling (relay, SRTP, codec checks), in debug builds only.
+        let filter = if cfg!(debug_assertions) {
+            filter
+                .with_target("whatsapp_rust::voip", LevelFilter::INFO)
+                .with_target("whatsapp_rust::handlers::call", LevelFilter::INFO)
+                .with_target("wacore::voip", LevelFilter::INFO)
+        } else {
+            filter
+        };
 
         #[cfg(target_os = "android")]
         let output = paranoid_android::layer(LOGCAT_TAG);

@@ -188,6 +188,7 @@ impl WhatsAppNetwork {
 
     /// The message's chat, sender (in groups) and whether it is the user's.
     async fn key_parts(&self, chat: &str, id: &str) -> Result<(Jid, Option<Jid>, bool), CoreError> {
+        // (A group message from someone else names its sender; ours and direct chats' don't.)
         let quoted = self
             .store
             .quoted(chat, id)
@@ -209,16 +210,13 @@ impl WhatsAppNetwork {
         starred: bool,
     ) -> Result<(), CoreError> {
         let (to, participant, from_me) = self.key_parts(chat, id).await?;
+        let target = message_ref(&to, id, participant.as_ref(), from_me)?;
         let client = self.client()?;
         let actions = client.chat_actions();
         let result = if starred {
-            actions
-                .star_message(&to, participant.as_ref(), id, from_me)
-                .await
+            actions.star_message(&target).await
         } else {
-            actions
-                .unstar_message(&to, participant.as_ref(), id, from_me)
-                .await
+            actions.unstar_message(&target).await
         };
         result.map_err(failed("cannot star it on the phone"))
     }
@@ -226,9 +224,10 @@ impl WhatsAppNetwork {
     /// Deletes it here and on the user's other devices (not for the others in the chat).
     pub(crate) async fn delete_for_me_impl(&self, chat: &str, id: &str) -> Result<bool, CoreError> {
         let (to, participant, from_me) = self.key_parts(chat, id).await?;
+        let target = message_ref(&to, id, participant.as_ref(), from_me)?;
         self.client()?
             .chat_actions()
-            .delete_message_for_me(&to, participant.as_ref(), id, from_me, true, None)
+            .delete_message_for_me(&target, true, None)
             .await
             .map_err(failed("cannot delete it"))?;
         self.store.delete_message(chat, id).await?;
@@ -319,4 +318,16 @@ impl WhatsAppNetwork {
             .collect();
         Ok(GalleryPage { items, next })
     }
+}
+
+/// whatsapp-rust's reference to a stored message: its chat, id, and sender (group messages of
+/// others).
+fn message_ref<'a>(
+    chat: &'a Jid,
+    id: &str,
+    sender: Option<&'a Jid>,
+    from_me: bool,
+) -> Result<whatsapp_rust::MessageRef<'a>, CoreError> {
+    whatsapp_rust::MessageRef::new(chat, super::message_id(id)?, sender, from_me)
+        .map_err(|e| CoreError::invalid_argument(format!("cannot address that message: {e}")))
 }

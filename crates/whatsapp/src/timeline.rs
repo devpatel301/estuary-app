@@ -25,6 +25,7 @@ use super::{
 use estuary_base::{
     api::types::{
         EventContent, MessageBody, ReactionGroup, Reactor, ReadReceipt, ReplyPreview, SendState,
+        StateChange,
         TimelineDiff, TimelineEvent, TimelineItem, TimelineItemContent,
     },
     error::CoreError,
@@ -664,10 +665,13 @@ fn event(
     names: &MentionNames,
 ) -> TimelineEvent {
     let sent = matches!(row.status, Status::Sent | Status::Delivered | Status::Read);
-    // Group events (`StoredBody::Group`) are shown, but there is nothing to delete.
+    // Group events and calls are shown, but there is nothing to delete.
     let shown = !matches!(
         row.body,
-        StoredBody::Pending | StoredBody::Revoked | StoredBody::Group { .. }
+        StoredBody::Pending
+            | StoredBody::Revoked
+            | StoredBody::Group { .. }
+            | StoredBody::Call { .. }
     );
     let sender_name = if row.from_me {
         None
@@ -691,6 +695,9 @@ fn event(
         content: match &row.body {
             StoredBody::Group { event } => EventContent::State {
                 change: super::group_events::state_change(event, |jid| names.label_of(jid)),
+            },
+            StoredBody::Call { .. } => EventContent::State {
+                change: super::call_log::state_change(&row.body).unwrap_or(StateChange::Call),
             },
             body => EventContent::Message {
                 body: mentions::shown_body(body, Some((chat, &row.id)), names),

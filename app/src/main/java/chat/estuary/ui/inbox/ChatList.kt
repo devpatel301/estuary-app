@@ -310,7 +310,7 @@ fun EmptyState(title: String, body: String? = null, modifier: Modifier = Modifie
 
 @Composable
 internal fun previewText(preview: ChatPreview, isDirect: Boolean): AnnotatedString {
-    val text = eventContentText(preview.content)
+    val text = eventContentText(preview.content, preview.isOwn)
     if (preview.content is EventContent.State) return AnnotatedString(text)
     // "You: " / "Alice: " before the (formatted) message.
     val prefix = when {

@@ -77,7 +77,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
 /**
- * A Matrix call (see [ActiveCall]): asks for the microphone (and camera) and joins; shows who's in
+ * A call (see [ActiveCall]; Matrix, or WhatsApp in Estuary): asks for the microphone (and camera) and joins; shows who's in
  * the call with their video, and the controls. Also the full-screen "incoming call" screen
  * ([CallNotifier]'s ringing notification opens it, over the lock screen). Goes to
  * picture-in-picture when the user leaves it during a call.
@@ -109,7 +109,8 @@ class CallActivity : EstuaryActivity() {
 
     private var ringing by mutableStateOf<Ringing?>(null)
     private var inPip by mutableStateOf(false)
-    private var pending: Pair<ChatTarget, Boolean>? = null
+    /** Waiting for permissions: the call to start, with video, and the call it answers. */
+    private var pending: Triple<ChatTarget, Boolean, String?>? = null
 
     /** Android's screen capture prompt, for sharing the screen. */
     private val askScreen = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -126,14 +127,14 @@ class CallActivity : EstuaryActivity() {
     }
 
     private val askPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
-        val (target, video) = pending ?: return@registerForActivityResult
+        val (target, video, answer) = pending ?: return@registerForActivityResult
         pending = null
         if (granted[Manifest.permission.RECORD_AUDIO] == false) {
             Toast.makeText(this, R.string.call_needs_microphone, Toast.LENGTH_LONG).show()
             if (ActiveCall.state.value == null) finish()
             return@registerForActivityResult
         }
-        ActiveCall.start(app, target.chat, target.name, target.isDirect, video)
+        ActiveCall.start(app, target.chat, target.name, target.isDirect, video, answer)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -225,7 +226,7 @@ class CallActivity : EstuaryActivity() {
             ACTION_ANSWER -> ChatTarget.from(intent, ACTION_ANSWER)?.let { target ->
                 setShowWhenLocked(true)
                 CallNotifier.stopRinging(app, target.chat)
-                begin(target, intent.getBooleanExtra(EXTRA_VIDEO, false))
+                begin(target, intent.getBooleanExtra(EXTRA_VIDEO, false), intent.getStringExtra(EXTRA_EVENT))
             }
             ACTION_CALL -> ChatTarget.from(intent, ACTION_CALL)?.let { target ->
                 begin(target, intent.getBooleanExtra(EXTRA_VIDEO, false))
@@ -236,7 +237,7 @@ class CallActivity : EstuaryActivity() {
     private fun answer(ring: Ringing) {
         ringing = null
         CallNotifier.stopRinging(app, ring.target.chat)
-        begin(ring.target, ring.video)
+        begin(ring.target, ring.video, ring.eventId)
     }
 
     private fun decline(ring: Ringing) {
@@ -245,8 +246,16 @@ class CallActivity : EstuaryActivity() {
         if (ActiveCall.state.value == null) finish()
     }
 
-    /** Joins once the microphone (and for video the camera) may be used. */
-    private fun begin(target: ChatTarget, video: Boolean) {
+    /**
+     * Joins once the microphone (and for video the camera) may be used. [answer]: the ringing
+     * call it answers (WhatsApp: its call id). WhatsApp calls are voice only for now.
+     */
+    private fun begin(target: ChatTarget, wantsVideo: Boolean, answer: String? = null) {
+        val whatsApp = target.chat.network == NetworkKind.WHATS_APP
+        val video = wantsVideo && !whatsApp
+        if (whatsApp && wantsVideo && answer != null) {
+            Toast.makeText(this, R.string.call_wa_voice_only, Toast.LENGTH_LONG).show()
+        }
         val wanted = buildList {
             add(Manifest.permission.RECORD_AUDIO)
             if (video) add(Manifest.permission.CAMERA)
@@ -254,9 +263,9 @@ class CallActivity : EstuaryActivity() {
         }
         val missing = wanted.filter { checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
         if (missing.isEmpty()) {
-            ActiveCall.start(app, target.chat, target.name, target.isDirect, video)
+            ActiveCall.start(app, target.chat, target.name, target.isDirect, video, answer)
         } else {
-            pending = target to video
+            pending = Triple(target, video, answer)
             askPermissions.launch(missing.toTypedArray())
         }
     }
@@ -302,7 +311,15 @@ private fun IncomingScreen(target: ChatTarget, video: Boolean, onAnswer: () -> U
         modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp),
     ) {
         Spacer(Modifier.height(64.dp))
-        InitialsAvatar(name = target.name, id = target.chat.id, size = 112.dp, network = NetworkKind.MATRIX)
+        InitialsAvatar(
+            name = target.name,
+            id = target.chat.id,
+            size = 112.dp,
+            network = target.chat.network,
+            // WhatsApp people's pictures are named by their id.
+            avatarUrl = target.chat.id.takeIf { target.chat.network == NetworkKind.WHATS_APP },
+            accountId = target.chat.accountId,
+        )
         Spacer(Modifier.height(20.dp))
         Text(target.name, style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
         Text(
@@ -416,7 +433,7 @@ private fun Tile(tile: CallTile, state: CallState, modifier: Modifier) {
                 name = tile.name,
                 id = tile.id.substringBeforeLast(':'),
                 size = 88.dp,
-                network = NetworkKind.MATRIX,
+                network = state.chat.network,
                 avatarUrl = tile.avatarUrl,
                 accountId = state.chat.accountId,
             )
@@ -480,23 +497,25 @@ private fun Controls(state: CallState, app: EstuaryApplication, onShareScreen: (
             { ActiveCall.setMicrophone(!state.micOn) },
             tint = if (state.micOn) Color.White else Color.Black,
         )
-        RoundButton(
-            if (state.cameraOn) R.drawable.ic_videocam else R.drawable.ic_videocam_off,
-            stringResource(if (state.cameraOn) R.string.call_camera_off else R.string.call_camera_on),
-            if (state.cameraOn) off else Color.White,
-            { ActiveCall.setCamera(app, !state.cameraOn) },
-            tint = if (state.cameraOn) Color.White else Color.Black,
-        )
-        if (state.cameraOn) {
-            RoundButton(R.drawable.ic_flip_camera, stringResource(R.string.call_flip_camera), off, { ActiveCall.flipCamera() })
+        if (state.canVideo) {
+            RoundButton(
+                if (state.cameraOn) R.drawable.ic_videocam else R.drawable.ic_videocam_off,
+                stringResource(if (state.cameraOn) R.string.call_camera_off else R.string.call_camera_on),
+                if (state.cameraOn) off else Color.White,
+                { ActiveCall.setCamera(app, !state.cameraOn) },
+                tint = if (state.cameraOn) Color.White else Color.Black,
+            )
+            if (state.cameraOn) {
+                RoundButton(R.drawable.ic_flip_camera, stringResource(R.string.call_flip_camera), off, { ActiveCall.flipCamera() })
+            }
+            RoundButton(
+                if (state.sharingScreen) R.drawable.ic_stop_screen_share else R.drawable.ic_screen_share,
+                stringResource(if (state.sharingScreen) R.string.call_stop_sharing else R.string.call_share_screen),
+                if (state.sharingScreen) Color.White else off,
+                { onShareScreen(!state.sharingScreen) },
+                tint = if (state.sharingScreen) Color.Black else Color.White,
+            )
         }
-        RoundButton(
-            if (state.sharingScreen) R.drawable.ic_stop_screen_share else R.drawable.ic_screen_share,
-            stringResource(if (state.sharingScreen) R.string.call_stop_sharing else R.string.call_share_screen),
-            if (state.sharingScreen) Color.White else off,
-            { onShareScreen(!state.sharingScreen) },
-            tint = if (state.sharingScreen) Color.Black else Color.White,
-        )
         AudioButton(state)
         RoundButton(R.drawable.ic_call_end, stringResource(R.string.call_hang_up), Color(0xFFD93025), { ActiveCall.hangUp(app) })
     }

@@ -11,8 +11,14 @@ import chat.estuary.core.CallParticipant
 import chat.estuary.core.ChatRef
 import chat.estuary.core.MatrixCall
 import chat.estuary.core.MatrixCallListener
+import chat.estuary.core.NetworkKind
+import chat.estuary.core.WhatsAppCall
+import chat.estuary.core.WhatsAppCallEnd
+import chat.estuary.core.WhatsAppCallListener
+import chat.estuary.core.WhatsAppCallState
 import chat.estuary.core.userMessage
 import com.twilio.audioswitch.AudioDevice
+import com.twilio.audioswitch.AudioSwitch
 import io.livekit.android.ConnectOptions
 import io.livekit.android.LiveKit
 import io.livekit.android.RoomOptions
@@ -89,16 +95,21 @@ data class CallState(
     /** When someone else first joined (Unix ms), for the call's length. */
     val connectedAtMs: Long?,
     val encrypted: Boolean,
+    /** The camera and screen sharing can be used (not in WhatsApp calls, voice only for now). */
+    val canVideo: Boolean = true,
 ) {
     /** Video from any side (a camera or a shared screen): leaving the screen shows it small. */
     val hasVideo: Boolean get() = cameraOn || sharingScreen || tiles.any { it.video != null }
 }
 
 /**
- * The Matrix call Estuary is in (one at a time): joins the room's MatrixRTC call through the
- * core, then plays its media with LiveKit, end-to-end encrypted with each device's own key in
- * encrypted rooms. Lives apart from the call screen, so the call goes on in picture-in-picture
- * and with the screen recreated.
+ * The call Estuary is in (one at a time). Lives apart from the call screen, so the call goes on
+ * in picture-in-picture and with the screen recreated.
+ *
+ * A Matrix call joins the room's MatrixRTC call through the core, then plays its media with
+ * LiveKit, end-to-end encrypted with each device's own key in encrypted rooms. A WhatsApp call
+ * (experimental, voice with one person) has its signalling and encryption in the core and its
+ * sound in [WhatsAppAudio]; AudioSwitch picks the earpiece, speaker or headset.
  *
  * Media servers: only the LiveKit server the call uses (the homeserver's, or the oldest
  * member's) and the homeserver's TURN servers. LiveKit's own fallback (Google's STUN servers)
@@ -118,34 +129,46 @@ object ActiveCall {
     private var scope: CoroutineScope? = null
     private var room: Room? = null
     private var call: MatrixCall? = null
+    /** Read by the microphone's thread. */
+    @Volatile
+    private var whatsApp: WhatsAppCall? = null
+    private var whatsAppAudio: WhatsAppAudio? = null
+    private var audioSwitch: AudioSwitch? = null
     private val members = ConcurrentHashMap<String, CallParticipant>()
 
-    /** Joins the call in [chat] (starting it if needed), unless already in it. */
-    fun start(app: EstuaryApplication, chat: ChatRef, name: String, isDirect: Boolean, video: Boolean) {
+    /**
+     * Joins the call in [chat] (starting it if needed), unless already in it. For WhatsApp,
+     * [answer] is the ringing call to answer (else the person is called), and calls are voice.
+     */
+    fun start(app: EstuaryApplication, chat: ChatRef, name: String, isDirect: Boolean, video: Boolean, answer: String? = null) {
         val current = _state.value
         if (current != null && current.chat == chat && current.phase !is CallPhase.Ended) return
         if (current != null) hangUp(app)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         this.scope = scope
         members.clear()
+        val isWhatsApp = chat.network == NetworkKind.WHATS_APP
         _state.value = CallState(
             chat = chat,
             name = name,
             isDirect = isDirect,
             phase = CallPhase.Connecting,
             micOn = true,
-            cameraOn = video,
+            cameraOn = video && !isWhatsApp,
             sharingScreen = false,
-            tiles = emptyList(),
+            // A WhatsApp call shows the other person (no video: our own tile would add nothing).
+            tiles = if (isWhatsApp) listOf(personTile(chat, name)) else emptyList(),
             audioDevices = emptyList(),
             audioDevice = null,
             connectedAtMs = null,
-            encrypted = false,
+            // WhatsApp calls are always end-to-end encrypted.
+            encrypted = isWhatsApp,
+            canVideo = !isWhatsApp,
         )
         OngoingCall.started(chat)
         scope.launch {
             try {
-                join(app, chat, video, isDirect)
+                if (isWhatsApp) joinWhatsApp(app, scope, chat, name, answer) else join(app, chat, video, isDirect)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -210,6 +233,71 @@ object ActiveCall {
                 delay(RING_TIMEOUT_MS)
                 if (_state.value?.phase == CallPhase.Waiting) end(app, app.getString(R.string.call_no_answer))
             }
+        }
+    }
+
+    private fun personTile(chat: ChatRef, name: String) = CallTile(
+        id = chat.id,
+        name = name,
+        avatarUrl = chat.id,
+        isOwn = false,
+        speaking = false,
+        micOn = true,
+        video = null,
+        screen = false,
+    )
+
+    /** Calls the WhatsApp person of [chat], or answers their call [answer]. */
+    private suspend fun joinWhatsApp(app: EstuaryApplication, scope: CoroutineScope, chat: ChatRef, name: String, answer: String?) {
+        if (!WhatsAppAudio.available()) {
+            end(app, app.getString(R.string.call_wa_no_codec))
+            return
+        }
+        val audio = WhatsAppAudio { packet -> whatsApp?.sendAudio(packet) }
+        val listener = object : WhatsAppCallListener {
+            override fun onState(state: WhatsAppCallState) {
+                scope.launch { onWhatsAppState(app, state) }
+            }
+
+            override fun onAudio(packet: ByteArray) = audio.play(packet)
+        }
+        val core = app.core.get()
+        val call = if (answer != null) core.whatsappAnswerCall(chat, answer, listener) else core.whatsappStartCall(chat, listener)
+        if (_state.value?.chat != chat || _state.value?.phase is CallPhase.Ended) {
+            call.hangUp()
+            call.close()
+            return
+        }
+        whatsApp = call
+        whatsAppAudio = audio
+        val switch = AudioSwitch(app)
+        audioSwitch = switch
+        switch.start { devices, selected ->
+            _state.update { it?.copy(audioDevices = devices, audioDevice = selected) }
+        }
+        switch.activate()
+        audio.start()
+        CallService.start(app, name)
+    }
+
+    private fun onWhatsAppState(app: EstuaryApplication, state: WhatsAppCallState) {
+        when (state) {
+            WhatsAppCallState.Ringing -> _state.update {
+                if (it?.phase == CallPhase.Connecting) it.copy(phase = CallPhase.Waiting) else it
+            }
+            WhatsAppCallState.Connected -> _state.update {
+                it?.copy(phase = CallPhase.Connected, connectedAtMs = it.connectedAtMs ?: System.currentTimeMillis())
+            }
+            is WhatsAppCallState.Ended -> end(
+                app,
+                when (state.reason) {
+                    WhatsAppCallEnd.DECLINED -> app.getString(R.string.call_wa_declined)
+                    WhatsAppCallEnd.NO_ANSWER -> app.getString(R.string.call_no_answer)
+                    WhatsAppCallEnd.CONNECTION_LOST -> app.getString(R.string.call_wa_connection_lost)
+                    WhatsAppCallEnd.UNSUPPORTED -> app.getString(R.string.call_wa_unsupported)
+                    null -> null
+                },
+            )
         }
     }
 
@@ -307,6 +395,11 @@ object ActiveCall {
     }
 
     fun setMicrophone(on: Boolean) {
+        whatsAppAudio?.let { audio ->
+            audio.muted = !on
+            _state.update { it?.copy(micOn = on) }
+            return
+        }
         val room = room ?: return
         scope?.launch {
             room.localParticipant.setMicrophoneEnabled(on)
@@ -352,6 +445,11 @@ object ActiveCall {
     }
 
     fun selectAudio(device: AudioDevice) {
+        audioSwitch?.let { switch ->
+            switch.selectDevice(device)
+            _state.update { it?.copy(audioDevice = switch.selectedAudioDevice) }
+            return
+        }
         room?.audioSwitchHandler?.selectDevice(device)
         refresh()
     }
@@ -364,12 +462,21 @@ object ActiveCall {
         if (ended.phase is CallPhase.Ended) return
         _state.value = ended.copy(phase = CallPhase.Ended(message))
         val (room, call, scope) = Triple(room, call, scope)
+        val (waCall, audio, switch) = Triple(whatsApp, whatsAppAudio, audioSwitch)
         this.room = null
         this.call = null
         this.scope = null
+        this.whatsApp = null
+        this.whatsAppAudio = null
+        this.audioSwitch = null
         someoneJoined = false
         room?.disconnect()
         room?.release()
+        audio?.stop()
+        switch?.stop()
+        // Tells the other side (once the call is over the core ignores it).
+        waCall?.hangUp()
+        waCall?.close()
         CallService.stop(app)
         OngoingCall.ended(ended.chat)
         app.appScope.launch {

@@ -1134,10 +1134,39 @@ pub enum StateChange {
     },
     RoomAvatarChanged,
     EncryptionEnabled,
+    /// A call, from before calls had details (only in what older versions stored); see
+    /// [`StateChange::CallLog`].
     Call,
+    /// A call in the chat, one entry per call: who made it is the event's sender (`is_own`: the
+    /// user). Matrix: someone started the room's call; WhatsApp: its call log.
+    CallLog {
+        video: bool,
+        outcome: CallOutcome,
+        /// How long an answered call lasted (seconds), when known.
+        #[serde(default)]
+        duration_secs: Option<u32>,
+    },
     Other {
         event_type: String,
     },
+}
+
+/// How a call went.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, estuary_ffi::Enum,
+)]
+pub enum CallOutcome {
+    /// Started (Matrix: join it while it lasts).
+    Started,
+    /// Talked.
+    Answered,
+    /// Answered on another of the user's devices.
+    AnsweredElsewhere,
+    /// Not answered: missed (by the user), or no answer (to the user's call).
+    Missed,
+    Declined,
+    /// Couldn't connect.
+    Failed,
 }
 
 #[derive(

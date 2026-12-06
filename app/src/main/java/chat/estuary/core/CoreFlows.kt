@@ -160,6 +160,19 @@ fun EstuaryCore.activeCallsFlow(): Flow<Set<ChatRef>> = callbackFlow {
     awaitClose { handle.cancel(); handle.close() }
 }.conflate()
 
+/**
+ * How the WhatsApp call [callId] ringing in [chat] stops ringing: the caller gave up, or another
+ * of the user's devices answered or declined it (once).
+ */
+fun EstuaryCore.whatsAppRingEndFlow(chat: ChatRef, callId: String): Flow<WhatsAppRingEnd> = callbackFlow {
+    val handle = whatsappWatchRinging(chat, callId, object : WhatsAppRingListener {
+        override fun onRingEnd(end: WhatsAppRingEnd) {
+            trySend(end)
+        }
+    })
+    awaitClose { handle.cancel(); handle.close() }
+}
+
 /** Calls others start, from every account. */
 fun EstuaryCore.incomingCalls(): Flow<IncomingCall> = callbackFlow {
     val handle = subscribeIncomingCalls(object : IncomingCallListener {

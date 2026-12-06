@@ -18,7 +18,7 @@ import chat.estuary.EstuaryApplication
 import chat.estuary.R
 
 /**
- * Keeps a Matrix call going while Estuary is in the background (Android stops the microphone
+ * Keeps a call (Matrix, or WhatsApp in Estuary) going while Estuary is in the background (Android stops the microphone
  * and camera of apps without a foreground service), with an ongoing-call notification to get
  * back to the call or hang up. Runs from when [CallActivity] joins a call until it leaves.
  */

@@ -222,7 +222,7 @@ impl NetworkSpaceView for CommunityView {
         network
             .joined_group(
                 chat_id,
-                &metadata.subject,
+                metadata.subject.as_deref().unwrap_or(""),
                 Some(&self.community.to_string()),
             )
             .await?;

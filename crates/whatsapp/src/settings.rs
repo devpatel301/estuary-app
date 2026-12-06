@@ -4,6 +4,8 @@
 
 use std::sync::Arc;
 
+use tracing::warn;
+
 use whatsapp_rust::{
     Jid,
     wacore::iq::groups::{
@@ -128,7 +130,7 @@ impl WhatsAppNetwork {
         }
         let meta = client
             .groups()
-            .get_metadata(&jid)
+            .fetch_metadata(&jid)
             .await
             .map_err(failed("cannot load the group"))?;
         let own = meta.participants.iter().find(|p| {
@@ -174,8 +176,8 @@ impl WhatsAppNetwork {
                 .and_then(|e| e.expiration)
                 .unwrap_or(0),
         );
-        if !meta.subject.is_empty() {
-            details.name = meta.subject.clone();
+        if let Some(subject) = meta.subject.clone().filter(|s| !s.is_empty()) {
+            details.name = subject;
         }
         Ok(details)
     }
@@ -188,7 +190,7 @@ impl WhatsAppNetwork {
         let client = self.client()?;
         let meta = client
             .groups()
-            .get_metadata(&jid)
+            .fetch_metadata(&jid)
             .await
             .map_err(failed("cannot load the members"))?;
         let mut members = Vec::with_capacity(meta.participants.len());
@@ -581,10 +583,14 @@ impl WhatsAppNetwork {
         let client = self.client()?;
         let profile = client.profile();
         if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
-            profile
+            let outcome = profile
                 .set_push_name(name.trim())
                 .await
                 .map_err(failed("cannot change your name"))?;
+            // The name is changed; only telling the user's other devices failed (they catch up).
+            if let whatsapp_rust::PushNameOutcome::SyncPending { source } = outcome {
+                warn!("your WhatsApp name changed, but not yet on your other devices: {source}");
+            }
         }
         if let Some(about) = about {
             profile

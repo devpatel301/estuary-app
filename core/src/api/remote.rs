@@ -87,6 +87,7 @@ estuary_base::__uniffi_remote_MediaInfo!();
 estuary_base::__uniffi_remote_MediaKind!();
 estuary_base::__uniffi_remote_StateChange!();
 estuary_base::__uniffi_remote_MembershipChange!();
+estuary_base::__uniffi_remote_CallOutcome!();
 estuary_base::__uniffi_remote_SendState!();
 estuary_base::__uniffi_remote_TimelineDiff!();
 estuary_base::__uniffi_remote_ChatKind!();

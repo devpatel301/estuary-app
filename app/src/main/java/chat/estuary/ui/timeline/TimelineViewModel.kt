@@ -76,6 +76,14 @@ sealed interface TimelineRow {
     ) : TimelineRow
 
     data class Notice(override val key: String, val change: StateChange) : TimelineRow
+
+    /** A call in the chat ([isOwn]: the user made it), to call back or join from. */
+    data class CallLog(
+        override val key: String,
+        val call: StateChange.CallLog,
+        val isOwn: Boolean,
+        val timestampMs: Long,
+    ) : TimelineRow
     data class DateDivider(override val key: String, val timestampMs: ULong) : TimelineRow
     data class ReadMarker(override val key: String) : TimelineRow
     data class Start(override val key: String) : TimelineRow
@@ -599,7 +607,8 @@ private fun TimelineItem?.message(): TimelineEvent? {
 private fun withoutRoomEvents(items: List<TimelineItem>): List<TimelineItem> {
     val kept = items.filter { item ->
         val change = ((item.content as? TimelineItemContent.Event)?.event?.content as? EventContent.State)?.change
-        change == null || change is StateChange.Call || change is StateChange.RoomCreated
+        change == null || change is StateChange.Call || change is StateChange.CallLog ||
+            change is StateChange.RoomCreated
     }
     return kept.filterIndexed { i, item ->
         if (item.content !is TimelineItemContent.DateDivider) return@filterIndexed true
@@ -620,7 +629,11 @@ internal fun toRows(items: List<TimelineItem>, isDirect: Boolean): List<Timeline
         if (!seen.add(item.id)) return@forEachIndexed
         when (val content = item.content) {
             is TimelineItemContent.Event -> when (val eventContent = content.event.content) {
-                is EventContent.State -> rows += TimelineRow.Notice(item.id, eventContent.change)
+                is EventContent.State -> rows += when (val change = eventContent.change) {
+                    is StateChange.CallLog ->
+                        TimelineRow.CallLog(item.id, change, content.event.isOwn, content.event.timestampMs.toLong())
+                    else -> TimelineRow.Notice(item.id, change)
+                }
                 is EventContent.Message -> {
                     val event = content.event
                     val groupStart = !sameGroup(items.getOrNull(i - 1).message(), event)

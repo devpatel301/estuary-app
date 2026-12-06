@@ -13,9 +13,9 @@ use rusqlite::params;
 use tracing::{info, warn};
 use whatsapp_rust::{
     Jid,
-    buffa::Message as _,
     download::MediaType,
     prelude::{MessageBuilderExt as _, MessageExt as _, MessageField, SendOptions, wa},
+    protobuf::Message as _,
     wacore_binary::JidExt as _,
 };
 
@@ -108,9 +108,15 @@ impl WhatsAppNetwork {
                 .media_key_timestamp
                 .is_some_and(|at| now.timestamp() - at < REUSE_FOR_SECS);
         if !reusable {
-            let bytes = client.download(&original).await.map_err(|e| {
-                CoreError::network(format!("cannot get the sticker (it may have expired): {e}"))
-            })?;
+            let bytes = client
+                .download(
+                    &original,
+                    whatsapp_rust::download::DownloadLimits::default(),
+                )
+                .await
+                .map_err(|e| {
+                    CoreError::network(format!("cannot get the sticker (it may have expired): {e}"))
+                })?;
             let uploaded = client
                 .upload(
                     bytes,
@@ -160,12 +166,12 @@ impl WhatsAppNetwork {
             height: sticker.height,
             ..Default::default()
         };
-        let message = wa::Message {
+        let message = whatsapp_rust::waproto::proto!(wa::Message {
             sticker_message: MessageField::some(sticker),
             ..Default::default()
-        };
+        });
 
-        let id = client.generate_message_id();
+        let id = client.generate_message_id().into_string();
         self.store
             .insert(
                 NewMessage {
@@ -193,10 +199,9 @@ impl WhatsAppNetwork {
             )
             .await?;
         let sent = client
-            .send_message_with_options(
-                to,
-                message,
-                SendOptions::default().with_message_id(id.clone()),
+            .send(
+                whatsapp_rust::SendRequest::new(&to, message)
+                    .with_options(SendOptions::default().with_message_id(crate::message_id(&id)?)),
             )
             .await;
         match sent {
@@ -303,7 +308,7 @@ fn recent_from_rows(rows: Vec<(String, String, i64, Vec<u8>)>) -> Vec<RecentStic
 /// What of a received or sent sticker can go out again unchanged: the file and how it looks,
 /// not the original's reply or forwarding details.
 fn reusable_sticker(original: &wa::message::StickerMessage) -> wa::message::StickerMessage {
-    wa::message::StickerMessage {
+    whatsapp_rust::waproto::proto!(wa::message::StickerMessage {
         url: original.url.clone(),
         file_sha256: original.file_sha256.clone(),
         file_enc_sha256: original.file_enc_sha256.clone(),
@@ -323,7 +328,7 @@ fn reusable_sticker(original: &wa::message::StickerMessage) -> wa::message::Stic
         accessibility_label: original.accessibility_label.clone(),
         emojis: original.emojis.clone(),
         ..Default::default()
-    }
+    })
 }
 
 /// The stored file details of video message `body` (JSON) with the round / GIF marks its media
@@ -348,15 +353,17 @@ mod tests {
     use super::*;
 
     fn sticker(hash: &[u8], animated: bool) -> Vec<u8> {
-        wa::Message {
-            sticker_message: MessageField::some(wa::message::StickerMessage {
-                file_sha256: Some(hash.to_vec()),
-                mimetype: Some("image/webp".into()),
-                is_animated: Some(animated),
-                ..Default::default()
-            }),
+        whatsapp_rust::waproto::proto!(wa::Message {
+            sticker_message: MessageField::some(whatsapp_rust::waproto::proto!(
+                wa::message::StickerMessage {
+                    file_sha256: Some(hash.to_vec()),
+                    mimetype: Some("image/webp".into()),
+                    is_animated: Some(animated),
+                    ..Default::default()
+                }
+            )),
             ..Default::default()
-        }
+        })
         .encode_to_vec()
     }
 
@@ -378,15 +385,15 @@ mod tests {
 
     #[test]
     fn marks_old_videos() {
-        let note = wa::Message {
+        let note = whatsapp_rust::waproto::proto!(wa::Message {
             ptv_message: MessageField::some(wa::message::VideoMessage::default()),
             ..Default::default()
-        }
+        })
         .encode_to_vec();
-        let plain = wa::Message {
+        let plain = whatsapp_rust::waproto::proto!(wa::Message {
             video_message: MessageField::some(wa::message::VideoMessage::default()),
             ..Default::default()
-        }
+        })
         .encode_to_vec();
         let body = r#"{"type":"media","kind":"video","caption":null,"info":{"seconds":3,"voice":false,"thumbnail":true}}"#;
         let info: StoredMediaInfo =

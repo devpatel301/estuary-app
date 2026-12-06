@@ -4,12 +4,14 @@ import android.content.Context
 import chat.estuary.EstuaryApplication
 import chat.estuary.core.ChatRef
 import chat.estuary.core.NetworkKind
+import chat.estuary.prefs.WhatsAppCallMode
 import kotlinx.coroutines.launch
 
 /**
  * Calls from a chat (its top bar, or swiping it in the chat list): Matrix calls are MatrixRTC
  * calls inside Estuary ([CallActivity], media through LiveKit); WhatsApp calls are handed to the
- * WhatsApp or phone app ([WhatsAppCalls]).
+ * WhatsApp or phone app ([WhatsAppCalls]), or made in Estuary too when the user chose that
+ * (experimental, voice only).
  */
 object Calls {
 
@@ -30,7 +32,11 @@ object Calls {
     fun start(app: EstuaryApplication, context: Context, chat: ChatRef, name: String, isDirect: Boolean, video: Boolean) {
         when (chat.network) {
             NetworkKind.MATRIX -> CallActivity.start(context, chat, name, isDirect, video)
-            NetworkKind.WHATS_APP -> app.appScope.launch { WhatsAppCalls.call(app, context, chat, video) }
+            NetworkKind.WHATS_APP -> if (app.prefs.current.whatsAppCalls == WhatsAppCallMode.Estuary) {
+                CallActivity.start(context, chat, name, isDirect, video = false)
+            } else {
+                app.appScope.launch { WhatsAppCalls.call(app, context, chat, video) }
+            }
         }
     }
 }

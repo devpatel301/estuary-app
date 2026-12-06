@@ -598,34 +598,40 @@ mod tests {
 
     #[test]
     fn mentions_in_text_and_captions() {
-        let context = wa::ContextInfo {
+        let context = whatsapp_rust::waproto::proto!(wa::ContextInfo {
             mentioned_jid: vec![
                 "15551234567@s.whatsapp.net".into(),
                 "100000012345678@lid".into(),
                 "not a jid".into(),
             ],
             ..Default::default()
-        };
-        let text = wa::Message {
-            extended_text_message: MessageField::some(wa::message::ExtendedTextMessage {
-                text: Some("@15551234567 hi".into()),
-                context_info: MessageField::some(context.clone()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let photo = wa::Message {
-            ephemeral_message: MessageField::some(wa::message::FutureProofMessage {
-                message: MessageField::some(wa::Message {
-                    image_message: MessageField::some(wa::message::ImageMessage {
-                        context_info: MessageField::some(context),
-                        ..Default::default()
-                    }),
+        });
+        let text = whatsapp_rust::waproto::proto!(wa::Message {
+            extended_text_message: MessageField::some(whatsapp_rust::waproto::proto!(
+                wa::message::ExtendedTextMessage {
+                    text: Some("@15551234567 hi".into()),
+                    context_info: MessageField::some(context.clone()),
                     ..Default::default()
-                }),
-            }),
+                }
+            )),
             ..Default::default()
-        };
+        });
+        let photo = whatsapp_rust::waproto::proto!(wa::Message {
+            ephemeral_message: MessageField::some(whatsapp_rust::waproto::proto!(
+                wa::message::FutureProofMessage {
+                    message: MessageField::some(whatsapp_rust::waproto::proto!(wa::Message {
+                        image_message: MessageField::some(whatsapp_rust::waproto::proto!(
+                            wa::message::ImageMessage {
+                                context_info: MessageField::some(context),
+                                ..Default::default()
+                            }
+                        )),
+                        ..Default::default()
+                    })),
+                }
+            )),
+            ..Default::default()
+        });
         for message in [text, photo] {
             let users = mentioned_users(&message);
             assert!(users.contains(&"15551234567".to_owned()), "{users:?}");
@@ -674,10 +680,10 @@ mod tests {
 
     #[test]
     fn everyone_is_mentioned_without_a_list() {
-        let context = wa::ContextInfo {
+        let context = whatsapp_rust::waproto::proto!(wa::ContextInfo {
             non_jid_mentions: Some(1),
             ..Default::default()
-        };
+        });
         let all = stored(Some(&context));
         assert!(all.everyone);
         assert!(all.people.is_empty());
@@ -686,13 +692,14 @@ mod tests {
         // Kept with the message, and older rows (without it) read back as before.
         let json = serde_json::to_string(&all).unwrap();
         assert_eq!(json, r#"{"everyone":true}"#);
-        let old: StoredMentions = serde_json::from_str(r#"{"people":["1@s.whatsapp.net"]}"#).unwrap();
+        let old: StoredMentions =
+            serde_json::from_str(r#"{"people":["1@s.whatsapp.net"]}"#).unwrap();
         assert!(!old.everyone);
     }
 
     #[test]
     fn stores_what_the_context_lists() {
-        let context = wa::ContextInfo {
+        let context = whatsapp_rust::waproto::proto!(wa::ContextInfo {
             mentioned_jid: vec![
                 format!("{PHONE}@s.whatsapp.net"),
                 format!("{LID}:3@lid"),
@@ -701,17 +708,17 @@ mod tests {
                 "nonsense".into(),
             ],
             group_mentions: vec![
-                wa::GroupMention {
+                whatsapp_rust::waproto::proto!(wa::GroupMention {
                     group_jid: Some(GROUP.into()),
                     group_subject: Some(" Announcements ".into()),
-                },
-                wa::GroupMention {
+                }),
+                whatsapp_rust::waproto::proto!(wa::GroupMention {
                     group_jid: None,
                     group_subject: Some("No id".into()),
-                },
+                }),
             ],
             ..Default::default()
-        };
+        });
         assert_eq!(
             stored(Some(&context)),
             mentions(
@@ -721,14 +728,16 @@ mod tests {
         );
         assert!(stored(None).is_empty());
         // Kept with the message, and read back from JSON (without it when there are none).
-        let message = wa::Message {
-            extended_text_message: MessageField::some(wa::message::ExtendedTextMessage {
-                text: Some(format!("@{PHONE} hi")),
-                context_info: MessageField::some(context),
-                ..Default::default()
-            }),
+        let message = whatsapp_rust::waproto::proto!(wa::Message {
+            extended_text_message: MessageField::some(whatsapp_rust::waproto::proto!(
+                wa::message::ExtendedTextMessage {
+                    text: Some(format!("@{PHONE} hi")),
+                    context_info: MessageField::some(context),
+                    ..Default::default()
+                }
+            )),
             ..Default::default()
-        };
+        });
         let body = convert::body(&message).unwrap();
         let Some((_, kept)) = text_of(&body) else {
             panic!("not text");
@@ -746,26 +755,34 @@ mod tests {
     #[test]
     fn unwraps_group_mentioned_messages() {
         // A message mentioning a group can come wrapped for older clients.
-        let inner = wa::Message {
-            extended_text_message: MessageField::some(wa::message::ExtendedTextMessage {
-                text: Some(format!("Read @{GROUP}")),
-                context_info: MessageField::some(wa::ContextInfo {
-                    group_mentions: vec![wa::GroupMention {
-                        group_jid: Some(GROUP.into()),
-                        group_subject: Some("Team".into()),
-                    }],
+        let inner = whatsapp_rust::waproto::proto!(wa::Message {
+            extended_text_message: MessageField::some(whatsapp_rust::waproto::proto!(
+                wa::message::ExtendedTextMessage {
+                    text: Some(format!("Read @{GROUP}")),
+                    context_info: MessageField::some(whatsapp_rust::waproto::proto!(
+                        wa::ContextInfo {
+                            group_mentions: vec![whatsapp_rust::waproto::proto!(
+                                wa::GroupMention {
+                                    group_jid: Some(GROUP.into()),
+                                    group_subject: Some("Team".into()),
+                                }
+                            )],
+                            ..Default::default()
+                        }
+                    )),
                     ..Default::default()
-                }),
-                ..Default::default()
-            }),
+                }
+            )),
             ..Default::default()
-        };
-        let wrapped = wa::Message {
-            group_mentioned_message: MessageField::some(wa::message::FutureProofMessage {
-                message: MessageField::some(inner),
-            }),
+        });
+        let wrapped = whatsapp_rust::waproto::proto!(wa::Message {
+            group_mentioned_message: MessageField::some(whatsapp_rust::waproto::proto!(
+                wa::message::FutureProofMessage {
+                    message: MessageField::some(inner),
+                }
+            )),
             ..Default::default()
-        };
+        });
         let Some(StoredBody::Text { text, mentions, .. }) = convert::body(&wrapped) else {
             panic!("not text");
         };

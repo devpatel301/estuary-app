@@ -8,10 +8,15 @@ use whatsapp_rust::prelude::wa;
 pub(crate) fn text(message: &wa::Message) -> Option<String> {
     if let Some(m) = message.request_payment_message.as_option() {
         let amount = m.amount.as_option().and_then(money).or_else(|| {
-            m.amount1000
-                .map(|amount| format_amount(amount as f64 / 1000.0, m.currency_code_iso4217.as_deref()))
+            m.amount1000.map(|amount| {
+                format_amount(amount as f64 / 1000.0, m.currency_code_iso4217.as_deref())
+            })
         });
-        return Some(card("Payment request", amount, note(m.note_message.as_option())));
+        return Some(card(
+            "Payment request",
+            amount,
+            note(m.note_message.as_option()),
+        ));
     }
     if let Some(m) = message.send_payment_message.as_option() {
         return Some(card("Payment sent", None, note(m.note_message.as_option())));
@@ -84,7 +89,10 @@ fn note(message: Option<&wa::Message>) -> Option<String> {
 fn money(m: &wa::Money) -> Option<String> {
     let value = m.value?;
     let offset = m.offset.filter(|o| *o > 0).unwrap_or(1);
-    Some(format_amount(value as f64 / f64::from(offset), m.currency_code.as_deref()))
+    Some(format_amount(
+        value as f64 / f64::from(offset),
+        m.currency_code.as_deref(),
+    ))
 }
 
 /// "₹1,200.50" for India's rupee (grouped the Indian way), "USD 12.00" for others without a sign.
@@ -156,24 +164,31 @@ mod tests {
 
     #[test]
     fn shows_requests_and_splits() {
-        let request = wa::Message {
+        let request = whatsapp_rust::waproto::proto!(wa::Message {
             request_payment_message: whatsapp_rust::prelude::MessageField::some(
-                wa::message::RequestPaymentMessage {
-                    amount: whatsapp_rust::prelude::MessageField::some(wa::Money {
-                        value: Some(50000),
-                        offset: Some(100),
-                        currency_code: Some("INR".into()),
-                    }),
-                    note_message: whatsapp_rust::prelude::MessageField::some(wa::Message {
-                        conversation: Some("Dinner".into()),
-                        ..Default::default()
-                    }),
+                whatsapp_rust::waproto::proto!(wa::message::RequestPaymentMessage {
+                    amount: whatsapp_rust::prelude::MessageField::some(
+                        whatsapp_rust::waproto::proto!(wa::Money {
+                            value: Some(50000),
+                            offset: Some(100),
+                            currency_code: Some("INR".into()),
+                        })
+                    ),
+                    note_message: whatsapp_rust::prelude::MessageField::some(
+                        whatsapp_rust::waproto::proto!(wa::Message {
+                            conversation: Some("Dinner".into()),
+                            ..Default::default()
+                        })
+                    ),
                     ..Default::default()
-                },
+                }),
             ),
             ..Default::default()
-        };
-        assert_eq!(text(&request).unwrap(), "💸 *Payment request* · ₹500.00\nDinner");
+        });
+        assert_eq!(
+            text(&request).unwrap(),
+            "💸 *Payment request* · ₹500.00\nDinner"
+        );
         assert_eq!(text(&wa::Message::default()), None);
     }
 }

@@ -79,10 +79,12 @@ pub(crate) fn forwarding_score(message: &wa::Message) -> u32 {
 pub(crate) fn mark_forwarded(message: &mut wa::Message) {
     // A plain text has no context: it becomes an extended text.
     if let Some(text) = message.conversation.take() {
-        message.extended_text_message = MessageField::some(wa::message::ExtendedTextMessage {
-            text: Some(text),
-            ..Default::default()
-        });
+        message.extended_text_message = MessageField::some(whatsapp_rust::waproto::proto!(
+            wa::message::ExtendedTextMessage {
+                text: Some(text),
+                ..Default::default()
+            }
+        ));
     }
     let contexts = [
         message
@@ -197,26 +199,30 @@ mod tests {
 
     #[test]
     fn forwarding_round_trip() {
-        let mut text = wa::Message {
+        let mut text = whatsapp_rust::waproto::proto!(wa::Message {
             conversation: Some("hi".into()),
             ..Default::default()
-        };
+        });
         assert_eq!(forwarding_score(&text), 0);
         mark_forwarded(&mut text);
         assert!(text.conversation.is_none());
         assert_eq!(forwarding_score(&text), 1);
 
-        let mut image = wa::Message {
-            image_message: MessageField::some(wa::message::ImageMessage {
-                context_info: MessageField::some(wa::ContextInfo {
-                    forwarding_score: Some(4),
-                    is_forwarded: Some(true),
+        let mut image = whatsapp_rust::waproto::proto!(wa::Message {
+            image_message: MessageField::some(whatsapp_rust::waproto::proto!(
+                wa::message::ImageMessage {
+                    context_info: MessageField::some(whatsapp_rust::waproto::proto!(
+                        wa::ContextInfo {
+                            forwarding_score: Some(4),
+                            is_forwarded: Some(true),
+                            ..Default::default()
+                        }
+                    )),
                     ..Default::default()
-                }),
-                ..Default::default()
-            }),
+                }
+            )),
             ..Default::default()
-        };
+        });
         assert_eq!(forwarding_score(&image), 4);
         mark_forwarded(&mut image);
         assert_eq!(forwarding_score(&image), 4);
