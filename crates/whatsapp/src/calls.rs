@@ -1,14 +1,19 @@
-//! Native 1:1 voice calls (experimental; the app makes them opt-in). whatsapp-rust's voip runtime
-//! does the signalling, the relays and the media encryption; the app records and plays the audio.
+//! Native 1:1 voice and video calls. whatsapp-rust's voip runtime does the signalling, the relays
+//! and the media encryption; the app records and plays the audio, and encodes and decodes video.
 //! The microphone (16 kHz mono PCM from the app) is encoded here with libopus the way WhatsApp's
 //! apps do it: one 60 ms SILK frame per packet, 24 kbit/s. (Android's own encoder makes 20 ms
 //! frames, which WhatsApp receives but doesn't play.) Incoming audio is passed on as it comes:
 //! 60 ms Opus packets, which Android's decoder plays.
 //!
+//! Video is H.264 both ways (Annex-B access units; the app's encoder sends upright pictures, so no
+//! rotation is announced). The camera can go on and off during a call: a voice call asks the other
+//! side to switch to video, and their asking is accepted at once (WhatsApp's apps do the same; the
+//! request times out in 5 s), with our own camera left off until the user turns it on.
+//!
 //! Offers ring through [`Network::incoming_calls`](estuary_base::networks::Network): an
 //! `IncomingCall` whose `event_id` is the call id. [`WhatsAppNetwork::ring_end`] says how one
-//! stopped ringing (unless it was answered or declined here). One call at a time; group calls and
-//! video aren't supported (a video call is answered with voice only).
+//! stopped ringing (unless it was answered or declined here). One call at a time; group calls
+//! aren't supported.
 
 use std::{
     collections::HashMap,
@@ -21,11 +26,15 @@ use std::{
 
 use bytes::Bytes;
 use tokio::sync::{Notify, broadcast};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 use whatsapp_rust::{
     Jid,
     types::call::{CallAction, IncomingCall as WaCall},
-    voip::{AudioCodec, AudioFormat, CallEvent, CallHandle, EncodedAudioFrame},
+    voip::{
+        AudioCodec, AudioFormat, CallEvent, CallHandle, EncodedAudioFrame, KeyframeUrgency,
+        TimedVideoFrame, VIDEO_UPGRADE_TIMEOUT, VideoFrame, VideoSource, VideoState,
+        VideoUpgradeToken,
+    },
     wacore::stanza::call::{
         REJECT_REASON_BUSY, TERMINATE_REASON_ACCEPTED_ELSEWHERE,
         TERMINATE_REASON_REJECTED_ELSEWHERE,
@@ -54,12 +63,40 @@ const SEND_QUEUE: usize = 3;
 const PLAY_QUEUE: usize = 8;
 /// WhatsApp's native Opus profile: 16 kHz, one packet per 60 ms.
 const FORMAT: AudioFormat = AudioFormat::OPUS_16KHZ_60MS;
+/// Camera pictures waiting to go out: any more and the newest are dropped (the app then makes a
+/// keyframe, so the other side doesn't decode from a missing picture).
+const VIDEO_SEND_QUEUE: usize = 3;
+/// Pictures received, waiting for the app.
+const VIDEO_PLAY_QUEUE: usize = 8;
+/// RTP clock ticks between pictures at 15 fps (pictures carry their own capture times; this is
+/// only the cadence the library is told).
+const VIDEO_STRIDE: u32 = 90_000 / 15;
 
 /// What the app hears about a call it's in (on core threads: return quickly).
 pub trait CallEvents: Send + Sync {
     fn state(&self, state: CallStatus);
     /// One Opus packet from the other side (16 kHz mono), to decode and play.
     fn audio(&self, packet: Vec<u8>);
+    /// One picture from the other side's camera, to decode and show.
+    fn video(&self, picture: Picture);
+    /// Our camera's encoder must make a keyframe (the call can't send before one, or the other
+    /// side lost pictures).
+    fn keyframe_needed(&self);
+    /// The other side's camera went on or off.
+    fn peer_video(&self, on: bool);
+    /// Turning our camera on didn't work (the other side didn't take video): it's off again.
+    fn camera_refused(&self);
+}
+
+/// One H.264 access unit from the other side.
+#[derive(Debug, Clone)]
+pub struct Picture {
+    /// Annex-B (start codes included).
+    pub data: Vec<u8>,
+    /// Starts a new sequence (IDR, SPS, PPS): a decoder can start here.
+    pub keyframe: bool,
+    /// Quarter turns to rotate it by, clockwise, 0..=3.
+    pub rotation: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,7 +243,7 @@ impl WhatsAppNetwork {
             ..
         } = &call.action
         {
-            info!(
+            debug!(
                 "WhatsApp call {call_id}: transport signal type {transport_message_type:?} round {p2p_cand_round:?}"
             );
         } else {
@@ -389,10 +426,12 @@ impl WhatsAppNetwork {
         }
     }
 
-    /// Calls the person of the direct chat `chat_id`.
+    /// Calls the person of the direct chat `chat_id`; `video`: a video call (the app sends its
+    /// camera from the start).
     pub async fn start_call(
         &self,
         chat_id: &str,
+        video: bool,
         events: Arc<dyn CallEvents>,
     ) -> Result<Arc<NativeCall>, CoreError> {
         let client = self.client()?;
@@ -408,12 +447,14 @@ impl WhatsAppNetwork {
         let signals = self.calls.signals.subscribe();
         let (send, outgoing) = async_channel::bounded::<Bytes>(SEND_QUEUE);
         let (incoming, play) = async_channel::bounded::<EncodedAudioFrame>(PLAY_QUEUE);
-        let started = client
-            .voip()
-            .call(&peer)
-            .encoded_audio(FORMAT, outgoing, incoming)
-            .start()
-            .await;
+        let (camera, pictures) = VideoIo::new();
+        let voip = client.voip();
+        let mut builder = voip.call(&peer).encoded_audio(FORMAT, outgoing, incoming);
+        if video {
+            let (source, sink) = camera.endpoints();
+            builder = builder.video(source, sink);
+        }
+        let started = builder.start().await;
         let handle = match started {
             Ok(handle) => handle,
             Err(e) => {
@@ -427,26 +468,33 @@ impl WhatsAppNetwork {
             call_id: handle.call_id().to_owned(),
             chat: chat_id.to_owned(),
             caller: None,
-            video: false,
+            video,
             at_ms: chrono::Utc::now().timestamp_millis(),
         };
         Ok(NativeCall::run(
-            handle,
-            log,
-            encoder,
-            send,
+            Setup {
+                handle,
+                log,
+                encoder,
+                send,
+                camera,
+                camera_on: video,
+                events,
+                busy: self.calls.busy.clone(),
+                outgoing: true,
+            },
             play,
+            pictures,
             signals,
-            events,
-            self.calls.busy.clone(),
-            true,
         ))
     }
 
-    /// Answers the offer `call_id` (it must still ring).
+    /// Answers the offer `call_id` (it must still ring); `video`: with the camera on, if it's a
+    /// video call (else with voice; the other side's video still shows).
     pub async fn answer_call(
         &self,
         call_id: &str,
+        video: bool,
         events: Arc<dyn CallEvents>,
     ) -> Result<Arc<NativeCall>, CoreError> {
         let client = self.client()?;
@@ -458,12 +506,17 @@ impl WhatsAppNetwork {
         let signals = self.calls.signals.subscribe();
         let (send, outgoing) = async_channel::bounded::<Bytes>(SEND_QUEUE);
         let (incoming, play) = async_channel::bounded::<EncodedAudioFrame>(PLAY_QUEUE);
-        let started = client
-            .voip()
-            .accept(&offer)
-            .encoded_audio(FORMAT, outgoing, incoming)
-            .start()
-            .await;
+        let (camera, pictures) = VideoIo::new();
+        let offered_video = matches!(offer.action, CallAction::Offer { is_video: true, .. });
+        let voip = client.voip();
+        let mut builder = voip.accept(&offer).encoded_audio(FORMAT, outgoing, incoming);
+        // A video call is answered with video either way, so its pictures come; without the
+        // camera, our direction is stopped right after.
+        if offered_video {
+            let (source, sink) = camera.endpoints();
+            builder = builder.video(source, sink);
+        }
+        let started = builder.start().await;
         let handle = match started {
             Ok(handle) => handle,
             Err(e) => {
@@ -481,17 +534,26 @@ impl WhatsAppNetwork {
             video: offered.as_ref().is_some_and(|o| o.video),
             at_ms: offered.map_or_else(|| chrono::Utc::now().timestamp_millis(), |o| o.at_ms),
         };
-        Ok(NativeCall::run(
-            handle,
-            log,
-            encoder,
-            send,
+        let call = NativeCall::run(
+            Setup {
+                handle,
+                log,
+                encoder,
+                send,
+                camera,
+                camera_on: offered_video && video,
+                events,
+                busy: self.calls.busy.clone(),
+                outgoing: false,
+            },
             play,
+            pictures,
             signals,
-            events,
-            self.calls.busy.clone(),
-            false,
-        ))
+        );
+        if offered_video && !video {
+            call.set_camera(false);
+        }
+        Ok(call)
     }
 
     /// Declines the offer `call_id`, so the caller stops ringing this device.
@@ -519,6 +581,72 @@ fn new_encoder() -> Result<WaOpusEncoder, CoreError> {
         .map_err(|e| CoreError::unsupported(format!("cannot set up the call's audio: {e}")))
 }
 
+/// Our camera, as the call reads it: access units with their capture times.
+#[derive(Clone)]
+struct CameraSource {
+    timed: async_channel::Receiver<TimedVideoFrame>,
+    /// Only for the trait: the call reads the timed pictures.
+    plain: async_channel::Receiver<Vec<u8>>,
+}
+
+impl VideoSource for CameraSource {
+    fn frames(&self) -> async_channel::Receiver<Vec<u8>> {
+        self.plain.clone()
+    }
+
+    fn timed_frames(&self) -> Option<async_channel::Receiver<TimedVideoFrame>> {
+        Some(self.timed.clone())
+    }
+
+    fn rtp_timestamp_stride(&self) -> u32 {
+        VIDEO_STRIDE
+    }
+}
+
+/// A call's video endpoints: the same ones each time video (re)starts.
+struct VideoIo {
+    send: async_channel::Sender<TimedVideoFrame>,
+    source: CameraSource,
+    sink: async_channel::Sender<VideoFrame>,
+}
+
+impl VideoIo {
+    /// The endpoints, and where the other side's pictures arrive.
+    fn new() -> (Self, async_channel::Receiver<VideoFrame>) {
+        let (send, timed) = async_channel::bounded(VIDEO_SEND_QUEUE);
+        let (_, plain) = async_channel::bounded(1);
+        let (sink, pictures) = async_channel::bounded(VIDEO_PLAY_QUEUE);
+        let io = Self {
+            send,
+            source: CameraSource { timed, plain },
+            sink,
+        };
+        (io, pictures)
+    }
+
+    fn endpoints(&self) -> (CameraSource, async_channel::Sender<VideoFrame>) {
+        (self.source.clone(), self.sink.clone())
+    }
+
+    /// Forgets pictures from before the camera went off.
+    fn drain(&self) {
+        while self.source.timed.try_recv().is_ok() {}
+    }
+}
+
+/// What a call starts with.
+struct Setup {
+    handle: CallHandle,
+    log: LogTo,
+    encoder: WaOpusEncoder,
+    send: async_channel::Sender<Bytes>,
+    camera: VideoIo,
+    camera_on: bool,
+    events: Arc<dyn CallEvents>,
+    busy: Arc<AtomicBool>,
+    outgoing: bool,
+}
+
 /// A call this device is in. [`Self::hang_up`] ends it; it also ends from the other side.
 pub struct NativeCall {
     handle: CallHandle,
@@ -530,35 +658,141 @@ pub struct NativeCall {
     live: AtomicBool,
     /// Packets handed to the call (for the log).
     sent: std::sync::atomic::AtomicU64,
+    camera: VideoIo,
+    /// The user wants the camera on.
+    camera_on: AtomicBool,
+    /// One camera change at a time (they wait for signalling).
+    camera_change: tokio::sync::Mutex<()>,
+    /// Pictures handed to the call (for the log).
+    pictures_sent: std::sync::atomic::AtomicU64,
+    events: Arc<dyn CallEvents>,
     hang_up: Notify,
     busy: Arc<AtomicBool>,
 }
 
 impl NativeCall {
-    #[allow(clippy::too_many_arguments)]
     fn run(
-        handle: CallHandle,
-        log: LogTo,
-        encoder: WaOpusEncoder,
-        send: async_channel::Sender<Bytes>,
+        setup: Setup,
         play: async_channel::Receiver<EncodedAudioFrame>,
+        pictures: async_channel::Receiver<VideoFrame>,
         signals: broadcast::Receiver<Signal>,
-        events: Arc<dyn CallEvents>,
-        busy: Arc<AtomicBool>,
-        outgoing: bool,
     ) -> Arc<Self> {
+        let outgoing = setup.outgoing;
         let call = Arc::new(Self {
-            handle,
-            log,
-            send,
-            encoder: StdMutex::new((encoder, Vec::with_capacity(WA_FRAME_SAMPLES * 2))),
+            handle: setup.handle,
+            log: setup.log,
+            send: setup.send,
+            encoder: StdMutex::new((setup.encoder, Vec::with_capacity(WA_FRAME_SAMPLES * 2))),
             live: AtomicBool::new(!outgoing),
             sent: std::sync::atomic::AtomicU64::new(0),
+            camera: setup.camera,
+            camera_on: AtomicBool::new(setup.camera_on),
+            camera_change: tokio::sync::Mutex::new(()),
+            pictures_sent: std::sync::atomic::AtomicU64::new(0),
+            events: setup.events,
             hang_up: Notify::new(),
-            busy,
+            busy: setup.busy,
         });
-        estuary_base::runtime::handle().spawn(call.clone().drive(play, signals, events, outgoing));
+        estuary_base::runtime::handle().spawn(call.clone().drive(play, pictures, signals, outgoing));
         call
+    }
+
+    /// One picture from our camera: an H.264 access unit (Annex-B; keyframes with their SPS and
+    /// PPS), `timestamp` its capture time on the 90 kHz clock. `false` when it was dropped (the
+    /// network can't keep up): the next one should be a keyframe.
+    pub fn send_video(&self, data: Vec<u8>, timestamp: u32) -> bool {
+        if !self.camera_on.load(Ordering::Relaxed) {
+            return true;
+        }
+        let picture = TimedVideoFrame::builder()
+            .data(data)
+            .timestamp(timestamp)
+            .build();
+        let sent = self.camera.send.try_send(picture).is_ok();
+        if sent && self.pictures_sent.fetch_add(1, Ordering::Relaxed) == 0 {
+            debug!("WhatsApp call {}: first picture out", self.handle.call_id());
+        }
+        sent
+    }
+
+    /// Asks the other side for a keyframe (our decoder lost track).
+    pub fn request_keyframe(&self) {
+        self.handle
+            .request_peer_keyframe(KeyframeUrgency::Coalesced);
+    }
+
+    /// Turns our camera on or off. On: the call becomes a video call if it wasn't (the other
+    /// side's app switches; if it doesn't, the listener hears `camera_refused`).
+    pub fn set_camera(self: &Arc<Self>, on: bool) {
+        self.camera_on.store(on, Ordering::SeqCst);
+        let call = self.clone();
+        estuary_base::runtime::handle().spawn(async move {
+            let _change = call.camera_change.lock().await;
+            // Changed again meanwhile: that change follows.
+            if call.camera_on.load(Ordering::SeqCst) != on {
+                return;
+            }
+            let call_id = call.handle.call_id().to_owned();
+            if !on {
+                if let Err(e) = call.handle.stop_video().await {
+                    warn!("WhatsApp call {call_id}: cannot stop the camera: {e}");
+                }
+                return;
+            }
+            // Already sending (the screen instead of the camera, or the camera again).
+            if call.handle.video_states().map(|(ours, _)| ours) == Some(VideoState::Enabled) {
+                return;
+            }
+            call.camera.drain();
+            let (source, sink) = call.camera.endpoints();
+            // Back on in a video call; else the call switches to video.
+            let upgrade = match call.handle.resume_video(source, sink).await {
+                Ok(()) => false,
+                Err(resume) => {
+                    let (source, sink) = call.camera.endpoints();
+                    match call.handle.start_video(source, sink).await {
+                        Ok(()) => true,
+                        Err(e) => {
+                            warn!("WhatsApp call {call_id}: cannot turn the camera on: {resume}; {e}");
+                            call.camera_on.store(false, Ordering::SeqCst);
+                            call.events.camera_refused();
+                            return;
+                        }
+                    }
+                }
+            };
+            info!("WhatsApp call {call_id}: camera on (switching to video: {upgrade})");
+            if upgrade {
+                // Unanswered, the library stops our video after its timeout, silently.
+                let call = call.clone();
+                estuary_base::runtime::handle().spawn(async move {
+                    tokio::time::sleep(VIDEO_UPGRADE_TIMEOUT + Duration::from_secs(1)).await;
+                    let ours = call.handle.video_states().map(|(ours, _)| ours);
+                    if call.camera_on.load(Ordering::SeqCst) && ours != Some(VideoState::Enabled) {
+                        info!("WhatsApp call {call_id}: switching to video not taken ({ours:?})");
+                        call.camera_on.store(false, Ordering::SeqCst);
+                        call.events.camera_refused();
+                    }
+                });
+            }
+        });
+    }
+
+    /// The other side asked to switch to video: their pictures come, our camera stays as it is.
+    async fn take_video(self: Arc<Self>, request: VideoUpgradeToken) {
+        let _change = self.camera_change.lock().await;
+        let call_id = self.handle.call_id().to_owned();
+        let (source, sink) = self.camera.endpoints();
+        if let Err(e) = self.handle.accept_video(request, source, sink).await {
+            warn!("WhatsApp call {call_id}: cannot take the other side's video: {e}");
+            return;
+        }
+        info!("WhatsApp call {call_id}: switched to video by the other side");
+        if !self.camera_on.load(Ordering::SeqCst)
+            && let Err(e) = self.handle.stop_video().await
+        {
+            warn!("WhatsApp call {call_id}: cannot keep the camera off: {e}");
+        }
     }
 
     /// Microphone audio: 16 kHz mono 16-bit PCM, any length (encoded once 60 ms are in). Dropped
@@ -585,7 +819,7 @@ impl NativeCall {
             if self.send.try_send(Bytes::from(packet)).is_ok()
                 && self.sent.fetch_add(1, Ordering::Relaxed) < 3
             {
-                info!("WhatsApp call: packet out: {len} bytes, TOC {toc:#04x}");
+                debug!("WhatsApp call: packet out: {len} bytes, TOC {toc:#04x}");
             }
         }
     }
@@ -599,10 +833,11 @@ impl NativeCall {
     async fn drive(
         self: Arc<Self>,
         play: async_channel::Receiver<EncodedAudioFrame>,
+        pictures: async_channel::Receiver<VideoFrame>,
         mut signals: broadcast::Receiver<Signal>,
-        events: Arc<dyn CallEvents>,
         outgoing: bool,
     ) {
+        let events = self.events.clone();
         let call_id = self.handle.call_id().to_owned();
         let Some(mut media) = self.handle.take_events() else {
             warn!("WhatsApp call {call_id}: its events were taken already");
@@ -611,7 +846,7 @@ impl NativeCall {
         let mut answered = !outgoing;
         // When both sides were in it, for how long it lasted.
         let mut connected_at = (!outgoing).then(std::time::Instant::now);
-        let (mut media_open, mut play_open) = (true, true);
+        let (mut media_open, mut play_open, mut pictures_open) = (true, true, true);
         events.state(if outgoing {
             CallStatus::Ringing
         } else {
@@ -619,9 +854,10 @@ impl NativeCall {
         });
         let unanswered = tokio::time::sleep(OUTGOING_RING);
         tokio::pin!(unanswered);
-        // How the media goes, logged every few seconds (counts only, no content).
+        // How the media goes, logged every few seconds in debug builds (counts only, no content).
         let mut report = tokio::time::interval(Duration::from_secs(5));
         let (mut opus, mut other, mut sent_before) = (0u64, 0u64, 0u64);
+        let (mut received_pictures, mut pictures_before) = (0u64, 0u64);
         // The other side's RTCP: whether it gets our audio (the highest packet it has had from us).
         let (mut rtcp, mut their_view) = (0u64, String::new());
         // Why it ended, and whether the other side ended it (then there's nobody to tell).
@@ -657,8 +893,38 @@ impl NativeCall {
                         warn!("WhatsApp call {call_id}: relay failed: {event:?}");
                         break (Some(CallEnd::ConnectionLost), false)
                     }
-                    Ok(CallEvent::OutboundMediaDropped { packets, .. }) => {
-                        warn!("WhatsApp call {call_id}: {packets} packets dropped going out");
+                    Ok(CallEvent::OutboundMediaDropped { packets, video_access_units }) => {
+                        warn!(
+                            "WhatsApp call {call_id}: {packets} packets, {video_access_units} pictures dropped going out"
+                        );
+                    }
+                    Ok(CallEvent::VideoKeyframeNeeded) => events.keyframe_needed(),
+                    Ok(CallEvent::PeerVideoStateChanged { state, orientation, upgrade_token, .. }) => {
+                        info!("WhatsApp call {call_id}: other side's video {state:?} (rotation {orientation:?})");
+                        match state {
+                            VideoState::UpgradeRequest | VideoState::UpgradeRequestV2 => {
+                                events.peer_video(true);
+                                if let Some(request) = upgrade_token {
+                                    estuary_base::runtime::handle()
+                                        .spawn(self.clone().take_video(request));
+                                }
+                            }
+                            VideoState::Enabled => events.peer_video(true),
+                            VideoState::Disabled | VideoState::Paused | VideoState::Stopped => {
+                                events.peer_video(false);
+                            }
+                            // Our asking to switch to video was turned down.
+                            VideoState::UpgradeReject | VideoState::UpgradeRejectByTimeout => {
+                                if self.camera_on.swap(false, Ordering::SeqCst) {
+                                    events.camera_refused();
+                                }
+                            }
+                            // Their asking was withdrawn.
+                            VideoState::UpgradeCancel | VideoState::UpgradeCancelByTimeout => {
+                                events.peer_video(false);
+                            }
+                            _ => {}
+                        }
                     }
                     Ok(CallEvent::RtcpReceived { packet_types, report_blocks, reports_audio, .. }) => {
                         rtcp += 1;
@@ -678,7 +944,7 @@ impl NativeCall {
                     Ok(frame) if frame.codec == AudioCodec::Opus => {
                         opus += 1;
                         if opus <= 3 {
-                            info!(
+                            debug!(
                                 "WhatsApp call {call_id}: packet in: {} bytes, TOC {:#04x}, PT {}",
                                 frame.data.len(),
                                 frame.data.first().copied().unwrap_or(0),
@@ -690,6 +956,27 @@ impl NativeCall {
                     Ok(_) => other += 1,
                     Err(_) => play_open = false,
                 },
+                picture = pictures.recv(), if pictures_open => match picture {
+                    Ok(picture) => {
+                        received_pictures += 1;
+                        if received_pictures == 1 {
+                            debug!(
+                                "WhatsApp call {call_id}: first picture in: {} bytes, keyframe {}, rotation {}",
+                                picture.data.len(),
+                                picture.keyframe,
+                                picture.orientation
+                            );
+                        }
+                        events.video(Picture {
+                            data: picture.data,
+                            keyframe: picture.keyframe,
+                            // WhatsApp counts the camera's quarter turns the other way (a phone
+                            // held upright sends 1, for pictures to be turned a quarter left).
+                            rotation: (4 - (picture.orientation & 0x03)) % 4,
+                        });
+                    }
+                    Err(_) => pictures_open = false,
+                },
                 () = self.handle.wait_ended() => {
                     break (if answered { None } else { Some(CallEnd::ConnectionLost) }, false)
                 }
@@ -697,16 +984,20 @@ impl NativeCall {
                 () = &mut unanswered, if !answered => break (Some(CallEnd::NoAnswer), false),
                 _ = report.tick() => {
                     let sent = self.sent.load(Ordering::Relaxed);
-                    info!(
-                        "WhatsApp call {call_id}: received {opus} Opus + {other} other packets, sent {} (+{}); RTCP in {rtcp}: {their_view}",
+                    let pictures_sent = self.pictures_sent.load(Ordering::Relaxed);
+                    debug!(
+                        "WhatsApp call {call_id}: received {opus} Opus + {other} other packets, sent {} (+{}); pictures in {received_pictures} (+{}), out {pictures_sent}; RTCP in {rtcp}: {their_view}",
                         sent,
-                        sent - sent_before
+                        sent - sent_before,
+                        received_pictures - pictures_before,
                     );
                     sent_before = sent;
+                    pictures_before = received_pictures;
                 }
             }
         };
         self.live.store(false, Ordering::Relaxed);
+        self.camera_on.store(false, Ordering::SeqCst);
         if by_them {
             self.handle.hangup_local().await;
         } else {

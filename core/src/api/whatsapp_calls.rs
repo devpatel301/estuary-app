@@ -1,7 +1,7 @@
-//! WhatsApp voice calls in Estuary (experimental, 1:1, voice only): the core does the signalling,
-//! the relays, the media encryption (whatsapp-rust) and encoding the microphone (libopus, the way
-//! WhatsApp does); the app records the microphone and decodes and plays the other side (Opus,
-//! 16 kHz mono). Offers ring through
+//! WhatsApp calls in Estuary (1:1, voice and video): the core does the signalling, the relays, the
+//! media encryption (whatsapp-rust) and encoding the microphone (libopus, the way WhatsApp does);
+//! the app records the microphone and decodes and plays the other side (Opus, 16 kHz mono), and
+//! encodes its camera and decodes the other side's (H.264). Offers ring through
 //! [`EstuaryCore::subscribe_incoming_calls`], as an `IncomingCall` whose `event_id` is the call
 //! id to answer or decline.
 
@@ -14,7 +14,7 @@ use crate::{
         Network,
         whatsapp::{
             WhatsAppNetwork,
-            calls::{CallEnd, CallEvents, CallStatus, NativeCall, RingEnd},
+            calls::{CallEnd, CallEvents, CallStatus, NativeCall, Picture, RingEnd},
         },
     },
     runtime,
@@ -61,12 +61,21 @@ pub enum WhatsAppRingEnd {
     DeclinedElsewhere,
 }
 
-/// Hears a WhatsApp call's state and audio (on core threads: return quickly).
+/// Hears a WhatsApp call's state, audio and video (on core threads: return quickly).
 #[uniffi::export(foreign)]
 pub trait WhatsAppCallListener: Send + Sync {
     fn on_state(&self, state: WhatsAppCallState);
     /// One Opus packet from the other side (16 kHz mono, usually 60 ms), to decode and play.
     fn on_audio(&self, packet: Vec<u8>);
+    /// One picture from the other side's camera: an H.264 access unit (Annex-B), whether a
+    /// decoder can start at it, and the degrees to turn it clockwise (0, 90, 180, 270).
+    fn on_video(&self, data: Vec<u8>, keyframe: bool, rotation: u32);
+    /// The camera's encoder must make a keyframe now.
+    fn on_keyframe_needed(&self);
+    /// The other side's camera went on or off.
+    fn on_peer_video(&self, on: bool);
+    /// Turning the camera on didn't work (the other side's app didn't take video): it's off.
+    fn on_camera_refused(&self);
 }
 
 /// Told how a ringing WhatsApp call stopped ringing.
@@ -96,10 +105,28 @@ impl CallEvents for Events {
     fn audio(&self, packet: Vec<u8>) {
         self.0.on_audio(packet);
     }
+
+    fn video(&self, picture: Picture) {
+        self.0
+            .on_video(picture.data, picture.keyframe, u32::from(picture.rotation) * 90);
+    }
+
+    fn keyframe_needed(&self) {
+        self.0.on_keyframe_needed();
+    }
+
+    fn peer_video(&self, on: bool) {
+        self.0.on_peer_video(on);
+    }
+
+    fn camera_refused(&self) {
+        self.0.on_camera_refused();
+    }
 }
 
-/// A WhatsApp call this device is in. Feed it the microphone with [`Self::send_audio`]; it ends
-/// with [`Self::hang_up`] or from the other side (the listener hears `Ended` either way).
+/// A WhatsApp call this device is in. Feed it the microphone with [`Self::send_audio`] and the
+/// camera with [`Self::send_video`]; it ends with [`Self::hang_up`] or from the other side (the
+/// listener hears `Ended` either way).
 #[derive(uniffi::Object)]
 pub struct WhatsAppCall {
     call: Arc<NativeCall>,
@@ -111,10 +138,33 @@ impl WhatsAppCall {
     /// bytes, makes one packet). Dropped until the other side answers.
     pub fn send_audio(&self, pcm: Vec<u8>) {
         let samples: Vec<i16> = pcm
-            .chunks_exact(2)
-            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| i16::from_le_bytes(*b))
             .collect();
         self.call.send_audio(&samples);
+    }
+
+    /// One picture from the camera: an H.264 access unit (Annex-B, Constrained Baseline;
+    /// keyframes with their SPS and PPS), upright, captured at `timestamp_us` (microseconds, any
+    /// steady clock). `false` when it was dropped: make the next one a keyframe.
+    pub fn send_video(&self, data: Vec<u8>, timestamp_us: u64) -> bool {
+        // The 90 kHz RTP clock, wrapping.
+        #[allow(clippy::cast_possible_truncation)]
+        let timestamp = (timestamp_us.wrapping_mul(9) / 100) as u32;
+        self.call.send_video(data, timestamp)
+    }
+
+    /// Turns our video on (a voice call becomes a video call) or off: the camera's, or the
+    /// screen's pictures (sent the same way; WhatsApp only marks a shared screen in group calls).
+    pub fn set_camera(&self, on: bool) {
+        self.call.set_camera(on);
+    }
+
+    /// Asks the other side for a keyframe (the decoder lost pictures).
+    pub fn request_keyframe(&self) {
+        self.call.request_keyframe();
     }
 
     /// Ends the call; the other side sees it end.
@@ -125,37 +175,41 @@ impl WhatsAppCall {
 
 #[uniffi::export]
 impl EstuaryCore {
-    /// Calls the person of the direct WhatsApp chat `chat` (voice). The listener hears it ring,
-    /// connect and end. Fails if a WhatsApp call is going on already.
+    /// Calls the person of the direct WhatsApp chat `chat`; `video`: a video call (send the
+    /// camera from the start). The listener hears it ring, connect and end. Fails if a WhatsApp
+    /// call is going on already.
     pub async fn whatsapp_start_call(
         &self,
         chat: ChatRef,
+        video: bool,
         listener: Arc<dyn WhatsAppCallListener>,
     ) -> Result<Arc<WhatsAppCall>, CoreError> {
         let shared = self.shared.clone();
         runtime::run(async move {
             let network = shared.accounts.get(&chat.account_id)?;
             let call = whatsapp(&network)?
-                .start_call(&chat.id, Arc::new(Events(listener)))
+                .start_call(&chat.id, video, Arc::new(Events(listener)))
                 .await?;
             Ok(Arc::new(WhatsAppCall { call }))
         })
         .await
     }
 
-    /// Answers the WhatsApp call `call_id` (an `IncomingCall`'s `event_id`) ringing in `chat`,
-    /// with voice.
+    /// Answers the WhatsApp call `call_id` (an `IncomingCall`'s `event_id`) ringing in `chat`;
+    /// `video`: with the camera on, when it's a video call (the other side's video shows either
+    /// way).
     pub async fn whatsapp_answer_call(
         &self,
         chat: ChatRef,
         call_id: String,
+        video: bool,
         listener: Arc<dyn WhatsAppCallListener>,
     ) -> Result<Arc<WhatsAppCall>, CoreError> {
         let shared = self.shared.clone();
         runtime::run(async move {
             let network = shared.accounts.get(&chat.account_id)?;
             let call = whatsapp(&network)?
-                .answer_call(&call_id, Arc::new(Events(listener)))
+                .answer_call(&call_id, video, Arc::new(Events(listener)))
                 .await?;
             Ok(Arc::new(WhatsAppCall { call }))
         })

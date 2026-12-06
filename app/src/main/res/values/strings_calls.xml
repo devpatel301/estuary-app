@@ -14,12 +14,13 @@
     <string name="call_wa_tap_video">Tap the video call button in WhatsApp</string>
     <string name="call_no_phone_app">No phone app to make the call</string>
 
-    <!-- WhatsApp calls in Estuary (experimental; calls/ActiveCall.kt, WhatsAppAudio.kt). -->
+    <!-- WhatsApp calls in Estuary (calls/ActiveCall.kt, WhatsAppAudio.kt, WhatsAppVideo.kt). -->
     <string name="call_wa_declined">Declined</string>
     <string name="call_wa_connection_lost">The connection was lost</string>
     <string name="call_wa_unsupported">Their WhatsApp can\'t take this call</string>
     <string name="call_wa_no_codec">This phone can\'t encode or decode the call\'s audio</string>
-    <string name="call_wa_voice_only">Answered with voice: video calls aren\'t supported yet</string>
+    <string name="call_wa_video_refused">%1$s\'s WhatsApp didn\'t switch to video</string>
+    <string name="call_no_camera">There\'s no camera to use</string>
 
     <!-- Matrix calls (calls/CallActivity.kt, CallNotifier.kt, CallService.kt). -->
     <string name="call_connecting">Connecting…</string>
@@ -45,6 +46,7 @@
     <string name="call_audio_earpiece">Phone</string>
     <string name="call_audio_wired">Headphones</string>
     <string name="call_needs_microphone">A call needs the microphone</string>
+    <string name="call_needs_camera">Video needs the camera</string>
     <string name="call_incoming_voice">Incoming voice call</string>
     <string name="call_incoming_video">Incoming video call</string>
     <string name="call_answer">Answer</string>
@@ -88,9 +90,9 @@
     <string name="prefs_whatsapp_calls_whatsapp">WhatsApp app</string>
     <string name="prefs_whatsapp_calls_phone">Phone call</string>
     <string name="prefs_whatsapp_calls_estuary">In Estuary</string>
-    <string name="prefs_whatsapp_calls_summary_estuary">Experimental: voice calls with one person, made and answered in Estuary</string>
+    <string name="prefs_whatsapp_calls_summary_estuary">Experimental: voice and video calls with one person, made and answered in Estuary</string>
     <string name="prefs_whatsapp_calls_estuary_title">WhatsApp calls in Estuary?</string>
-    <string name="prefs_whatsapp_calls_estuary_warning">This is experimental. Voice calls with one person work; video and group calls don\'t yet.\n\nEstuary\'s calls don\'t look exactly like the official apps\' (they send the sound differently), so WhatsApp could notice them. Using unofficial apps is against WhatsApp\'s terms and can get a number banned. Use it at your own risk.</string>
+    <string name="prefs_whatsapp_calls_estuary_warning">This is experimental. Voice and video calls with one person work; group calls don\'t yet.\n\nEstuary\'s calls don\'t look exactly like the official apps\' (they send the sound differently), so WhatsApp could notice them. Using unofficial apps is against WhatsApp\'s terms and can get a number banned. Use it at your own risk.</string>
     <string name="prefs_whatsapp_calls_estuary_confirm">Turn on</string>
     <string name="prefs_whatsapp_ring_with_app">Ring here too when WhatsApp is installed</string>
     <string name="prefs_whatsapp_ring_with_app_summary">Off: WhatsApp calls ring in Estuary only when the WhatsApp app isn\'t on this phone</string>

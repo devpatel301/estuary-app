@@ -29,14 +29,15 @@ import chat.estuary.calls.Calls
 import chat.estuary.core.ChatRef
 import chat.estuary.core.NetworkKind
 import chat.estuary.core.callStateFlow
+import chat.estuary.prefs.WhatsAppCallMode
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 
 /**
  * The chat's call button, in its top bar: "Join" while a Matrix call is going on in it; else a
- * call button that asks voice or video in direct Matrix chats, and calls at once otherwise
- * (WhatsApp: straight to the WhatsApp or phone app).
+ * call button that asks voice or video in direct chats called in Estuary, and calls at once
+ * otherwise (WhatsApp calls handed over: straight to the WhatsApp or phone app).
  */
 @Composable
 fun CallButton(chat: ChatRef, name: String, isDirect: Boolean) {
@@ -61,9 +62,10 @@ fun CallButton(chat: ChatRef, name: String, isDirect: Boolean) {
         }
         return
     }
-    // Voice or video in direct Matrix chats; WhatsApp calls go straight to WhatsApp (or the phone
-    // app), which decides the rest.
-    val choose = chat.network == NetworkKind.MATRIX && isDirect
+    // Voice or video in direct chats called in Estuary; WhatsApp calls handed over go straight to
+    // WhatsApp (or the phone app), which decides the rest.
+    val inEstuary = chat.network == NetworkKind.MATRIX || prefs.whatsAppCalls == WhatsAppCallMode.Estuary
+    val choose = isDirect && inEstuary
     Box {
         IconButton(onClick = { if (choose) menu = true else start(false) }) {
             Icon(painterResource(R.drawable.ic_call), stringResource(R.string.call_action))

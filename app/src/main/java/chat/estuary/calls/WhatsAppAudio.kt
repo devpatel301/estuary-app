@@ -62,8 +62,6 @@ internal class WhatsAppAudio(private val send: (ByteArray) -> Unit) {
         threads += thread(name = "wa-call-speaker") { runCatching { playBack() }.onFailure { Log.w(TAG, "speaker", it) } }
     }
 
-    private var decoded = 0
-
     /** One packet from the other side. */
     fun play(packet: ByteArray) {
         waiting.offerLast(packet)
@@ -164,7 +162,6 @@ internal class WhatsAppAudio(private val send: (ByteArray) -> Unit) {
                     if (index < 0) break
                     val buffer = decoder.getOutputBuffer(index)
                     if (buffer != null && info.size > 0) {
-                        if (decoded++ % 250 == 0) Log.i(TAG, "decoded ${info.size} bytes (output $decoded)")
                         val out = track ?: speaker(decoder.outputFormat).also { track = it }
                         buffer.position(info.offset)
                         buffer.limit(info.offset + info.size)

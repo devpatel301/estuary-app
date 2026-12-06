@@ -71,7 +71,6 @@ import chat.estuary.notifications.ChatTarget
 import chat.estuary.ui.common.InitialsAvatar
 import com.twilio.audioswitch.AudioDevice
 import io.livekit.android.renderer.TextureViewRenderer
-import io.livekit.android.room.track.VideoTrack
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
@@ -134,7 +133,26 @@ class CallActivity : EstuaryActivity() {
             if (ActiveCall.state.value == null) finish()
             return@registerForActivityResult
         }
-        ActiveCall.start(app, target.chat, target.name, target.isDirect, video, answer)
+        // Without the camera, voice (or the video call answered with voice).
+        val camera = video && granted[Manifest.permission.CAMERA] != false
+        ActiveCall.start(app, target.chat, target.name, target.isDirect, camera, answer)
+    }
+
+    /** The camera turned on during a call, once it may be used. */
+    private val askCamera = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            ActiveCall.setCamera(app, true)
+        } else {
+            Toast.makeText(this, R.string.call_needs_camera, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun setCamera(on: Boolean) {
+        if (on && checkSelfPermission(Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            askCamera.launch(Manifest.permission.CAMERA)
+        } else {
+            ActiveCall.setCamera(app, on)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -203,7 +221,7 @@ class CallActivity : EstuaryActivity() {
                         onAnswer = { answer(ring) },
                         onDecline = { decline(ring) },
                     )
-                    state != null -> CallScreen(state!!, inPip, app, ::shareScreen)
+                    state != null -> CallScreen(state!!, inPip, app, ::shareScreen, ::setCamera)
                     else -> Box(Modifier.fillMaxSize())
                 }
             }
@@ -248,14 +266,9 @@ class CallActivity : EstuaryActivity() {
 
     /**
      * Joins once the microphone (and for video the camera) may be used. [answer]: the ringing
-     * call it answers (WhatsApp: its call id). WhatsApp calls are voice only for now.
+     * call it answers (WhatsApp: its call id).
      */
-    private fun begin(target: ChatTarget, wantsVideo: Boolean, answer: String? = null) {
-        val whatsApp = target.chat.network == NetworkKind.WHATS_APP
-        val video = wantsVideo && !whatsApp
-        if (whatsApp && wantsVideo && answer != null) {
-            Toast.makeText(this, R.string.call_wa_voice_only, Toast.LENGTH_LONG).show()
-        }
+    private fun begin(target: ChatTarget, video: Boolean, answer: String? = null) {
         val wanted = buildList {
             add(Manifest.permission.RECORD_AUDIO)
             if (video) add(Manifest.permission.CAMERA)
@@ -336,7 +349,13 @@ private fun IncomingScreen(target: ChatTarget, video: Boolean, onAnswer: () -> U
 }
 
 @Composable
-private fun CallScreen(state: CallState, inPip: Boolean, app: EstuaryApplication, onShareScreen: (Boolean) -> Unit) {
+private fun CallScreen(
+    state: CallState,
+    inPip: Boolean,
+    app: EstuaryApplication,
+    onShareScreen: (Boolean) -> Unit,
+    onCamera: (Boolean) -> Unit,
+) {
     val remote = state.tiles.filter { !it.isOwn }
     val own = state.tiles.firstOrNull { it.isOwn }
     if (inPip) {
@@ -372,7 +391,7 @@ private fun CallScreen(state: CallState, inPip: Boolean, app: EstuaryApplication
                 }
             }
         }
-        Controls(state, app, onShareScreen)
+        Controls(state, app, onShareScreen, onCamera)
     }
 }
 
@@ -427,7 +446,7 @@ private fun Tile(tile: CallTile, state: CallState, modifier: Modifier) {
     ) {
         val video = tile.video
         if (video != null) {
-            VideoView(video, mirror = tile.isOwn && !tile.screen, modifier = Modifier.fillMaxSize())
+            VideoView(video, mirror = tile.mirror, modifier = Modifier.fillMaxSize())
         } else {
             InitialsAvatar(
                 name = tile.name,
@@ -460,9 +479,9 @@ private fun Tile(tile: CallTile, state: CallState, modifier: Modifier) {
     }
 }
 
-/** A participant's camera, drawn with LiveKit's renderer. */
+/** A participant's camera (or shared screen), drawn with LiveKit's renderer. */
 @Composable
-private fun VideoView(track: VideoTrack, mirror: Boolean, modifier: Modifier) {
+private fun VideoView(track: CallVideo, mirror: Boolean, modifier: Modifier) {
     var view by remember { mutableStateOf<TextureViewRenderer?>(null) }
     AndroidView(
         factory = { context ->
@@ -472,6 +491,7 @@ private fun VideoView(track: VideoTrack, mirror: Boolean, modifier: Modifier) {
                 view = renderer
             }
         },
+        update = { it.setMirror(mirror) },
         onRelease = { it.release() },
         modifier = modifier,
     )
@@ -483,7 +503,7 @@ private fun VideoView(track: VideoTrack, mirror: Boolean, modifier: Modifier) {
 }
 
 @Composable
-private fun Controls(state: CallState, app: EstuaryApplication, onShareScreen: (Boolean) -> Unit) {
+private fun Controls(state: CallState, app: EstuaryApplication, onShareScreen: (Boolean) -> Unit, onCamera: (Boolean) -> Unit) {
     Row(
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
@@ -502,7 +522,7 @@ private fun Controls(state: CallState, app: EstuaryApplication, onShareScreen: (
                 if (state.cameraOn) R.drawable.ic_videocam else R.drawable.ic_videocam_off,
                 stringResource(if (state.cameraOn) R.string.call_camera_off else R.string.call_camera_on),
                 if (state.cameraOn) off else Color.White,
-                { ActiveCall.setCamera(app, !state.cameraOn) },
+                { onCamera(!state.cameraOn) },
                 tint = if (state.cameraOn) Color.White else Color.Black,
             )
             if (state.cameraOn) {

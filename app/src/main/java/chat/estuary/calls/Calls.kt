@@ -10,8 +10,8 @@ import kotlinx.coroutines.launch
 /**
  * Calls from a chat (its top bar, or swiping it in the chat list): Matrix calls are MatrixRTC
  * calls inside Estuary ([CallActivity], media through LiveKit); WhatsApp calls are handed to the
- * WhatsApp or phone app ([WhatsAppCalls]), or made in Estuary too when the user chose that
- * (experimental, voice only).
+ * WhatsApp or phone app ([WhatsAppCalls]), or made in Estuary (voice or video) when the user
+ * chose that.
  */
 object Calls {
 
@@ -27,13 +27,13 @@ object Calls {
 
     /**
      * Starts a call in [chat], or joins the one going on. [video]: with the camera on (else
-     * voice only; the camera can be turned on in the call).
+     * voice; the camera can be turned on in the call).
      */
     fun start(app: EstuaryApplication, context: Context, chat: ChatRef, name: String, isDirect: Boolean, video: Boolean) {
         when (chat.network) {
             NetworkKind.MATRIX -> CallActivity.start(context, chat, name, isDirect, video)
             NetworkKind.WHATS_APP -> if (app.prefs.current.whatsAppCalls == WhatsAppCallMode.Estuary) {
-                CallActivity.start(context, chat, name, isDirect, video = false)
+                CallActivity.start(context, chat, name, isDirect, video)
             } else {
                 app.appScope.launch { WhatsAppCalls.call(app, context, chat, video) }
             }

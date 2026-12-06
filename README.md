@@ -72,8 +72,8 @@ app/src/main/java/chat/estuary/
   updates/              update checks against Estuary's server, the usage-numbers choice,
                         downloading and installing an update
   calls/                calls: Matrix (MatrixRTC with LiveKit: call screen, ringing, service)
-                        and WhatsApp (in Estuary with Android's Opus codec, or handed to
-                        WhatsApp or the phone app)
+                        and WhatsApp (in Estuary with Android's Opus and H.264 codecs, or
+                        handed to WhatsApp or the phone app)
   links/                links Estuary opens (matrix.to, wa.me, invites), opening in the browser
   ui/accounts/          welcome / add account (choose a network)
   ui/login/             Matrix: server → OAuth (Custom Tab) and/or password
@@ -610,7 +610,8 @@ The call button in a chat's top bar (and "Call" as a chat-list swipe) works per 
 - **WhatsApp in Estuary (experimental, the default):** Preferences › Calls › WhatsApp calls (In
   Estuary; switching back to it from another choice shows a warning: these calls don't look exactly
   like the official apps', Opus instead of WhatsApp's own MLOW codec, which WhatsApp could notice).
-  Voice calls with one person, made and answered on the same call screen as Matrix calls.
+  Voice and video calls with one person, made and answered on the same call screen as Matrix
+  calls (tiles, our camera small in the corner, picture-in-picture, screen sharing).
   - **The core** (`crates/whatsapp/src/calls.rs`) uses whatsapp-rust 0.8's `voip-encoded` and
     `voip-relay-native` features: its signalling, relays and SRTP, with WhatsApp's native-Opus
     profile (16 kHz, one packet per 60 ms, PT 120), and `voip-libopus` to encode the microphone
@@ -618,11 +619,27 @@ The call button in a chat's top bar (and "Call" as a chat-list swipe) works per 
     built with CMake; Windows builds use the SDK's Ninja). Android's own encoder can't make that
     shape (20 ms frames), and WhatsApp receives but doesn't play other shapes. Not `voip-mlow` (a
     reimplementation of Meta's codec). rcgen is pinned to 0.14.10: 0.14.11's P-384 keys break the
-    relay's DTLS handshake.
+    relay's DTLS handshake. Video is H.264 both ways (Annex-B access units with capture times,
+    `TimedVideoFrame`). The camera goes on and off mid-call: on in a voice call asks the other side
+    to switch (`start_video`; unanswered within the library's 5 s, it's off again and the user is
+    told), on again in a video call `resume_video`, off `stop_video`. The other side asking is
+    accepted at once, as WhatsApp's apps do, with our camera left off until the user turns it on.
   - **The app** (`calls/WhatsAppAudio.kt`) records the voice-call microphone (the phone's echo
     cancelling and noise suppression) and hands the core 16 kHz PCM; the other side's packets go
     through Android's Opus decoder to a voice-call output. AudioSwitch picks earpiece, speaker or
-    headset. Mute sends silence.
+    headset (the speaker once there's video, unless the user picked). Mute sends silence.
+    `calls/WhatsAppVideo.kt` captures the camera with WebRTC's Camera2 capturer (640×480, 15 fps),
+    draws each picture upright into a MediaCodec H.264 encoder's input surface (Constrained
+    Baseline, 600 kbit/s, SPS/PPS before each keyframe; its own encoder because WebRTC's factory
+    only takes Qualcomm and Exynos H.264 encoders) and decodes the other side's with WebRTC's
+    MediaCodec decoder, turned by the picture's rotation. Both feeds draw in the call screen's
+    LiveKit renderers (`CallVideo`), sharing one EGL context; the other side's tile shows their
+    camera while pictures come. Sharing the screen (WebRTC's MediaProjection capturer, started
+    from LiveKit's media-projection service) sends it in place of the camera, up to 1280 pixels
+    on the long side at 1.2 Mbit/s, its last picture repeated while it's still; whatsapp-rust
+    marks a shared screen only in group calls, so the other side sees it as video. Pictures come
+    from the other side turned by WhatsApp's rotation, which counts the other way to WebRTC's
+    (a phone held upright sends 1: a quarter turn left).
   - **Ringing:** offers ring like Matrix calls (full screen, Answer/Decline, missed call), only
     when the WhatsApp app isn't installed unless "Ring here too" is on. Ringing stops when the
     caller gives up or another of your devices answers or declines. Estuary asks once at start to
@@ -909,8 +926,8 @@ bumping it.
   the room to let you "Start or join calls"; keys aren't rotated when someone leaves; a call that
   rings keeps ringing until its time is up when answered on another of your devices. Legacy
   one-to-one Matrix calls (`m.call.*`) aren't supported (Element X doesn't take them either).
-  WhatsApp calls in Estuary are experimental and voice-only with one person; otherwise they happen
-  in WhatsApp or the phone app.
+  WhatsApp calls in Estuary are experimental, with one person (voice or video; a shared screen
+  shows as video); otherwise they happen in WhatsApp or the phone app.
 - **Search:** Matrix messages are searchable once they reached the device (see [Message search](#message-search)). Languages
   written without spaces (Chinese, Japanese, Thai) only match at the start of a run of text.
 

@@ -3,6 +3,8 @@ package chat.estuary.calls
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.SystemClock
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import chat.estuary.EstuaryApplication
 import chat.estuary.R
@@ -61,9 +63,11 @@ data class CallTile(
     val speaking: Boolean,
     val micOn: Boolean,
     /** Its shared screen, else its camera, while on and received. */
-    val video: VideoTrack?,
+    val video: CallVideo?,
     /** [video] is a shared screen (shown whole, never mirrored). */
     val screen: Boolean,
+    /** [video] shows mirrored: our own camera (the front one, in WhatsApp calls). */
+    val mirror: Boolean = isOwn && !screen,
 )
 
 /** Where a call is. */
@@ -95,7 +99,7 @@ data class CallState(
     /** When someone else first joined (Unix ms), for the call's length. */
     val connectedAtMs: Long?,
     val encrypted: Boolean,
-    /** The camera and screen sharing can be used (not in WhatsApp calls, voice only for now). */
+    /** The camera and screen sharing can be used. */
     val canVideo: Boolean = true,
 ) {
     /** Video from any side (a camera or a shared screen): leaving the screen shows it small. */
@@ -108,8 +112,9 @@ data class CallState(
  *
  * A Matrix call joins the room's MatrixRTC call through the core, then plays its media with
  * LiveKit, end-to-end encrypted with each device's own key in encrypted rooms. A WhatsApp call
- * (experimental, voice with one person) has its signalling and encryption in the core and its
- * sound in [WhatsAppAudio]; AudioSwitch picks the earpiece, speaker or headset.
+ * (with one person, voice or video) has its signalling and encryption in the core, its sound in
+ * [WhatsAppAudio] and its pictures in [WhatsAppVideo]; AudioSwitch picks the earpiece, speaker or
+ * headset (the speaker once there's video).
  *
  * Media servers: only the LiveKit server the call uses (the homeserver's, or the oldest
  * member's) and the homeserver's TURN servers. LiveKit's own fallback (Google's STUN servers)
@@ -133,12 +138,22 @@ object ActiveCall {
     @Volatile
     private var whatsApp: WhatsAppCall? = null
     private var whatsAppAudio: WhatsAppAudio? = null
+
+    /** Read by the views' threads. */
+    @Volatile
+    private var whatsAppVideo: WhatsAppVideo? = null
     private var audioSwitch: AudioSwitch? = null
+
+    /** The user picked the sound output (it then stays, video or not). */
+    private var audioChosen = false
+
+    /** When the other side said their camera went off ([SystemClock.elapsedRealtime]). */
+    private var peerVideoOffMs = 0L
     private val members = ConcurrentHashMap<String, CallParticipant>()
 
     /**
      * Joins the call in [chat] (starting it if needed), unless already in it. For WhatsApp,
-     * [answer] is the ringing call to answer (else the person is called), and calls are voice.
+     * [answer] is the ringing call to answer (else the person is called).
      */
     fun start(app: EstuaryApplication, chat: ChatRef, name: String, isDirect: Boolean, video: Boolean, answer: String? = null) {
         val current = _state.value
@@ -147,6 +162,8 @@ object ActiveCall {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         this.scope = scope
         members.clear()
+        audioChosen = false
+        peerVideoOffMs = 0L
         val isWhatsApp = chat.network == NetworkKind.WHATS_APP
         _state.value = CallState(
             chat = chat,
@@ -154,21 +171,20 @@ object ActiveCall {
             isDirect = isDirect,
             phase = CallPhase.Connecting,
             micOn = true,
-            cameraOn = video && !isWhatsApp,
+            cameraOn = video,
             sharingScreen = false,
-            // A WhatsApp call shows the other person (no video: our own tile would add nothing).
+            // A WhatsApp call shows the other person (and the camera once it's on).
             tiles = if (isWhatsApp) listOf(personTile(chat, name)) else emptyList(),
             audioDevices = emptyList(),
             audioDevice = null,
             connectedAtMs = null,
             // WhatsApp calls are always end-to-end encrypted.
             encrypted = isWhatsApp,
-            canVideo = !isWhatsApp,
         )
         OngoingCall.started(chat)
         scope.launch {
             try {
-                if (isWhatsApp) joinWhatsApp(app, scope, chat, name, answer) else join(app, chat, video, isDirect)
+                if (isWhatsApp) joinWhatsApp(app, scope, chat, name, answer, video) else join(app, chat, video, isDirect)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -247,22 +263,72 @@ object ActiveCall {
         screen = false,
     )
 
-    /** Calls the WhatsApp person of [chat], or answers their call [answer]. */
-    private suspend fun joinWhatsApp(app: EstuaryApplication, scope: CoroutineScope, chat: ChatRef, name: String, answer: String?) {
+    /**
+     * Calls the WhatsApp person of [chat], or answers their call [answer]; [video]: with the
+     * camera on (it shows while it rings).
+     */
+    private suspend fun joinWhatsApp(
+        app: EstuaryApplication,
+        scope: CoroutineScope,
+        chat: ChatRef,
+        name: String,
+        answer: String?,
+        video: Boolean,
+    ) {
         if (!WhatsAppAudio.available()) {
             end(app, app.getString(R.string.call_wa_no_codec))
             return
         }
         val audio = WhatsAppAudio { packet -> whatsApp?.sendAudio(packet) }
+        // Loads WebRTC's native library (its video classes are used without LiveKit's room).
+        LiveKit.init(app)
+        val pictures = WhatsAppVideo(
+            app,
+            send = { data, timeUs -> whatsApp?.sendVideo(data, timeUs.toULong()) ?: true },
+            askKeyframe = { whatsApp?.requestKeyframe() },
+        )
+        whatsAppVideo = pictures
         val listener = object : WhatsAppCallListener {
             override fun onState(state: WhatsAppCallState) {
                 scope.launch { onWhatsAppState(app, state) }
             }
 
             override fun onAudio(packet: ByteArray) = audio.play(packet)
+
+            override fun onVideo(data: ByteArray, keyframe: Boolean, rotation: UInt) =
+                pictures.play(data, keyframe, rotation.toInt())
+
+            override fun onKeyframeNeeded() = pictures.requestKeyframe()
+
+            override fun onPeerVideo(on: Boolean) {
+                scope.launch {
+                    if (!on) peerVideoOffMs = SystemClock.elapsedRealtime()
+                    refreshWhatsApp()
+                }
+            }
+
+            override fun onCameraRefused() {
+                scope.launch {
+                    val state = _state.value
+                    if (state != null && (state.cameraOn || state.sharingScreen)) {
+                        whatsAppVideo?.stopCamera()
+                        whatsAppVideo?.stopScreen()
+                        _state.update { it?.copy(cameraOn = false, sharingScreen = false) }
+                        refreshWhatsApp()
+                        Toast.makeText(app, app.getString(R.string.call_wa_video_refused, name), Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
         }
+        val camera = video && permitted(app, Manifest.permission.CAMERA) && pictures.startCamera()
+        _state.update { it?.copy(cameraOn = camera) }
+        refreshWhatsApp()
         val core = app.core.get()
-        val call = if (answer != null) core.whatsappAnswerCall(chat, answer, listener) else core.whatsappStartCall(chat, listener)
+        val call = if (answer != null) {
+            core.whatsappAnswerCall(chat, answer, camera, listener)
+        } else {
+            core.whatsappStartCall(chat, camera, listener)
+        }
         if (_state.value?.chat != chat || _state.value?.phase is CallPhase.Ended) {
             call.hangUp()
             call.close()
@@ -278,6 +344,55 @@ object ActiveCall {
         switch.activate()
         audio.start()
         CallService.start(app, name)
+        // The other side's camera shows once its pictures come, and goes when they stop.
+        scope.launch {
+            while (true) {
+                delay(500)
+                refreshWhatsApp()
+            }
+        }
+    }
+
+    /** The other side's pictures stopped this long ago: their tile shows them no more. */
+    private const val REMOTE_VIDEO_GONE_MS = 3_000L
+
+    /** Rebuilds a WhatsApp call's tiles: the other side (their camera while it sends), and our camera. */
+    private fun refreshWhatsApp() {
+        val pictures = whatsAppVideo ?: return
+        val state = _state.value ?: return
+        val last = pictures.lastRemoteFrameMs
+        // Pictures still in flight when they turned it off don't count.
+        val remoteOn = last > 0 && SystemClock.elapsedRealtime() - last < REMOTE_VIDEO_GONE_MS &&
+            last > peerVideoOffMs + 1_000
+        val tiles = buildList {
+            add(personTile(state.chat, state.name).copy(video = if (remoteOn) pictures.remote else null))
+            if (state.cameraOn) {
+                add(
+                    CallTile(
+                        id = "own",
+                        name = state.name,
+                        avatarUrl = null,
+                        isOwn = true,
+                        speaking = false,
+                        micOn = state.micOn,
+                        video = pictures.local,
+                        screen = false,
+                        mirror = pictures.frontCamera,
+                    ),
+                )
+            }
+        }
+        if (tiles != state.tiles) _state.update { it?.copy(tiles = tiles) }
+        if (remoteOn || state.cameraOn) preferSpeaker()
+    }
+
+    /** With video, the sound comes from the speaker rather than the earpiece (unless the user chose). */
+    private fun preferSpeaker() {
+        val switch = audioSwitch ?: return
+        if (audioChosen || switch.selectedAudioDevice !is AudioDevice.Earpiece) return
+        val speaker = switch.availableAudioDevices.firstOrNull { it is AudioDevice.Speakerphone } ?: return
+        switch.selectDevice(speaker)
+        _state.update { it?.copy(audioDevice = switch.selectedAudioDevice) }
     }
 
     private fun onWhatsAppState(app: EstuaryApplication, state: WhatsAppCallState) {
@@ -384,14 +499,19 @@ object ActiveCall {
             isOwn = isOwn,
             speaking = participant.isSpeaking,
             micOn = participant.isMicrophoneEnabled,
-            video = video,
+            video = video?.let(::LiveKitVideo),
             screen = video != null && video == screen,
         )
     }
 
     /** Prepares a video view for this call's media. */
     fun initRenderer(renderer: TextureViewRenderer) {
-        room?.initVideoRenderer(renderer)
+        val pictures = whatsAppVideo
+        if (pictures != null) {
+            renderer.init(pictures.egl.eglBaseContext, null)
+        } else {
+            room?.initVideoRenderer(renderer)
+        }
     }
 
     fun setMicrophone(on: Boolean) {
@@ -408,8 +528,29 @@ object ActiveCall {
     }
 
     fun setCamera(app: EstuaryApplication, on: Boolean) {
-        val room = room ?: return
         if (on && !permitted(app, Manifest.permission.CAMERA)) return
+        whatsAppVideo?.let { pictures ->
+            val call = whatsApp ?: return
+            val state = _state.value ?: return
+            // The camera takes over from a shared screen.
+            val sending = state.cameraOn || state.sharingScreen
+            pictures.stopScreen()
+            val camera = if (on) {
+                pictures.startCamera().also { started ->
+                    if (!started) Toast.makeText(app, R.string.call_no_camera, Toast.LENGTH_LONG).show()
+                }
+            } else {
+                pictures.stopCamera()
+                false
+            }
+            // Again, so the call may use the camera in the background now.
+            if (camera) CallService.start(app, state.name)
+            if (camera != sending) call.setCamera(camera)
+            _state.update { it?.copy(cameraOn = camera, sharingScreen = false) }
+            refreshWhatsApp()
+            return
+        }
+        val room = room ?: return
         scope?.launch {
             room.localParticipant.setCameraEnabled(on)
             refresh()
@@ -421,6 +562,23 @@ object ActiveCall {
      * stops sharing it (`null`).
      */
     fun setScreenShare(permission: Intent?) {
+        whatsAppVideo?.let { pictures ->
+            val call = whatsApp ?: return
+            val scope = scope ?: return
+            if (permission == null) {
+                stopWhatsAppScreen()
+                return
+            }
+            scope.launch {
+                val sending = _state.value?.let { it.cameraOn || it.sharingScreen } == true
+                val shared = pictures.startScreen(permission) { scope.launch { stopWhatsAppScreen() } }
+                // The camera stopped either way.
+                if (shared != sending) call.setCamera(shared)
+                _state.update { it?.copy(cameraOn = false, sharingScreen = shared) }
+                refreshWhatsApp()
+            }
+            return
+        }
         val room = room ?: return
         scope?.launch {
             runCatching {
@@ -437,7 +595,21 @@ object ActiveCall {
         }
     }
 
+    /** Stops sharing the screen in a WhatsApp call (our video goes off). */
+    private fun stopWhatsAppScreen() {
+        val pictures = whatsAppVideo ?: return
+        if (_state.value?.sharingScreen != true) return
+        pictures.stopScreen()
+        whatsApp?.setCamera(false)
+        _state.update { it?.copy(sharingScreen = false) }
+        refreshWhatsApp()
+    }
+
     fun flipCamera() {
+        whatsAppVideo?.let { pictures ->
+            pictures.flipCamera()
+            return
+        }
         val room = room ?: return
         val track = room.localParticipant.getTrackPublication(Track.Source.CAMERA)?.track as? LocalVideoTrack ?: return
         val front = track.options.position != CameraPosition.BACK
@@ -445,6 +617,7 @@ object ActiveCall {
     }
 
     fun selectAudio(device: AudioDevice) {
+        audioChosen = true
         audioSwitch?.let { switch ->
             switch.selectDevice(device)
             _state.update { it?.copy(audioDevice = switch.selectedAudioDevice) }
@@ -463,16 +636,19 @@ object ActiveCall {
         _state.value = ended.copy(phase = CallPhase.Ended(message))
         val (room, call, scope) = Triple(room, call, scope)
         val (waCall, audio, switch) = Triple(whatsApp, whatsAppAudio, audioSwitch)
+        val pictures = whatsAppVideo
         this.room = null
         this.call = null
         this.scope = null
         this.whatsApp = null
         this.whatsAppAudio = null
+        this.whatsAppVideo = null
         this.audioSwitch = null
         someoneJoined = false
         room?.disconnect()
         room?.release()
         audio?.stop()
+        pictures?.release()
         switch?.stop()
         // Tells the other side (once the call is over the core ignores it).
         waCall?.hangUp()
