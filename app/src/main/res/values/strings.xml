@@ -151,7 +151,7 @@
     <string name="about_title">About Estuary</string>
     <string name="about_summary">Version, privacy and open-source licences</string>
     <string name="about_version">Version %1$s</string>
-    <string name="about_privacy">Estuary connects your phone directly to your Matrix homeservers and to WhatsApp. Messages, keys and settings stay on this phone (encrypted where the networks do it) and are never backed up to the cloud. Matrix calls go through the call server your homeserver names. Estuary\'s own server, estuary.devs.surf, only handles updates and, if you agree, the anonymous numbers below.</string>
+    <string name="about_privacy">Estuary connects your phone directly to your Matrix homeservers and to WhatsApp. Messages, keys and settings stay on this phone (encrypted where the networks do it) and are never backed up to the cloud. Matrix calls go through the call server your homeserver names. Estuary sends nothing to its developers: no analytics, no ads, no tracking.</string>
     <string name="about_whatsapp">WhatsApp support uses an unofficial client: WhatsApp may limit or ban accounts that use one.</string>
     <string name="licenses_title">Open-source licences</string>
     <string name="licenses_summary">The libraries Estuary is built with, and their licences</string>

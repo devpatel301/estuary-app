@@ -1,53 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Updates from Estuary's server, and the anonymous numbers sent with the check -->
-    <string name="updates_channel">Updates</string>
-    <string name="updates_available_title">Estuary %1$s is available</string>
-    <string name="updates_available_text">Tap to see what\'s new and update</string>
-
-    <!-- Asked once: on first open, or the first open after updating to this version -->
-    <string name="consent_title">Updates and anonymous numbers</string>
-    <string name="consent_intro">Estuary checks our server, %1$s, about once a day for new versions. Updates download from there too, and you decide when to install them.</string>
-    <string name="consent_share_intro">With that check, Estuary can also send a few anonymous numbers:</string>
-    <string name="consent_item_id">A random ID made on this phone for this alone. It isn\'t linked to you, your accounts or your phone.</string>
-    <string name="consent_item_versions">Your Android version (%1$s) and Estuary version (%2$s).</string>
-    <string name="consent_item_accounts">How many accounts you have on each network (%1$d Matrix, %2$d WhatsApp).</string>
-    <string name="consent_never">Never sent: messages, contacts, names, phone numbers, account addresses or your phone\'s model. Our server keeps only the latest numbers from each install, with the date but not the time, and doesn\'t store your IP address.</string>
-    <string name="consent_use">We use the totals (how many installs run each Android and Estuary version, and with which networks) for our system: to decide which versions to support and what to test and fix.</string>
-    <string name="consent_opt_out">You can turn this off at any time in Settings › About, and the server then deletes what it has from this phone. Without it, Estuary still checks for updates, sending nothing about you.</string>
-    <string name="consent_switch">Share anonymous numbers</string>
-    <string name="consent_show_sent">Exactly what\'s sent</string>
-    <string name="consent_continue">Continue</string>
-
-    <!-- Settings › About -->
-    <string name="about_updates_header">Updates</string>
-    <string name="about_check_updates">Check for updates</string>
-    <string name="about_up_to_date">Estuary is up to date · checked %1$s</string>
-    <string name="about_not_checked">Not checked yet</string>
-    <string name="about_checking">Checking…</string>
-    <string name="about_check_failed">Couldn\'t reach %1$s</string>
+    <!-- This version's notes: once after updating, and in Settings › About (ui/updates) -->
     <string name="about_whats_new">What\'s new in %1$s</string>
-    <string name="about_share_numbers">Share anonymous numbers</string>
-    <string name="about_share_numbers_summary">With the daily update check: a random ID, your Android and Estuary versions, and how many Matrix and WhatsApp accounts you have. We use the totals for our system.</string>
-    <string name="about_what_is_sent">What\'s sent</string>
-    <string name="about_what_is_sent_off">Nothing about you: only a request for the newest versions.</string>
-
-    <!-- The update itself -->
-    <string name="update_title">Estuary %1$s</string>
-    <string name="update_details">%1$s · published %2$s</string>
-    <string name="update_download">Download and install</string>
-    <string name="update_downloading">Downloading… %1$d%%</string>
-    <string name="update_install">Install</string>
-    <string name="update_installing">Installing…</string>
-    <string name="update_allow">Allow installs from Estuary</string>
-    <string name="update_allow_hint">Android asks once: allow installing apps from Estuary, then come back and tap Install.</string>
-    <string name="update_failed">The update didn\'t work: %1$s</string>
-    <string name="update_retry">Try again</string>
-    <string name="update_later">Later</string>
-    <string name="update_banner">Estuary %1$s is available</string>
-    <string name="update_banner_action">Update</string>
-
-    <!-- Once, after updating -->
     <string name="whats_new_title">What\'s new in Estuary %1$s</string>
     <string name="whats_new_done">Got it</string>
+
+    <!-- Settings › About -->
+    <string name="about_privacy_policy">Privacy policy</string>
 </resources>

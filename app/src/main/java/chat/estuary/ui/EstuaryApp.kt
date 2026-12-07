@@ -23,9 +23,9 @@ import chat.estuary.core.CoreState
 import chat.estuary.ui.navigation.MainNavigation
 import chat.estuary.ui.navigation.OnboardingNavigation
 import chat.estuary.ui.links.LinkPrompts
-import chat.estuary.ui.updates.UpdatePrompts
+import chat.estuary.ui.updates.WhatsNewPrompt
 
-/** Root: waits for the core, then shows onboarding (no accounts yet) or the app, and update prompts. */
+/** Root: waits for the core, then shows onboarding (no accounts yet) or the app, and what's new. */
 @Composable
 fun EstuaryApp(modifier: Modifier = Modifier) {
     val holder = (LocalContext.current.applicationContext as EstuaryApplication).core
@@ -40,8 +40,8 @@ fun EstuaryApp(modifier: Modifier = Modifier) {
             )
             is CoreState.Running -> {
                 if (current.accounts.isNotEmpty()) MainNavigation() else OnboardingNavigation()
-                // The consent question, what's new and the update sheet, over either.
-                UpdatePrompts()
+                // This version's notes once after updating, over either.
+                WhatsNewPrompt()
                 // Which WhatsApp account opens a link; a group invite before joining.
                 LinkPrompts()
             }

@@ -1,6 +1,6 @@
 [package]
 name = "estuary-core"
-version = "0.3.2"
+version = "0.4.0"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
@@ -31,7 +31,6 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 uniffi.workspace = true
 zeroize.workspace = true
-zstd.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni.workspace = true

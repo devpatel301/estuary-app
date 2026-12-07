@@ -58,10 +58,10 @@ uniffi-bindgen/         host tool that generates Kotlin from the built .so (same
 buildSrc/               Gradle task classes that run cargo-ndk and uniffi-bindgen, and bundle
                         this version's release notes
 changelog/              release notes, one file per version (0.3.0.md, …): the forge release's
-                        text, the update's notes on the server and the app's "what's new"
+                        text and the app's "what's new"
 ci/                     the release build's image (Dockerfile, dependency pre-fetch, build-image.sh)
-server/                 Estuary's server (estuary.devs.surf): update checks, APK downloads and the
-                        anonymous usage numbers; Express + TypeScript (see server/README.md)
+site/                   Estuary's site (estuary.devs.surf): what it is and its privacy policy;
+                        static SvelteKit, served by Caddy (see site/README.md)
 app/src/main/java/chat/estuary/
   core/                 CoreHolder (creates/starts the core), Flow adapters, Keystore key, OAuth config
   notifications/        conversation notifications, direct reply, shortcuts and bubbles
@@ -69,8 +69,7 @@ app/src/main/java/chat/estuary/
   EstuaryActivity.kt    base of both activities: theme, app lock, link handling, FLAG_SECURE
   prefs/                app preferences (Settings › Preferences), handed to the core where needed
   privacy/              app lock (BiometricPrompt) and its lock screen
-  updates/              update checks against Estuary's server, the usage-numbers choice,
-                        downloading and installing an update
+  updates/              this version's "what's new", once after updating
   calls/                calls: Matrix (MatrixRTC with LiveKit: call screen, ringing, service)
                         and WhatsApp (in Estuary with Android's Opus and H.264 codecs, or
                         handed to WhatsApp or the phone app)
@@ -86,7 +85,7 @@ app/src/main/java/chat/estuary/
   ui/search/            chat and message search
   ui/timeline/          chat bubbles, composer, "open as bubble"
   ui/settings/          accounts (add, relink, sign out), preferences, appearance, diagnostics
-  ui/updates/           the consent screen, update banner and sheet, "what's new"
+  ui/updates/           the "what's new" sheet (after updating, and in Settings › About)
   ui/links/             WhatsApp link sheets: which account, a group invite before joining
   ui/navigation/        Navigation 3 back stacks (onboarding, main), adaptive list-detail layout
 ```
@@ -128,6 +127,7 @@ Release (shared as an APK):
 ```sh
 python tools/gen_licenses.py   # refresh the open-source notices (assets/licenses.json)
 ./gradlew assembleRelease      # signed APK → app/build/outputs/apk/release/app-release.apk
+./gradlew bundleRelease        # signed app bundle for Google Play → app/build/outputs/bundle/release/
 ```
 
 The release Rust build uses fat LTO with one codegen unit: expect 20–40 minutes on a laptop. Bump
@@ -147,16 +147,17 @@ hand such an APK out.
 
 **Releases from CI (Woodpecker).** `.woodpecker/release.yaml` runs when a tag like `v0.3.0` is pushed. It:
 
-1. builds the signed APK;
-2. attaches `Estuary-0.3.0.apk` and its SHA-256 to the forge's release (Forgejo, Gitea or GitHub, through `woodpeckerci/plugin-release`), with `changelog/0.3.0.md` as the release notes;
-3. publishes the APK and notes on Estuary's server, where installed apps find the update.
+1. builds the signed APK and app bundle;
+2. attaches `Estuary-0.3.0.apk` and `Estuary-0.3.0.aab` with their SHA-256 to the forge's release (Forgejo, Gitea or GitHub, through `woodpeckerci/plugin-release`), with `changelog/0.3.0.md` as the release notes.
 
-The publish step uses HTTPS with a token; CI needs no SSH. The build stops if:
+The `.aab` is what goes to Google Play (uploaded by hand); Play App Signing uses the release key,
+so Play's builds and the APK can update each other. Estuary has no update checks of its own since
+0.4.0. The build stops if:
 
 - the tag doesn't match `versionName`;
 - `changelog/<version>.md` is missing;
 - the build image doesn't have the NDK, Rust and Gradle versions the repository pins;
-- the APK isn't signed with the release certificate;
+- the APK or the app bundle isn't signed with the release certificate;
 - Android couldn't load one of the APK's classes (`ci/check-apk.py`): a class whose superclass or
   interface is package-private in another package, which R8 can produce (0.3.0 crashed at start
   because of one; `app/proguard-rules.pro` keeps Kotlin's packages whole since).
@@ -537,29 +538,16 @@ pictures (from the core's avatar cache; initials if a picture isn't there within
 messages keep bold, italic, strikethrough and code, with spoilers hidden and everything else as
 plain text (`notifications/NotificationContent.kt`).
 
-### Updates and anonymous numbers
+### Privacy and updates
 
-Estuary's own server, `estuary.devs.surf` (source and API in `server/`), tells the app about new
-versions. Everything else stays between the phone and the networks.
+Estuary sends nothing to its developers: no analytics, no ads, no tracking, and since 0.4.0 no
+update checks either (updates come from Google Play). Its own site, `estuary.devs.surf` (`site/`),
+is static: what Estuary is, and the privacy policy (`/privacy`), which the Play listing and
+Settings › About link to. 0.4.0 also clears what 0.3's update checks kept on the phone (their
+usage-numbers choice and random ID, downloaded updates, their notification channel;
+`updates/WhatsNew.kt`); the server's update API and the usage numbers it held were deleted on
+2026-12-07.
 
-- **Asked once.** The first time the app opens, including the first open after updating to 0.3.0, it explains this and asks whether the daily update check may carry anonymous numbers. Sharing is on by default. "Exactly what's sent" shows the request body with this phone's values. Nothing is sent before the user answers.
-- **Shared numbers** (`POST /api/v1/check`):
-  - a random install ID, made on the phone when the user chose;
-  - the Android version and API level;
-  - Estuary's version;
-  - how many Matrix and WhatsApp accounts are signed in.
-
-  Nothing else is sent: no names, numbers, addresses, contacts, messages or phone model. The user agent is just `Estuary`. The server keeps each install's latest report, without times or IP addresses. The totals by Android version, app version and networks are used to decide what to support and fix.
-- **Not shared, or turned off later** (Settings › About › Updates):
-  - the app asks the server to delete its report, and retries at the next check if offline;
-  - the check becomes a plain `GET /api/v1/latest`, which carries nothing about the install;
-  - turning it back on makes a new ID.
-- **Updates.**
-  - The check runs about once a day (`updates/Updates.kt`).
-  - A newer version shows a notification once per version, and a banner at the top of the Chats list (until "Later").
-  - Its sheet shows the notes of every version since the installed one.
-  - The download is checked against the server's size and SHA-256, then handed to Android's package installer. Android asks once to allow installs from Estuary, then to confirm. It also refuses an APK not signed with the release key.
-  - **Incremental updates** (from 0.3.1). CI's publish step makes a zstd patch (`zstd -19 --long=28 --patch-from`) from the APKs of the two newest published releases to the new one and uploads it (`PUT /api/v1/releases/<version>/patches/<from versionCode>`, with the old APK's SHA-256 in `X-From-Sha256`); the release lists its patches. A phone whose installed APK has exactly that SHA-256 (the published one, not a local build) downloads the patch, the core applies it to the installed APK (`core/src/api/updates.rs`, the `zstd` crate), and the result must have the release's SHA-256 and size; on any mismatch or error the whole APK is downloaded. Our APKs store their files uncompressed, so patches stay small: about 5 MB when only the app's code changed, about 11 MB when the Rust core was rebuilt, instead of 118 MB. Applying one needs about 250 MB of memory for a few seconds.
 - **What's new:** shown once after updating, from `changelog/<version>.md`, which the build bundles as the asset `whats_new.md`. It is also in Settings › About.
 
 ### Calls
@@ -935,13 +923,13 @@ bumping it.
 
 Not built yet, roughly in the planned order:
 
-1. **Production:** opt-in crash reports (update checks, downloads and "what's new" are done; see
-   "Updates and anonymous numbers").
+1. **Production:** opt-in crash reports ("what's new" is done; updates come from Google Play, see
+   "Privacy and updates").
 2. **Push notifications** (UnifiedPush or FCM) instead of the always-on service.
 3. **WhatsApp Status and Channels:** viewing and posting stories; browsing, following and reading
    channels.
-4. **Calls, the rest:** Matrix calls and one-to-one WhatsApp voice calls are in (experimental);
-   WhatsApp video (H.264 through Android's codecs) and group calls aren't yet.
+4. **Calls, the rest:** Matrix calls and one-to-one WhatsApp voice and video calls are in
+   (experimental); WhatsApp group calls aren't yet.
 5. **Chat export and storage management:** export a chat to a file, restore on a new phone, see and
    clear media per chat.
 

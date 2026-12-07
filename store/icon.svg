@@ -1,0 +1,14 @@
+<!-- Google Play icon (512×512, full square: Play rounds the corners). The launcher icon's visible
+     72dp area (18..90 of its 108dp canvas): the same gradient and glyph, at the same size. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="18 18 72 72">
+	<defs>
+		<linearGradient id="bg" gradientUnits="userSpaceOnUse" x1="18" y1="18" x2="90" y2="90">
+			<stop offset="0" stop-color="#ffa04a" />
+			<stop offset="1" stop-color="#e4500e" />
+		</linearGradient>
+	</defs>
+	<rect x="0" y="0" width="108" height="108" fill="url(#bg)" />
+	<path d="M35.5,72.5 C44,66.5 49,52 54,35.5 C59,52 64,66.5 72.5,72.5" fill="none" stroke="#fff"
+		stroke-width="7" stroke-linecap="round" stroke-linejoin="round" />
+	<path d="M49.5,67.5 a4.5,4.5 0,1 1,9 0 a4.5,4.5 0,1 1,-9 0 Z" fill="#fff" />
+</svg>

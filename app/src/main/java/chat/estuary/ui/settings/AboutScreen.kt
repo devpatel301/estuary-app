@@ -36,13 +36,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import chat.estuary.R
 import chat.estuary.ui.common.BrandMark
-import chat.estuary.ui.updates.AboutUpdatesSection
+import chat.estuary.ui.updates.AboutWhatsNew
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -61,7 +62,10 @@ private fun BackScaffold(title: String, onBack: () -> Unit, content: @Composable
     )
 }
 
-/** The app's version, what it keeps where, and the open-source libraries it is built from. */
+/** Estuary's privacy policy (also in its Google Play listing). */
+const val PRIVACY_POLICY_URL = "https://estuary.devs.surf/privacy"
+
+/** The app's version, what it keeps where, its privacy policy, and the open-source libraries it is built from. */
 @Composable
 fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
     val context = LocalContext.current
@@ -86,7 +90,13 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
             )
-            AboutUpdatesSection()
+            AboutWhatsNew()
+            val links = LocalUriHandler.current
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.about_privacy_policy)) },
+                supportingContent = { Text(PRIVACY_POLICY_URL.removePrefix("https://")) },
+                modifier = Modifier.clickable { links.openUri(PRIVACY_POLICY_URL) },
+            )
             ListItem(
                 headlineContent = { Text(stringResource(R.string.licenses_title)) },
                 supportingContent = { Text(stringResource(R.string.licenses_summary)) },

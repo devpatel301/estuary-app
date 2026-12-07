@@ -1,7 +1,7 @@
 package chat.estuary
 
 import chat.estuary.calls.CallNotifier
-import chat.estuary.updates.Updates
+import chat.estuary.updates.WhatsNew
 import chat.estuary.privacy.ChatLock
 import android.app.Application
 import chat.estuary.contacts.PhonebookSync
@@ -50,8 +50,8 @@ class EstuaryApplication : Application() {
     /** Chat, media, notification, privacy and link preferences (Settings › Preferences). */
     val prefs: AppPrefsStore by lazy { AppPrefsStore(this) }
 
-    /** Updates from Estuary's server, and the user's choice about anonymous numbers. */
-    val updates: Updates by lazy { Updates(this) }
+    /** This version's "what's new", once after updating. */
+    val whatsNew: WhatsNew by lazy { WhatsNew(this) }
 
     /** The app lock (Settings › Preferences › Privacy); created in [onCreate], on the main thread. */
     lateinit var appLock: AppLock
@@ -145,8 +145,6 @@ class EstuaryApplication : Application() {
         chatLock = ChatLock(this)
         phonebook.start(appScope)
         CorePrefsSync(core, prefs).start(appScope)
-        // Daily update checks; nothing is sent before the user has answered the consent screen.
-        updates.start()
         // Matrix calls others start (rings only while Matrix calls are on).
         CallNotifier.start(this)
         // Keep the connections open whenever there is an account (e.g. right after the first

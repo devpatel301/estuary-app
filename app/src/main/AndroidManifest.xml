@@ -24,8 +24,6 @@
     <!-- Voice notes and audio keep playing with the screen off (PlaybackService). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-    <!-- Installing updates downloaded from Estuary's server (Android asks the user once). -->
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Matrix calls (calls/): the microphone and camera keep working in the background during
          a call (CallService), the audio route (speaker, earpiece, Bluetooth headsets), and a
          ringing call shows full screen over the lock screen. -->
@@ -186,10 +184,6 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
-        <!-- The package installer's answers while installing an update. -->
-        <receiver
-            android:name=".updates.UpdateInstallReceiver"
-            android:exported="false" />
         <!-- A Matrix call (and the incoming-call screen). Its own task, so the call stays in
              picture-in-picture while the app is used; configuration changes don't restart it. -->
         <activity

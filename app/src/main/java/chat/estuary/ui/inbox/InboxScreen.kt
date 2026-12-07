@@ -78,7 +78,6 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import chat.estuary.R
-import chat.estuary.ui.updates.UpdateBanner
 import chat.estuary.prefs.groupsSpace
 import chat.estuary.prefs.groupsAnySpace
 import chat.estuary.core.Account
@@ -193,7 +192,6 @@ fun ChatsTab(
                 showAccount = state.accounts.size > 1,
                 onRelink = onRelinkWhatsApp,
             )
-            UpdateBanner()
             FilterRow(state.filters, onToggleFilter, onClearFilters, filteredAccount, onClearAccount)
             val chats = state.chats
             when {
