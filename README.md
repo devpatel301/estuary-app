@@ -760,6 +760,15 @@ store through `rustls-platform-verifier`, which calls into the JVM:
   kept. Relinking a different number starts with an empty store.
 - **Presence:** Estuary sets itself unavailable after connecting, so running in the background
   neither shows the user online nor silences notifications on the phone.
+- **Patched library:** whatsapp-rust comes from our fork,
+  [Estuary/whatsapp-rust](https://code.iiit.ac.in/Estuary/whatsapp-rust), branch `estuary-0.8`:
+  the v0.8.0 tag plus upstream fixes that aren't released yet, cherry-picked (`git cherry-pick -x`).
+  The root `Cargo.toml`'s `[patch.crates-io]` points every crate of that repository at one commit
+  of it and lists the fixes. The first: since WhatsApp's server change of 2026-12-07, 0.8.0's
+  lookup of a group member it hadn't seen before is refused ("400 bad-request"), which failed the
+  whole group send (upstream #2233, fixed by #2234: WhatsApp Web's identity request, and a member
+  the server still refuses is left out instead of failing the send). To add a fix: cherry-pick it
+  onto `estuary-0.8`, push, and move the `rev`s. Once a release has the fixes, drop the section.
 - **TLS:** WhatsApp's WebSocket uses rustls with the compiled-in Mozilla roots (webpki-roots); its
   HTTP (version check, media) goes through reqwest with the Android trust store, like Matrix.
   Both rustls crypto backends are linked, so the core installs aws-lc-rs as the process default.

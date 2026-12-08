@@ -96,6 +96,25 @@ jni = "=0.22.4"
 paranoid-android = "=0.2.2"
 rustls-platform-verifier = "=0.7.1"
 
+# whatsapp-rust 0.8.0 with upstream fixes that aren't released yet, from our fork's `estuary-0.8`
+# branch (the v0.8.0 tag plus cherry-picked upstream commits):
+# - #2234 (upstream d950e60): group messages failed with "400 bad-request" since WhatsApp's server
+#   change of 2026-12-07 (whatsapp-rust #2233).
+# Every crate of that repository we use comes from the same commit; a mix with crates.io copies
+# would build two of each shared type. Once a release has these fixes: bump the pins above, delete
+# this section, and run `python tools/gen_licenses.py`.
+[patch.crates-io]
+whatsapp-rust = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7" }
+whatsapp-rust-sqlite-storage = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7" }
+whatsapp-rust-tokio-transport = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7" }
+wacore = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7" }
+wacore-appstate = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7" }
+wacore-binary = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7" }
+wacore-derive = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7" }
+wacore-libsignal = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7" }
+wacore-noise = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7" }
+waproto = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7" }
+
 # Debug APKs: our own crate stays unoptimised for debugging, but dependencies are
 # optimised so crypto, SQLite and sync code are not unusably slow on a phone.
 [profile.dev]
