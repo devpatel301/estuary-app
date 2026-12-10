@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.util.Log
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -248,6 +249,10 @@ class ChatNotifier(private val context: Context) {
             manager.notify(target.key, NOTIFICATION_ID, notification)
         } catch (_: SecurityException) {
             // The permission was revoked between the check and the call.
+        } catch (e: RuntimeException) {
+            // Too big for the system (many senders' pictures in a busy group), or the system is
+            // restarting: losing one notification beats crashing the app.
+            Log.w(TAG, "cannot post the chat's notification", e)
         }
     }
 
@@ -300,5 +305,6 @@ class ChatNotifier(private val context: Context) {
         private const val SELF_KEY = "self"
         /** The person key of lines written by Estuary itself. */
         private const val APP_SENDER_KEY = "estuary"
+        private const val TAG = "ChatNotifier"
     }
 }

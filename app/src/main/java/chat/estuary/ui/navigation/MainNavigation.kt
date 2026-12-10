@@ -6,6 +6,16 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.AnimatedContentTransitionScope.SlideDirection
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
@@ -278,6 +288,8 @@ fun MainNavigation(modifier: Modifier = Modifier) {
             rememberSaveableStateHolderNavEntryDecorator(),
             rememberViewModelStoreNavEntryDecorator(),
         ),
+        transitionSpec = { forward() },
+        popTransitionSpec = { backward() },
         modifier = modifier,
         entryProvider = entryProvider {
             entry<Route.Home>(
@@ -527,6 +539,8 @@ fun OnboardingNavigation(modifier: Modifier = Modifier) {
             rememberSaveableStateHolderNavEntryDecorator(),
             rememberViewModelStoreNavEntryDecorator(),
         ),
+        transitionSpec = { forward() },
+        popTransitionSpec = { backward() },
         modifier = modifier,
         // Once an account exists the app root switches to MainNavigation by itself.
         entryProvider = entryProvider { addAccountEntries(nav, canLeave = false) },
@@ -574,3 +588,25 @@ private fun NoChatSelected() {
 /** Routes that show a list of chats (chats opened from them go next to them). */
 private val Route.isChatList: Boolean
     get() = this == Route.Home || this is Route.Space
+
+/*
+ * Screen changes: the new screen slides in a little from the end as it fades in, over the old one,
+ * which stays put; back runs it in reverse (the screen being left is kept on top by NavDisplay).
+ * The screen underneath stays still and opaque, so the window behind never shows. Navigation's
+ * own default was a 700 ms cross-fade, which drew both screens for most of a second on every tap
+ * and made the app feel slow. The predictive back gesture keeps its own.
+ */
+private fun <T> AnimatedContentTransitionScope<T>.forward(): ContentTransform =
+    (slideIntoContainer(SlideDirection.Start, tween(NAV_MS, easing = FastOutSlowInEasing)) { it / NAV_SHARE } +
+        fadeIn(tween(NAV_FADE_MS))) togetherWith ExitTransition.KeepUntilTransitionsFinished
+
+private fun <T> AnimatedContentTransitionScope<T>.backward(): ContentTransform =
+    EnterTransition.None togetherWith
+        (slideOutOfContainer(SlideDirection.End, tween(NAV_MS, easing = FastOutSlowInEasing)) { it / NAV_SHARE } +
+            fadeOut(tween(NAV_FADE_MS)))
+
+private const val NAV_MS = 250
+private const val NAV_FADE_MS = 200
+
+/** How far the screen on top moves: this fraction (1/n) of the width. */
+private const val NAV_SHARE = 8

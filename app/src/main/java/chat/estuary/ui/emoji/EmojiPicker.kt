@@ -285,9 +285,20 @@ object EmojiData {
         }.also { categories ->
             val all = categories.flatMap { it.emojis }
             Log.i("EmojiData", "${all.size} emoji, ${all.count { it.variants.isNotEmpty() }} with other versions")
+            byVersion = buildMap {
+                all.forEach { item ->
+                    put(item.emoji, item)
+                    item.variants.forEach { put(it, item) }
+                }
+            }
             loaded = categories
         }
     }
+
+    /** Every version of every emoji, to its emoji (for Recent); worked out with the lists, once. */
+    @Volatile
+    var byVersion: Map<String, EmojiItem> = emptyMap()
+        private set
 }
 
 /** Recently used emoji, the version (skin tone, …) chosen for each emoji, and the default tone. */
@@ -446,16 +457,8 @@ fun EmojiGrid(
         return
     }
     // Every version of every emoji, to its emoji (for Recent).
-    val byVersion = remember(list) {
-        buildMap {
-            list.forEach { category ->
-                category.emojis.forEach { item ->
-                    put(item.emoji, item)
-                    item.variants.forEach { put(it, item) }
-                }
-            }
-        }
-    }
+    val byVersion = EmojiData.byVersion
+    val versionsLabel = stringResource(R.string.emoji_skin_tones)
     // The names searched by come from ICU, a little slow the first time: look them up early, off
     // the main thread.
     LaunchedEffect(list) {
@@ -522,6 +525,7 @@ fun EmojiGrid(
                             prefs.setVariant(item.emoji, version)
                             pick(version)
                         },
+                        versions = versionsLabel,
                     )
                 }
             }
@@ -570,6 +574,7 @@ fun EmojiGrid(
                             }
                             pick(version)
                         },
+                        versions = versionsLabel,
                     )
                 }
             }
@@ -585,6 +590,7 @@ fun EmojiGrid(
                             prefs.setVariant(item.emoji, version)
                             pick(version)
                         },
+                        versions = versionsLabel,
                     )
                 }
             }
@@ -595,10 +601,16 @@ fun EmojiGrid(
 /** One emoji; long-press shows its other versions above it. */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-private fun EmojiCell(emoji: String, variants: List<String>, onPick: (String) -> Unit, onVariant: (String) -> Unit) {
+private fun EmojiCell(
+    emoji: String,
+    variants: List<String>,
+    onPick: (String) -> Unit,
+    onVariant: (String) -> Unit,
+    /** "Other versions" (read once for the grid, not per cell). */
+    versions: String,
+) {
     var choosing by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
-    val versions = stringResource(R.string.emoji_skin_tones)
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier

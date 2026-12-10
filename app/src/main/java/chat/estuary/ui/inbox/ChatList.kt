@@ -6,8 +6,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import chat.estuary.ui.common.SendingClock
 import chat.estuary.ui.common.chatNameStyle
-import androidx.compose.runtime.getValue
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.shape.RoundedCornerShape
 import chat.estuary.core.MediaKind
 import chat.estuary.core.MessageBody
@@ -42,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -166,12 +165,9 @@ fun ChatRow(
             if (appearance.previewLines > 0) {
                 Spacer(Modifier.height(2.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    val drafts by Drafts
-                        .flow(androidx.compose.ui.platform.LocalContext.current)
-                        .collectAsStateWithLifecycle()
-                    val pollDrafts by PollDrafts
-                        .flow(androidx.compose.ui.platform.LocalContext.current)
-                        .collectAsStateWithLifecycle()
+                    val context = LocalContext.current
+                    val drafts = Drafts.current(context)
+                    val pollDrafts = PollDrafts.current(context)
                     // A text draft, else an unsent poll ("📊 question").
                     val draft = drafts[Drafts.key(chat.chat)]
                         ?: pollDrafts[Drafts.key(chat.chat)]?.let { "📊 " + it.question.ifBlank { "…" } }

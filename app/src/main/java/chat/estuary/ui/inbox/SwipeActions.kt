@@ -18,11 +18,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -89,9 +86,11 @@ fun SwipeActionsRow(
     val offset = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
-    var width by remember { mutableIntStateOf(1) }
-    val threshold = width * 0.33f
-    Box(Modifier.fillMaxWidth().onSizeChanged { width = it.width.coerceAtLeast(1) }) {
+    // The row's width, kept as a plain value: it's read while swiping, and as state its first
+    // measurement recomposed every row once more as it scrolled into view.
+    val measured = remember { RowWidth() }
+    val threshold = { measured.px * 0.33f }
+    Box(Modifier.fillMaxWidth().onSizeChanged { measured.px = it.width.coerceAtLeast(1) }) {
         val value = offset.value
         val action = when {
             value > 0f -> right
@@ -99,18 +98,18 @@ fun SwipeActionsRow(
             else -> SwipeAction.None
         }
         if (action != SwipeAction.None) {
-            SwipeBackground(action, towardsEnd = value > 0f, armed = abs(value) >= threshold, modifier = Modifier.matchParentSize())
+            SwipeBackground(action, towardsEnd = value > 0f, armed = abs(value) >= threshold(), modifier = Modifier.matchParentSize())
         }
         Box(
             Modifier
                 .offset { IntOffset(offset.value.roundToInt(), 0) }
-                .pointerInput(left, right, width) {
+                .pointerInput(left, right) {
                     detectHorizontalDragGestures(
                         onDragEnd = {
                             val end = offset.value
                             val done = when {
-                                end >= threshold -> right
-                                end <= -threshold -> left
+                                end >= threshold() -> right
+                                end <= -threshold() -> left
                                 else -> SwipeAction.None
                             }
                             scope.launch { offset.animateTo(0f) }
@@ -118,12 +117,13 @@ fun SwipeActionsRow(
                         },
                         onDragCancel = { scope.launch { offset.animateTo(0f) } },
                     ) { change, drag ->
-                        val min = if (left == SwipeAction.None) 0f else -width.toFloat()
-                        val max = if (right == SwipeAction.None) 0f else width.toFloat()
+                        val width = measured.px.toFloat()
+                        val min = if (left == SwipeAction.None) 0f else -width
+                        val max = if (right == SwipeAction.None) 0f else width
                         val before = offset.value
                         val next = (before + drag).coerceIn(min, max)
                         // A tick when crossing the point where letting go acts.
-                        if ((abs(before) >= threshold) != (abs(next) >= threshold)) {
+                        if ((abs(before) >= threshold()) != (abs(next) >= threshold())) {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         }
                         change.consume()
@@ -132,6 +132,11 @@ fun SwipeActionsRow(
                 },
         ) { content() }
     }
+}
+
+/** A row's width in pixels, once laid out. */
+private class RowWidth {
+    var px = 1
 }
 
 /** What's behind the row while it's swiped: the action's icon and name, stronger once armed. */

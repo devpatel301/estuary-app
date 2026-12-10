@@ -2,6 +2,7 @@ package chat.estuary.notifications
 
 import chat.estuary.R
 import android.content.res.Resources
+import android.os.SystemClock
 import chat.estuary.core.ChatRef
 import chat.estuary.core.ChatSummary
 import chat.estuary.core.CoreHolder
@@ -23,6 +24,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -79,7 +81,45 @@ class MessageNotifier(
     private fun entryFor(chat: ChatRef, target: ChatTarget): Shown =
         shown.getOrPut(chat) { Shown(target, ArrayDeque(), HashSet()) }.also { shownChats.value = shown.keys.toSet() }
 
-    private fun forget(chat: ChatRef): Shown? = shown.remove(chat)?.also { shownChats.value = shown.keys.toSet() }
+    private fun forget(chat: ChatRef): Shown? {
+        heldPosts.remove(chat)?.cancel()
+        lastPosted.remove(chat)
+        return shown.remove(chat)?.also { shownChats.value = shown.keys.toSet() }
+    }
+
+    /** When each chat's notification was last posted (elapsed realtime), and updates held back since. */
+    private val lastPosted = HashMap<ChatRef, Long>()
+    private val heldPosts = HashMap<ChatRef, Job>()
+
+    /** Runs the held-back updates (here, one at a time); set while the core runs. */
+    private var posting: CoroutineScope? = null
+
+    /**
+     * Posts the chat's notification as it is now, at most once per [MIN_POST_INTERVAL_MS] for a
+     * chat: catching up on a busy chat is one update with its latest messages rather than one per
+     * message (each also republishes the chat's shortcut, and alerts again).
+     */
+    private fun post(chat: ChatRef) {
+        if (chat in heldPosts) return
+        val since = lastPosted[chat]?.let { SystemClock.elapsedRealtime() - it }
+        val scope = posting
+        if (since == null || since >= MIN_POST_INTERVAL_MS || scope == null) {
+            postNow(chat)
+            return
+        }
+        heldPosts[chat] = scope.launch {
+            delay(MIN_POST_INTERVAL_MS - since)
+            heldPosts.remove(chat)
+            postNow(chat)
+        }
+    }
+
+    private fun postNow(chat: ChatRef) {
+        val entry = shown[chat] ?: return
+        if (chat in visibleChats.value) return
+        lastPosted[chat] = SystemClock.elapsedRealtime()
+        notifier.notifyMessages(entry.target, entry.lines.toList(), unreadCount = entry.ids.size, chatIcon = entry.chatIcon)
+    }
 
     fun start(scope: CoroutineScope): Job = scope.launch(confined) {
         holder.state
@@ -88,25 +128,36 @@ class MessageNotifier(
             .collectLatest { running ->
                 if (!running) return@collectLatest
                 val core = holder.get()
-                coroutineScope {
-                    launch { core.incomingMessages().collect { onMessage(it) } }
-                    launch { core.incomingReactions().collect { onReaction(it) } }
-                    // Only the chats with a notification: the whole inbox, re-read after every
-                    // change, cost a lot while catching up on many chats at once.
-                    launch {
-                        shownChats
-                            .map { chats -> chats.map { it.id }.distinct().sorted() }
-                            .distinctUntilChanged()
-                            .collectLatest { ids ->
-                                if (ids.isEmpty()) return@collectLatest
-                                val watched = ids.toSet()
-                                core.inboxFlow(InboxQuery(chatIds = ids), limit = Int.MAX_VALUE)
-                                    .collect { onChats(watched, it.chats) }
-                            }
-                    }
-                    launch { visibleChats.collect { chats -> chats.forEach { dismiss(it) } } }
+                try {
+                    watch(core)
+                } finally {
+                    // Held-back updates die with the scope: drop them, so later ones post.
+                    posting = null
+                    heldPosts.clear()
                 }
             }
+    }
+
+    private suspend fun watch(core: EstuaryCore) {
+        coroutineScope {
+            posting = this
+            launch { core.incomingMessages().collect { onMessage(it) } }
+            launch { core.incomingReactions().collect { onReaction(it) } }
+            // Only the chats with a notification: the whole inbox, re-read after every
+            // change, cost a lot while catching up on many chats at once.
+            launch {
+                shownChats
+                    .map { chats -> chats.map { it.id }.distinct().sorted() }
+                    .distinctUntilChanged()
+                    .collectLatest { ids ->
+                        if (ids.isEmpty()) return@collectLatest
+                        val watched = ids.toSet()
+                        core.inboxFlow(InboxQuery(chatIds = ids), limit = Int.MAX_VALUE)
+                            .collect { onChats(watched, it.chats) }
+                    }
+            }
+            launch { visibleChats.collect { chats -> chats.forEach { dismiss(it) } } }
+        }
     }
 
     private suspend fun onMessage(message: IncomingMessage) {
@@ -142,7 +193,7 @@ class MessageNotifier(
         while (entry.lines.size > MAX_LINES) entry.lines.removeFirst()
         // Still unread and not on screen after loading the pictures?
         if (shown[message.chat] !== entry || message.chat in visibleChats.value) return
-        notifier.notifyMessages(target, entry.lines.toList(), unreadCount = entry.ids.size, chatIcon = entry.chatIcon)
+        post(message.chat)
     }
 
     private suspend fun onReaction(reaction: IncomingReaction) {
@@ -176,7 +227,7 @@ class MessageNotifier(
         )
         while (entry.lines.size > MAX_LINES) entry.lines.removeFirst()
         if (shown[reaction.chat] !== entry || reaction.chat in visibleChats.value) return
-        notifier.notifyMessages(target, entry.lines.toList(), unreadCount = entry.ids.size, chatIcon = entry.chatIcon)
+        post(reaction.chat)
     }
 
     /** "Reacted 👍 to: “start of the message”". */
@@ -218,6 +269,8 @@ class MessageNotifier(
             notifier.cancelUnlessBubbled(target)
             return@withContext
         }
+        // An update held back would alert again after the reply; this one has its lines.
+        heldPosts.remove(target.chat)?.cancel()
         entry.lines.addLast(
             NotificationLine(text, System.currentTimeMillis(), senderName = null, senderId = "self"),
         )
@@ -228,6 +281,7 @@ class MessageNotifier(
     /** Sending the reply failed: re-post as it was, so the reply field is usable again. */
     suspend fun onReplyFailed(target: ChatTarget) = withContext(confined) {
         val entry = shown[target.chat] ?: return@withContext
+        heldPosts.remove(target.chat)?.cancel()
         notifier.notifyMessages(entry.target, entry.lines.toList(), unreadCount = entry.ids.size, silent = true, chatIcon = entry.chatIcon)
     }
 
@@ -239,6 +293,7 @@ class MessageNotifier(
 
     private companion object {
         const val MAX_LINES = 8
+        const val MIN_POST_INTERVAL_MS = 1_000L
         const val MAX_EXCERPT_CHARS = 80
         const val MAX_KEY_CHARS = 32
     }

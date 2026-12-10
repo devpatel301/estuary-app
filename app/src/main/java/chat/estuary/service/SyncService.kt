@@ -55,12 +55,26 @@ class SyncService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        ServiceCompat.startForeground(
-            this,
-            NOTIFICATION_ID,
-            notification(Status.Connecting),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-        )
+        try {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                notification(Status.Connecting),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+            )
+        } catch (e: IllegalStateException) {
+            // Android restarting the service in the background (after killing the app) without
+            // the battery exemption: it may not run in the foreground then
+            // (ForegroundServiceStartNotAllowedException), which used to crash the app. Opening
+            // the app starts it again.
+            Log.w(TAG, "cannot run in the foreground", e)
+            if (!started) stopSelf()
+            return START_NOT_STICKY
+        } catch (e: SecurityException) {
+            Log.w(TAG, "cannot run in the foreground", e)
+            if (!started) stopSelf()
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             ACTION_KEEP_ALIVE -> {
                 releaseJob?.cancel()

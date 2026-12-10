@@ -1,6 +1,7 @@
 package chat.estuary.notifications
 
 import android.content.Context
+import android.util.Log
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -98,7 +99,12 @@ fun ChatTarget.pushShortcut(context: Context, icon: IconCompat): ShortcutInfoCom
         .setIntent(openIntent(context))
     if (isDirect) builder.setPerson(person(icon))
     val shortcut = builder.build()
-    ShortcutManagerCompat.pushDynamicShortcut(context, shortcut)
+    try {
+        ShortcutManagerCompat.pushDynamicShortcut(context, shortcut)
+    } catch (e: RuntimeException) {
+        // Rate limited, or the launcher refused it: the notification still goes out.
+        Log.w("Conversations", "cannot publish the chat's shortcut", e)
+    }
     return shortcut
 }
 

@@ -202,7 +202,13 @@ class LiveLocationService : Service() {
             .setOngoing(true)
             .addAction(0, getString(R.string.live_location_stop), stopAll)
             .build()
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+        try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+        } catch (_: RuntimeException) {
+            // Not allowed now (from the background, or the location permission was taken back):
+            // sharing stops rather than crashing the app.
+            _active.value.keys.forEach { end(it) }
+        }
     }
 
     override fun onDestroy() {

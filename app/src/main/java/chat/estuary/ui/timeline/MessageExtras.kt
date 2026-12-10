@@ -83,9 +83,6 @@ import chat.estuary.core.userMessage
 import chat.estuary.ui.common.InitialsAvatar
 import chat.estuary.ui.common.messageBodyText
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -98,19 +95,21 @@ import kotlinx.coroutines.withContext
 object Drafts {
     private const val PREFS = "drafts"
     private const val RICH = "drafts_html"
-    private val all = MutableStateFlow<Map<String, String>>(emptyMap())
+    /** Compose state: every chat row reads it, without a collector of its own. */
+    private var all by mutableStateOf<Map<String, String>>(emptyMap())
     private var loaded = false
 
     fun key(chat: ChatRef, thread: String? = null) = "${chat.accountId}|${chat.id}" + (thread?.let { "|$it" } ?: "")
 
-    fun flow(context: Context): StateFlow<Map<String, String>> {
+    /** Every chat's, by key; read in composition, it updates as they change. */
+    fun current(context: Context): Map<String, String> {
         load(context)
-        return all.asStateFlow()
+        return all
     }
 
     fun get(context: Context, key: String): String {
         load(context)
-        return all.value[key].orEmpty()
+        return all[key].orEmpty()
     }
 
     /** The draft's formatting (HTML, see RichComposer.kt), if it's formatted. */
@@ -128,8 +127,8 @@ object Drafts {
             rich.edit { if (formatting == null) remove(key) else putString(key, formatting) }
         }
         load(context)
-        if (all.value[key].orEmpty() == text) return
-        all.value = if (text.isBlank()) all.value - key else all.value + (key to text)
+        if (all[key].orEmpty() == text) return
+        all = if (text.isBlank()) all - key else all + (key to text)
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
             if (text.isBlank()) remove(key) else putString(key, text)
         }
@@ -139,7 +138,7 @@ object Drafts {
         if (loaded) return
         loaded = true
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        all.value = prefs.all.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap()
+        all = prefs.all.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap()
     }
 }
 

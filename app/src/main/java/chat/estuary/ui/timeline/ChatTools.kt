@@ -3,8 +3,7 @@ package chat.estuary.ui.timeline
 import chat.estuary.ui.common.SheetDialog
 import chat.estuary.ui.common.AppPopup
 import android.content.Context
-import android.graphics.BitmapFactory
-import androidx.compose.foundation.Image
+import android.util.LruCache
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -50,7 +49,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
@@ -79,7 +77,6 @@ import chat.estuary.core.TimelineEvent
 import chat.estuary.ui.common.formatChatTimestamp
 import chat.estuary.ui.media.rememberAvatarFile
 import chat.estuary.core.userMessage
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.launch
 import chat.estuary.notifications.ChatTarget
 import chat.estuary.ui.search.snippetText
@@ -89,7 +86,10 @@ import com.mohamedrejeb.richeditor.model.RichTextState
 
 /** Previews fetched this session (a missing one is cached as `null` too). */
 private object LinkPreviews {
-    val cache = ConcurrentHashMap<String, Result<LinkPreview?>>()
+    /** The latest ones: the app can stay up for weeks, and a preview can carry its picture. */
+    val cache = LruCache<String, Result<LinkPreview?>>(MAX_CACHED)
+
+    private const val MAX_CACHED = 200
 }
 
 private val FIRST_URL = Regex("""https?://[^\s<>"]+[^\s<>"'.,;:!?)\]}]""", RegexOption.IGNORE_CASE)
@@ -124,7 +124,7 @@ fun LinkPreviewCard(event: TimelineEvent, chat: ChatRef) {
             return@produceState
         }
         val result = runCatching { app.core.get().linkPreview(chat, url, PreviewPrefs.inEncrypted(context)) }
-        LinkPreviews.cache[url] = result
+        LinkPreviews.cache.put(url, result)
         value = result.getOrNull()
     }
     val shown = preview ?: return
@@ -138,10 +138,15 @@ fun LinkPreviewCard(event: TimelineEvent, chat: ChatRef) {
         Column {
             val bytes = shown.image
             if (bytes != null) {
-                val bitmap = remember(bytes) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }
-                if (bitmap != null) {
-                    Image(bitmap, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().height(120.dp))
-                }
+                // Decoded off the main thread (it used to be, in the middle of scrolling). The
+                // same picture as before (the message updated, e.g. a reaction) keeps its request.
+                val picture = remember(bytes.contentHashCode()) { bytes }
+                coil3.compose.AsyncImage(
+                    model = picture,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxWidth().height(120.dp),
+                )
             } else {
                 val file = rememberAvatarFile(chat.accountId, shown.imageUrl)
                 if (file != null) {

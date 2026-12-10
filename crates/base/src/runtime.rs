@@ -28,6 +28,10 @@ use crate::error::CoreError;
 const MAX_WORKER_THREADS: usize = 4;
 const MIN_WORKER_THREADS: usize = 2;
 
+/// Threads for blocking work (database, files), at most: Tokio's default of 512 lets a burst of
+/// it (catching up after a while) start hundreds of threads, and a process out of threads crashes.
+const MAX_BLOCKING_THREADS: usize = 64;
+
 /// Prefix of every runtime thread name, visible in logcat, tombstones and profilers.
 pub const THREAD_NAME: &str = "estuary-core";
 
@@ -38,6 +42,7 @@ static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
 
     Builder::new_multi_thread()
         .worker_threads(workers)
+        .max_blocking_threads(MAX_BLOCKING_THREADS)
         .thread_name(THREAD_NAME)
         .enable_all()
         .build()

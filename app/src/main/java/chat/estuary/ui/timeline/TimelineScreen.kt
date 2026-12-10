@@ -24,7 +24,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.ui.graphics.Color
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
@@ -40,6 +40,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -86,6 +87,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -783,6 +786,7 @@ private fun TimelineContent(
  * everything over to reveal each message's time; swiping a message itself to the left replies to
  * it (the two gestures never compete: a message takes the drags that start on it).
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TimelineList(
     rows: List<TimelineRow>,
@@ -797,7 +801,9 @@ private fun TimelineList(
     isDirect: Boolean = true,
     looks: BubbleLooks = BubbleLooks(),
 ) {
-    val listState = rememberLazyListState()
+    // Messages a screen ahead (and half a screen back) stay composed and laid out, so scrolling
+    // shows them ready rather than building each as it comes into view.
+    val listState = rememberLazyListState(cacheWindow = LazyLayoutCacheWindow(aheadFraction = 1f, behindFraction = 0.5f))
     val listScope = rememberCoroutineScope()
     var history by remember { mutableStateOf<List<EditVersion>?>(null) }
     var source by remember { mutableStateOf<String?>(null) }
@@ -1004,87 +1010,73 @@ private fun TimelineList(
                 },
         ) {
             items(newestFirst, key = { it.key }, contentType = { it::class }) { row ->
-                when (row) {
-                    is TimelineRow.Bubble -> Box(
-                        Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(
-                                animateColorAsState(
-                                    if (row.event.eventId == highlighted || (row.event.eventId != null && row.event.eventId in state.selected)) {
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                                    } else {
-                                        Color.Transparent
-                                    },
-                                    label = "highlight",
-                                ).value,
+                // New messages ease in, and the others glide to their new places (a message
+                // growing, one arriving or removed) rather than jumping.
+                Box(Modifier.animateItem()) {
+                    when (row) {
+                        is TimelineRow.Bubble -> Box(
+                            Modifier.highlight(
+                                row.event.eventId == highlighted || (row.event.eventId != null && row.event.eventId in state.selected),
                             ),
-                    ) {
-                        MessageBubble(
-                            row = row,
-                            reveal = { reveal.value },
-                            revealWidth = revealWidth,
-                            onReply = viewModel::startReply,
-                            onQuoteClick = scrollToEvent,
-                            onLongPress = { actionsFor = it },
-                            onToggleReaction = viewModel::toggleReaction,
-                            accountId = chat.accountId,
-                            onOpenMedia = {
-                                viewerFrom = row.event
-                                viewer = it
-                            },
-                            onVote = viewModel::vote,
-                            onEndPoll = viewModel::endPoll,
-                            onAddPollAnswer = viewModel::addPollAnswer,
-                            onRespondToEvent = viewModel::respondToEvent,
-                            selecting = state.selected.isNotEmpty(),
-                            onToggleSelect = viewModel::toggleSelected,
-                            onOpenThread = if (threadRoot == null && onOpenThread != null) {
-                                { e: TimelineEvent -> e.eventId?.let(onOpenThread) }
+                        ) {
+                            MessageBubble(
+                                row = row,
+                                reveal = { reveal.value },
+                                revealWidth = revealWidth,
+                                onReply = viewModel::startReply,
+                                onQuoteClick = scrollToEvent,
+                                onLongPress = { actionsFor = it },
+                                onToggleReaction = viewModel::toggleReaction,
+                                accountId = chat.accountId,
+                                onOpenMedia = {
+                                    viewerFrom = row.event
+                                    viewer = it
+                                },
+                                onVote = viewModel::vote,
+                                onEndPoll = viewModel::endPoll,
+                                onAddPollAnswer = viewModel::addPollAnswer,
+                                onRespondToEvent = viewModel::respondToEvent,
+                                selecting = state.selected.isNotEmpty(),
+                                onToggleSelect = viewModel::toggleSelected,
+                                onOpenThread = if (threadRoot == null && onOpenThread != null) {
+                                    { e: TimelineEvent -> e.eventId?.let(onOpenThread) }
+                                } else {
+                                    null
+                                },
+                                looks = looks,
+                            )
+                        }
+                        // Selected (or jumped to) as one message, like a bubble.
+                        is TimelineRow.Gallery -> Box(
+                            Modifier.highlight(
+                                row.events.any { it.eventId != null && (it.eventId == highlighted || it.eventId in state.selected) },
+                            ),
+                        ) {
+                            GalleryRow(
+                                row = row,
+                                accountId = chat.accountId,
+                                onOpen = { event, item ->
+                                    viewerFrom = event
+                                    viewer = item
+                                },
+                                selecting = state.selected.isNotEmpty(),
+                                onToggleSelect = { viewModel.toggleSelectedAll(row.events) },
+                                onToggleReaction = viewModel::toggleReaction,
+                            )
+                        }
+                        is TimelineRow.Notice -> CenteredNote(stateChangeText(row.change), chip = looks.onWallpaper)
+                        is TimelineRow.CallLog -> CallLogRow(
+                            row,
+                            onCall = if (Calls.canCall(app, chat, isDirect)) {
+                                { Calls.start(app, listContext, chat, chatName, isDirect, row.call.video) }
                             } else {
                                 null
                             },
-                            looks = looks,
                         )
+                        is TimelineRow.DateDivider -> DateChip(formatDateDivider(row.timestampMs))
+                        is TimelineRow.ReadMarker -> ReadMarker()
+                        is TimelineRow.Start -> CenteredNote(stringResource(R.string.timeline_start), chip = looks.onWallpaper)
                     }
-                    // Selected (or jumped to) as one message, like a bubble.
-                    is TimelineRow.Gallery -> Box(
-                        Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(
-                                animateColorAsState(
-                                    if (row.events.any { it.eventId != null && (it.eventId == highlighted || it.eventId in state.selected) }) {
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                                    } else {
-                                        Color.Transparent
-                                    },
-                                    label = "highlight",
-                                ).value,
-                            ),
-                    ) {
-                        GalleryRow(
-                            row = row,
-                            accountId = chat.accountId,
-                            onOpen = { event, item ->
-                                viewerFrom = event
-                                viewer = item
-                            },
-                            selecting = state.selected.isNotEmpty(),
-                            onToggleSelect = { viewModel.toggleSelectedAll(row.events) },
-                            onToggleReaction = viewModel::toggleReaction,
-                        )
-                    }
-                    is TimelineRow.Notice -> CenteredNote(stateChangeText(row.change), chip = looks.onWallpaper)
-                    is TimelineRow.CallLog -> CallLogRow(
-                        row,
-                        onCall = if (Calls.canCall(app, chat, isDirect)) {
-                            { Calls.start(app, listContext, chat, chatName, isDirect, row.call.video) }
-                        } else {
-                            null
-                        },
-                    )
-                    is TimelineRow.DateDivider -> DateChip(formatDateDivider(row.timestampMs))
-                    is TimelineRow.ReadMarker -> ReadMarker()
-                    is TimelineRow.Start -> CenteredNote(stringResource(R.string.timeline_start), chip = looks.onWallpaper)
                 }
             }
             if (state.paginating) {
@@ -1844,6 +1836,9 @@ private fun Composer(
     }
     LaunchedEffect(editor) {
         var last = editor.toText()
+        // The draft is kept once typing pauses (and when the chat closes, below), not on every
+        // key: each save converts the whole text and writes it to storage.
+        var saving: kotlinx.coroutines.Job? = null
         snapshotFlow { editor.annotatedString.text }
             .collect {
                 var now = editor.toText()
@@ -1857,8 +1852,18 @@ private fun Composer(
                 programmatic[0] = false
                 last = now
                 if (typed) currentOnTextChange(now)
-                if (currentEditing == null) saveDraft(context, draftKey, editor)
+                if (currentEditing == null) {
+                    saving?.cancel()
+                    saving = launch {
+                        kotlinx.coroutines.delay(DRAFT_SAVE_DELAY_MS)
+                        saveDraft(context, draftKey, editor)
+                    }
+                }
             }
+    }
+    // Leaving the chat right after typing: the draft is kept now.
+    androidx.compose.runtime.DisposableEffect(editor) {
+        onDispose { if (currentEditing == null) saveDraft(context, draftKey, editor) }
     }
     LaunchedEffect(incoming) {
         val shared = incoming ?: return@LaunchedEffect
@@ -2487,6 +2492,9 @@ private fun ReplyBar(replyTo: TimelineEvent, onCancel: () -> Unit) {
 }
 
 
+/** How long typing pauses before the draft is kept. */
+private const val DRAFT_SAVE_DELAY_MS = 500L
+
 /** How long a message scrolled to stays highlighted. */
 private const val HIGHLIGHT_MS = 1600L
 
@@ -2517,3 +2525,22 @@ private class ScaffoldPadding(
 
     override fun calculateBottomPadding(): Dp = base.calculateBottomPadding() + bottom
 }
+
+/**
+ * The tint of a selected message, or one jumped to: fades in and out, drawn (rounded) behind the
+ * message. It changes only what's drawn: no recomposing while it fades, and no layer for messages
+ * that are never highlighted.
+ */
+@Composable
+private fun Modifier.highlight(on: Boolean): Modifier {
+    val tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+    val shown = animateFloatAsState(if (on) 1f else 0f, label = "highlight")
+    return drawBehind {
+        val amount = shown.value
+        if (amount > 0f) {
+            drawRoundRect(tint.copy(alpha = tint.alpha * amount), cornerRadius = CornerRadius(HIGHLIGHT_CORNER.toPx()))
+        }
+    }
+}
+
+private val HIGHLIGHT_CORNER = 12.dp

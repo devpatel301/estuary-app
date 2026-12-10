@@ -105,8 +105,9 @@ const MIGRATIONS: &[&str] = &[
 ",
 ];
 
-/// Lets bursts of writes (initial sync, history import) settle before subscriptions query again.
-const REFRESH_DELAY: Duration = Duration::from_millis(100);
+/// Lets bursts of writes (initial sync, history import, catching up after a while) settle before
+/// subscriptions query again: each query rebuilds its whole page and hands it to the app.
+const REFRESH_DELAY: Duration = Duration::from_millis(250);
 
 /// Upper bound on one page of message search results.
 const MAX_SEARCH_PAGE: u32 = 200;

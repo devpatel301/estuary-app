@@ -57,9 +57,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import android.content.Context
 import androidx.core.content.edit
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import chat.estuary.R
@@ -382,23 +379,25 @@ data class PollDraft(
  */
 object PollDrafts {
     private const val PREFS = "poll_drafts"
-    private val all = MutableStateFlow<Map<String, PollDraft>>(emptyMap())
+    /** Compose state: every chat row reads it, without a collector of its own. */
+    private var all by mutableStateOf<Map<String, PollDraft>>(emptyMap())
     private var loaded = false
 
-    fun flow(context: Context): StateFlow<Map<String, PollDraft>> {
+    /** Every chat's, by key; read in composition, it updates as they change. */
+    fun current(context: Context): Map<String, PollDraft> {
         load(context)
-        return all.asStateFlow()
+        return all
     }
 
     fun get(context: Context, key: String): PollDraft? {
         load(context)
-        return all.value[key]
+        return all[key]
     }
 
     /** Keeps [draft] for [key]; `null` removes it. */
     fun set(context: Context, key: String, draft: PollDraft?) {
         load(context)
-        all.value = if (draft == null) all.value - key else all.value + (key to draft)
+        all = if (draft == null) all - key else all + (key to draft)
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
             if (draft == null) remove(key) else putString(key, encode(draft))
         }
@@ -408,7 +407,7 @@ object PollDrafts {
         if (loaded) return
         loaded = true
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        all.value = prefs.all.mapNotNull { (k, v) -> (v as? String)?.let(::decode)?.let { k to it } }.toMap()
+        all = prefs.all.mapNotNull { (k, v) -> (v as? String)?.let(::decode)?.let { k to it } }.toMap()
     }
 
     private fun encode(d: PollDraft): String = JSONObject()

@@ -63,6 +63,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -234,6 +235,19 @@ fun ChatsTab(
                         groupBySpace(joined, if (grouping) groupedSpaces else emptyMap())
                     }
                     val listState = rememberLazyListState()
+                    // A chat moving to the top while the list is at its top: the list stays at the
+                    // top, showing it. (By itself it keeps the chat that was first in view, and the
+                    // one that moved up ends above the screen.) Runs before the new list is laid out.
+                    val topKey = entries.firstOrNull()?.key
+                    val lastTopKey = remember { arrayOfNulls<String>(1) }
+                    SideEffect {
+                        if (lastTopKey[0] != topKey) {
+                            lastTopKey[0] = topKey
+                            if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
+                                listState.requestScrollToItem(0)
+                            }
+                        }
+                    }
                     // Per chat loaded, not per row: a page that only adds to groups still asks again.
                     LoadMoreEffect(listState, enabled = state.hasMore, itemCount = chats.size, onLoadMore = onLoadMore)
                     LazyColumn(
@@ -286,29 +300,32 @@ fun ChatsTab(
                             }
                         }
                         items(entries, key = { it.key }, contentType = { it::class }) { entry ->
-                            when (entry) {
-                                is ChatListEntry.Chat -> {
-                                    val chat = entry.chat
-                                    SwipeActionsRow(appPrefs.swipeLeft.availableFor(app, chat), appPrefs.swipeRight.availableFor(app, chat), { swipe(chat, it) }) {
-                                        ChatRow(
-                                            chat = chat,
-                                            selected = chat.chat == selectedChat,
-                                            onClick = { onOpenChat(chat) },
-                                            onLongClick = { optionsFor = chat },
-                                            space = chatSpaces.spaceOf(chat),
-                                            onAvatarClick = onOpenChatInfo?.let { open -> { open(chat.chat) } },
-                                            onJoinCall = joinCall(chat),
-                                            typing = typing[chat.chat],
+                            // A chat moving up (a new message) glides there; new ones fade in.
+                            Box(Modifier.animateItem()) {
+                                when (entry) {
+                                    is ChatListEntry.Chat -> {
+                                        val chat = entry.chat
+                                        SwipeActionsRow(appPrefs.swipeLeft.availableFor(app, chat), appPrefs.swipeRight.availableFor(app, chat), { swipe(chat, it) }) {
+                                            ChatRow(
+                                                chat = chat,
+                                                selected = chat.chat == selectedChat,
+                                                onClick = { onOpenChat(chat) },
+                                                onLongClick = { optionsFor = chat },
+                                                space = chatSpaces.spaceOf(chat),
+                                                onAvatarClick = onOpenChatInfo?.let { open -> { open(chat.chat) } },
+                                                onJoinCall = joinCall(chat),
+                                                typing = typing[chat.chat],
+                                            )
+                                        }
+                                    }
+                                    is ChatListEntry.Group -> {
+                                        val space = entry.group.space
+                                        SpaceGroupRow(
+                                            group = entry.group,
+                                            onClick = { onOpenSpace?.invoke(space.space, space.name) },
+                                            onLongClick = { groupOptionsFor = entry.group },
                                         )
                                     }
-                                }
-                                is ChatListEntry.Group -> {
-                                    val space = entry.group.space
-                                    SpaceGroupRow(
-                                        group = entry.group,
-                                        onClick = { onOpenSpace?.invoke(space.space, space.name) },
-                                        onLongClick = { groupOptionsFor = entry.group },
-                                    )
                                 }
                             }
                         }
