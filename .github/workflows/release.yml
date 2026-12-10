@@ -39,7 +39,7 @@ jobs:
     timeout-minutes: 180
     env:
       # The CI image. The "Build CI image" workflow (or ci/build-image.sh) says which tag to put here.
-      BUILD_IMAGE: ghcr.io/estuary-chat/estuary-android/estuary-build:2026.12.11
+      BUILD_IMAGE: ghcr.io/estuary-chat/android/estuary-build:2026.12.11
       # The release key's certificate; a build signed with anything else is refused.
       EXPECTED_CERT_SHA256: dc32f0cb19a767af7dcdbd868034bff61a3a7a2943564f9987a689129807678d
     steps:

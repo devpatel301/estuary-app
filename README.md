@@ -162,7 +162,7 @@ so Play's builds and the APK can update each other. Estuary has no update checks
   interface is package-private in another package, which R8 can produce (0.3.0 crashed at start
   because of one; `app/proguard-rules.pro` keeps Kotlin's packages whole since).
 
-**The build image.** The build runs in `ghcr.io/estuary-chat/estuary-android/estuary-build:<date>`
+**The build image.** The build runs in `ghcr.io/estuary-chat/android/estuary-build:<date>`
 (`ci/Dockerfile`; `BUILD_IMAGE` in `release.yml` names the tag). It holds the JDK, the Android
 SDK and NDK, Rust with the Android targets, cargo-ndk and Gradle, plus the crates and Gradle
 libraries the repository needed when it was built. A release therefore downloads little besides
