@@ -1,0 +1,88 @@
+# Builds the signed release APK and app bundle when a version tag is pushed (v0.5.1, v0.6.0, …)
+# and attaches both, with their SHA-256 (SHA256SUMS), to the GitHub release for that tag. The
+# bundle (.aab) is what goes to Google Play; Estuary has no update server of its own. The tag must
+# match `versionName` in app/build.gradle.kts (v0.5.1 ↔ "0.5.1"), `versionCode` must have gone up
+# since the last release (Play refuses it otherwise), and changelog/<version>.md must exist: it is
+# the release's notes on GitHub and in the app ("what's new"). The steps are in
+# ci/release-build.sh.
+#
+# Secrets, in Settings › Environments › release (set that environment's deployment rule to tags
+# matching v*, so nothing else gets them):
+#   ESTUARY_KEYSTORE_BASE64   keys/estuary-release.jks, base64-encoded
+#   ESTUARY_KEYSTORE_PASSWORD storePassword from keystore.properties
+#   ESTUARY_KEY_ALIAS         keyAlias from keystore.properties
+#   ESTUARY_KEY_PASSWORD      keyPassword from keystore.properties
+# The release itself is made with the workflow's own token.
+#
+# The build runs in the CI image (ci/Dockerfile; the "Build CI image" workflow makes it), which
+# brings the toolchains and most dependencies, so a release downloads little besides the image.
+# The Rust core is built with fat LTO: expect 30–60 minutes.
+
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write # create the release and attach the files
+  packages: read # pull the build image
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    environment: release
+    timeout-minutes: 180
+    env:
+      # The CI image. The "Build CI image" workflow (or ci/build-image.sh) says which tag to put here.
+      BUILD_IMAGE: ghcr.io/estuary-chat/estuary-android/estuary-build:2026.12.11
+      # The release key's certificate; a build signed with anything else is refused.
+      EXPECTED_CERT_SHA256: dc32f0cb19a767af7dcdbd868034bff61a3a7a2943564f9987a689129807678d
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The runner's own Android SDK, .NET, Haskell and CodeQL: room the image and the build need.
+      - name: Make room
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Pull the build image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          docker pull --quiet "$BUILD_IMAGE"
+
+      - name: Build
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ESTUARY_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ESTUARY_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ESTUARY_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ESTUARY_KEY_PASSWORD }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/work" -w /work \
+            -e EXPECTED_CERT_SHA256 -e KEYSTORE_BASE64 -e KEYSTORE_PASSWORD -e KEY_ALIAS -e KEY_PASSWORD \
+            "$BUILD_IMAGE" bash ci/release-build.sh "$TAG"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          VERSION="${TAG#v}"
+          files=("dist/Estuary-$VERSION.apk" "dist/Estuary-$VERSION.aab" dist/SHA256SUMS)
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber
+          else
+            gh release create "$TAG" "${files[@]}" --verify-tag --title "Estuary $TAG" --notes-file dist/notes.md
+          fi

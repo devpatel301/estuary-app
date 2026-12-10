@@ -1,11 +1,11 @@
-# The image Woodpecker builds releases in (.woodpecker/release.yaml), so a release downloads
-# almost nothing: the JDK, the Android SDK (platform, build tools, NDK), Rust with the Android
-# targets, cargo-ndk and Gradle, plus the crates and Gradle libraries the repository needed when
-# the image was built (newer ones are still fetched by the build).
+# The image releases are built in (.github/workflows/release.yml runs ci/release-build.sh in it), so
+# a release downloads almost nothing: the JDK, the Android SDK (platform, build tools, NDK), Rust
+# with the Android targets, cargo-ndk and Gradle, plus the crates and Gradle libraries the
+# repository needed when the image was built (newer ones are still fetched by the build).
 #
-# Build and push it with ci/build-image.sh (from the repository root) whenever a version below,
-# rust-toolchain.toml, the Gradle wrapper or many dependencies change. The release pipeline checks
-# that the image matches the repository and says when it doesn't.
+# Build and push it with the "Build CI image" workflow (or ci/build-image.sh from the repository
+# root) whenever a version below, rust-toolchain.toml, the Gradle wrapper or many dependencies
+# change. The release build checks that the image matches the repository and says when it doesn't.
 #
 # It can be built on an ARM machine for the x86_64 runner: Docker then emulates x86_64, which is
 # fine for downloading and unpacking but not for running rustc (it crashes under QEMU). So
@@ -81,6 +81,9 @@ RUN . /root/.cargo/env \
 # --- The image -------------------------------------------------------------------------------------
 FROM eclipse-temurin:25-jdk-noble
 
+# Links the package on ghcr.io to the repository (and its access).
+LABEL org.opencontainers.image.source=https://github.com/estuary-chat/estuary-android
+
 # Keep these in step with gradle/libs.versions.toml (ndk) and the README's prerequisites.
 ARG ANDROID_NDK_VERSION=27.1.12297006
 # Platforms have minor versions now: the package is "platforms;android-37.0".
@@ -148,4 +151,4 @@ RUN cd /tmp/estuary \
         || echo "Gradle pre-fetch incomplete; the build fetches the rest") \
     && rm -rf /tmp/estuary /root/.gradle/daemon /root/.gradle/.tmp
 
-WORKDIR /woodpecker
+WORKDIR /work

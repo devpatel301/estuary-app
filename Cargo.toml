@@ -109,16 +109,16 @@ rustls-platform-verifier = "=0.7.1"
 # would build two of each shared type. Once a release has these fixes: bump the pins above, delete
 # this section, and run `python tools/gen_licenses.py`.
 [patch.crates-io]
-whatsapp-rust = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
-whatsapp-rust-sqlite-storage = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
-whatsapp-rust-tokio-transport = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
-wacore = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
-wacore-appstate = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
-wacore-binary = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
-wacore-derive = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
-wacore-libsignal = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
-wacore-noise = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
-waproto = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
+whatsapp-rust = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
+whatsapp-rust-sqlite-storage = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
+whatsapp-rust-tokio-transport = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
+wacore = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
+wacore-appstate = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
+wacore-binary = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
+wacore-derive = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
+wacore-libsignal = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
+wacore-noise = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
+waproto = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
 
 # Debug APKs: our own crate stays unoptimised for debugging, but dependencies are
 # optimised so crypto, SQLite and sync code are not unusably slow on a phone.

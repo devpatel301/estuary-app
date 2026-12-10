@@ -32,6 +32,8 @@ keystore.properties
 *.jks
 *.keystore
 *.p12
+# The key export Play asks for when enrolling in Play App Signing (pepk's encrypted key)
+/output.zip
 
 # ---------------------------------------------------------------------------
 # Editors and OS

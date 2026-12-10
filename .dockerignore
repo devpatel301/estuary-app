@@ -16,5 +16,7 @@ server/node_modules/
 server/dist/
 server/data/
 README.pdf
+output.zip
+dist/
 *.apk
 *.aab

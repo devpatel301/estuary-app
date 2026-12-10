@@ -57,9 +57,9 @@ crates/ffi/             estuary-ffi: derive macros that let estuary-core export 
 uniffi-bindgen/         host tool that generates Kotlin from the built .so (same UniFFI version)
 buildSrc/               Gradle task classes that run cargo-ndk and uniffi-bindgen, and bundle
                         this version's release notes
-changelog/              release notes, one file per version (0.3.0.md, …): the forge release's
+changelog/              release notes, one file per version (0.3.0.md, …): the GitHub release's
                         text and the app's "what's new"
-ci/                     the release build's image (Dockerfile, dependency pre-fetch, build-image.sh)
+ci/                     the release build (release-build.sh) and its image (Dockerfile, build-image.sh)
 site/                   Estuary's site (estuary.devs.surf): what it is and its privacy policy;
                         static SvelteKit, served by Caddy (see site/README.md)
 app/src/main/java/chat/estuary/
@@ -145,10 +145,10 @@ debug build with the release key: `./gradlew assembleDebug -Pestuary.releaseKeyF
 installs over the release app (same key) and is debuggable (`run-as` works for the logs); never
 hand such an APK out.
 
-**Releases from CI (Woodpecker).** `.woodpecker/release.yaml` runs when a tag like `v0.3.0` is pushed. It:
+**Releases from CI (GitHub Actions).** `.github/workflows/release.yml` runs when a tag like `v0.5.1` is pushed. It:
 
-1. builds the signed APK and app bundle;
-2. attaches `Estuary-0.3.0.apk` and `Estuary-0.3.0.aab` with their SHA-256 to the forge's release (Forgejo, Gitea or GitHub, through `woodpeckerci/plugin-release`), with `changelog/0.3.0.md` as the release notes.
+1. builds the signed APK and app bundle (`ci/release-build.sh`, in the build image);
+2. attaches `Estuary-0.5.1.apk`, `Estuary-0.5.1.aab` and their `SHA256SUMS` to the GitHub release for the tag, with `changelog/0.5.1.md` as the release notes.
 
 The `.aab` is what goes to Google Play (uploaded by hand); Play App Signing uses the release key,
 so Play's builds and the APK can update each other. Estuary has no update checks of its own since
@@ -162,29 +162,23 @@ so Play's builds and the APK can update each other. Estuary has no update checks
   interface is package-private in another package, which R8 can produce (0.3.0 crashed at start
   because of one; `app/proguard-rules.pro` keeps Kotlin's packages whole since).
 
-**The build image.** The build step runs in `code.iiit.ac.in/estuary/estuary-build:<date>`
-(`ci/Dockerfile`, in the Estuary organisation's container registry). It holds the JDK, the
-Android SDK and NDK, Rust with the Android targets, cargo-ndk and Gradle, plus the crates and
-Gradle libraries the repository needed when it was built. A release therefore downloads almost
-nothing once the runner has pulled the image; only the build itself takes time. To make a new
-one, when a pinned version changes or many dependencies did:
+**The build image.** The build runs in `ghcr.io/estuary-chat/estuary-android/estuary-build:<date>`
+(`ci/Dockerfile`; `BUILD_IMAGE` in `release.yml` names the tag). It holds the JDK, the Android
+SDK and NDK, Rust with the Android targets, cargo-ndk and Gradle, plus the crates and Gradle
+libraries the repository needed when it was built. A release therefore downloads little besides
+the image; only the build itself takes time. To make a new one, when a pinned version changes or
+many dependencies did: run the **Build CI image** workflow (Actions › Build CI image › Run
+workflow, with today's date as the tag), then set `BUILD_IMAGE` in `release.yml` to the image it
+reports and commit that. `ci/build-image.sh` does the same from your machine (after
+`docker login ghcr.io` with a token that has write:packages) and updates the line itself.
 
-```sh
-docker login code.iiit.ac.in   # once: username + a Forgejo token with write:package
-ci/build-image.sh              # builds for linux/amd64, pushes, updates the image line
-git add .woodpecker/release.yaml && git commit -m "CI image <date>"
-```
+The release needs these secrets in the repository's `release` environment (Settings ›
+Environments; limit its deployments to tags matching `v*`):
 
-Image names must be lowercase, so the path is `estuary/…`; Forgejo maps it to the Estuary
-organisation. If the runner can't pull it, add `code.iiit.ac.in` under the Woodpecker
-repository's settings › Registries, with a token that has read:package.
+- `ESTUARY_KEYSTORE_BASE64`: the `.jks`, base64-encoded;
+- `ESTUARY_KEYSTORE_PASSWORD`, `ESTUARY_KEY_ALIAS` and `ESTUARY_KEY_PASSWORD`, from `keystore.properties`.
 
-It needs these secrets, allowed for the `tag` event only:
-
-- `estuary_keystore_base64`: the `.jks`, base64-encoded;
-- `estuary_keystore_password`, `estuary_key_alias` and `estuary_key_password`, from `keystore.properties`;
-- `release_token`: a forge token that can create releases (limit it to the plugin's image);
-- `estuary_server_token`: `UPLOAD_TOKEN` from the server's `/etc/estuary-server.env`.
+The release itself is made with the workflow's own token.
 
 **Before tagging:**
 
@@ -789,7 +783,7 @@ store through `rustls-platform-verifier`, which calls into the JVM:
 - **Presence:** Estuary sets itself unavailable after connecting, so running in the background
   neither shows the user online nor silences notifications on the phone.
 - **Patched library:** whatsapp-rust comes from our fork,
-  [Estuary/whatsapp-rust](https://code.iiit.ac.in/Estuary/whatsapp-rust), branch `estuary-0.8`:
+  [estuary-chat/whatsapp-rust](https://github.com/estuary-chat/whatsapp-rust), branch `estuary-0.8`:
   the v0.8.0 tag plus upstream fixes that aren't released yet, cherry-picked (`git cherry-pick -x`).
   The root `Cargo.toml`'s `[patch.crates-io]` points every crate of that repository at one commit
   of it and lists the fixes. The first: since WhatsApp's server change of 2026-12-07, 0.8.0's

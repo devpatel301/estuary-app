@@ -1,0 +1,48 @@
+# Builds the CI image (ci/Dockerfile) and pushes it to GitHub's container registry as
+# ghcr.io/estuary-chat/estuary-android/estuary-build:<tag>. Run it by hand (Actions › Build CI
+# image › Run workflow) when rust-toolchain.toml, the NDK, the Gradle wrapper or many dependencies
+# change; the release workflow says when the image no longer matches. Then put the new tag in
+# release.yml's BUILD_IMAGE and commit that. ci/build-image.sh does the same from your machine.
+
+name: Build CI image
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Image tag, usually today's date (2026.12.11)
+        required: true
+
+permissions:
+  contents: read
+  packages: write # push the image
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The runner's own Android SDK, .NET, Haskell and CodeQL: room for the image.
+      - name: Make room
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Build and push
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}/estuary-build:$TAG"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          docker buildx build --platform linux/amd64 -f ci/Dockerfile -t "$IMAGE" --push .
+          {
+            echo "Pushed \`$IMAGE\`."
+            echo
+            echo "Set \`BUILD_IMAGE: $IMAGE\` in .github/workflows/release.yml and commit it."
+          } >> "$GITHUB_STEP_SUMMARY"
