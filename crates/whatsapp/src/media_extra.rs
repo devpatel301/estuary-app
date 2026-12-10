@@ -198,22 +198,10 @@ impl WhatsAppNetwork {
                 false,
             )
             .await?;
-        let sent = client
-            .send(
-                whatsapp_rust::SendRequest::new(&to, message)
-                    .with_options(SendOptions::default().with_message_id(crate::message_id(&id)?)),
-            )
-            .await;
-        match sent {
-            Ok(_) => self.store.set_status(chat, &id, Status::Sent, None).await,
-            Err(e) => {
-                let message = e.to_string();
-                self.store
-                    .set_status(chat, &id, Status::Failed, Some(message.clone()))
-                    .await?;
-                Err(CoreError::network(format!("sticker not sent: {message}")))
-            }
-        }
+        let outgoing = self.start_send(chat, &id);
+        let options = SendOptions::default().with_message_id(crate::message_id(&id)?);
+        self.send_out(outgoing, &to, message, options, "sticker")
+            .await
     }
 
     /// Once: marks round video notes and GIFs among the videos stored before Estuary 0.1.1, so

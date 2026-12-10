@@ -615,6 +615,7 @@ mod tests {
                 expression: search::match_expression(text).unwrap(),
                 before_ms: None,
                 limit: 10,
+                words: Vec::new(),
             })
             .await
             .unwrap()
@@ -714,6 +715,7 @@ mod tests {
                 expression: search::match_expression("one").unwrap(),
                 before_ms: None,
                 limit: 10,
+                words: Vec::new(),
             })
             .await
             .unwrap()

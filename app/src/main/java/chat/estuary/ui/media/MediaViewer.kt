@@ -1,23 +1,27 @@
 package chat.estuary.ui.media
 
 import android.net.Uri
+import android.view.View
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.calculateCentroid
-import androidx.compose.foundation.gestures.calculateCentroidSize
-import androidx.compose.foundation.gestures.calculatePan
-import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -36,33 +40,38 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -77,20 +86,27 @@ import chat.estuary.ui.common.formatDateDivider
 import chat.estuary.ui.common.formatTime
 import kotlinx.coroutines.launch
 import java.io.File
-import kotlin.math.abs
-import kotlin.math.max
-import kotlin.math.min
 
 /**
  * A picture (zoomable) or video, full screen on black, with share and save. Opened from a
  * message ([from]) of [chat], it pages through the chat's other photos and videos too, as in
  * WhatsApp: older ones to the left, newer ones to the right. Ones the chat's gallery doesn't list
- * (stickers, messages still being sent) are shown on their own.
+ * (stickers, messages still being sent) are shown on their own. With [actions] (a chat's timeline
+ * behind it) the message on screen can be replied to, reacted to and forwarded from here.
+ *
+ * A tap on the picture or video hides the bars (and the system's) so it has the whole screen, and
+ * brings them back; dragging the picture up or down closes it.
  */
 @Composable
-fun MediaViewer(item: ViewerItem, onDismiss: () -> Unit, chat: ChatRef? = null, from: TimelineEvent? = null) {
+fun MediaViewer(
+    item: ViewerItem,
+    onDismiss: () -> Unit,
+    chat: ChatRef? = null,
+    from: TimelineEvent? = null,
+    actions: ViewerActions? = null,
+) {
     val start = remember(item, from) { viewerPageOf(item, from) }
-    MediaPagerViewer(start, chat?.takeIf { inGallery(from) }, onDismiss)
+    MediaPagerViewer(start, chat?.takeIf { inGallery(from) }, onDismiss, actions)
 }
 
 /**
@@ -99,7 +115,7 @@ fun MediaViewer(item: ViewerItem, onDismiss: () -> Unit, chat: ChatRef? = null, 
  * isn't among them) it shows [start] alone.
  */
 @Composable
-internal fun MediaPagerViewer(start: ViewerPage, chat: ChatRef?, onDismiss: () -> Unit) {
+internal fun MediaPagerViewer(start: ViewerPage, chat: ChatRef?, onDismiss: () -> Unit, actions: ViewerActions? = null) {
     val app = LocalContext.current.applicationContext as EstuaryApplication
     val media = remember(start, chat) { chat?.let { ChatMedia(app, it) } }
     var found by remember(media) { mutableStateOf(false) }
@@ -129,12 +145,21 @@ internal fun MediaPagerViewer(start: ViewerPage, chat: ChatRef?, onDismiss: () -
     }
     // Downloaded files of the composed pages, for share and save.
     val files = remember(media) { mutableStateMapOf<String, File>() }
+    // The bars (the viewer's and the system's): a tap on the picture or video hides or shows them.
+    var chrome by remember { mutableStateOf(true) }
+    // How far a picture is dragged away to close (0 to 1): the black and the bars fade with it.
+    // Read only when drawing, so dragging doesn't recompose the viewer.
+    val dismissing = remember { mutableFloatStateOf(0f) }
+    // The bottom bar's height, kept clear under a video for the player's own controls.
+    var bottomBarHeight by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
 
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
+        ViewerSystemBars(shown = chrome)
+        Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black, alpha = 1f - dismissing.floatValue) }) {
             HorizontalPager(
                 state = pager,
                 // Page 0 (the newest) on the right: older ones are to the left.
@@ -146,21 +171,104 @@ internal fun MediaPagerViewer(start: ViewerPage, chat: ChatRef?, onDismiss: () -
                 modifier = Modifier.fillMaxSize(),
             ) { index ->
                 pages.getOrNull(index)?.let { page ->
-                    ViewerPageContent(page, active = page.key == activeKey, files)
+                    val withBar = actions?.eventOf(page.key) != null
+                    ViewerPageContent(
+                        page,
+                        active = page.key == activeKey,
+                        files = files,
+                        onTap = { chrome = !chrome },
+                        // A video's controls and the viewer's bars come and go together.
+                        onControls = { shown -> if (page.key == activeKey) chrome = shown },
+                        onDismiss = onDismiss,
+                        onDismissProgress = { dismissing.floatValue = it },
+                        bottomInset = if (withBar) with(density) { bottomBarHeight.toDp() } else 0.dp,
+                    )
                 }
             }
             val current = pages.getOrNull(pager.currentPage) ?: start
-            ViewerTopBar(current, files[current.key], onDismiss)
+            val fade = Modifier.graphicsLayer { alpha = 1f - dismissing.floatValue }
+            AnimatedVisibility(
+                visible = chrome,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.TopCenter).then(fade),
+            ) {
+                ViewerTopBar(current, files[current.key], onDismiss)
+            }
+            val event = actions?.eventOf(current.key)
+            if (actions != null && event != null) {
+                AnimatedVisibility(
+                    visible = chrome,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.align(Alignment.BottomCenter).then(fade),
+                ) {
+                    ViewerBottomBar(
+                        event,
+                        current.item.accountId,
+                        actions,
+                        Modifier.onSizeChanged { bottomBarHeight = it.height },
+                    )
+                }
+            }
         }
     }
 }
 
 /**
- * One photo or video of the viewer. Photos load on the neighbouring pages too; a video loads and
- * plays only on the [active] page (the others show its thumbnail).
+ * The viewer window's system bars: shown along with the viewer's own bars ([shown]), hidden
+ * otherwise so the picture has the whole screen (a swipe from the edge shows them for a moment).
+ * Light icons on the black. They are the viewer window's own, so the chat's are as they were as
+ * soon as it closes.
  */
 @Composable
-private fun ViewerPageContent(page: ViewerPage, active: Boolean, files: MutableMap<String, File>) {
+private fun ViewerSystemBars(shown: Boolean) {
+    val view = LocalView.current
+    val window = (view.parent as? DialogWindowProvider)?.window ?: return
+    val controller = remember(window, view) { WindowCompat.getInsetsController(window, view) }
+    DisposableEffect(controller) {
+        // Nothing dims the chat behind: it shows through as a picture is dragged away to close.
+        window.setDimAmount(0f)
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightNavigationBars = false
+        onDispose { controller.show(WindowInsetsCompat.Type.systemBars()) }
+    }
+    LaunchedEffect(controller, shown) {
+        if (shown) {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+}
+
+/**
+ * Room for the system bars and the display cutout, the same while the bars are hidden: the
+ * viewer's own bars stay in place when the system's come and go.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun viewerInsets(): WindowInsets = WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
+
+/**
+ * One photo or video of the viewer. Photos load on the neighbouring pages too; a video loads and
+ * plays only on the [active] page (the others show its thumbnail). [onTap]: a tap on it (a video's
+ * player reports its controls coming and going instead, [onControls]). A picture dragged up or down
+ * closes the viewer ([onDismiss], [onDismissProgress]). [bottomInset]: kept clear under a video for
+ * its controls (the viewer's bottom bar is there).
+ */
+@Composable
+private fun ViewerPageContent(
+    page: ViewerPage,
+    active: Boolean,
+    files: MutableMap<String, File>,
+    onTap: () -> Unit,
+    onControls: (Boolean) -> Unit,
+    onDismiss: () -> Unit,
+    onDismissProgress: (Float) -> Unit,
+    bottomInset: Dp,
+) {
     val item = page.item
     val media = item.media
     val video = item is ViewerItem.Video
@@ -171,11 +279,24 @@ private fun ViewerPageContent(page: ViewerPage, active: Boolean, files: MutableM
         if (file != null) files[page.key] = file
         onDispose { files.remove(page.key) }
     }
+    val tap by rememberUpdatedState(onTap)
     Box(Modifier.fillMaxSize()) {
         when {
-            file != null && !video -> ZoomableImage(file, active, inPager = true)
-            file != null && active -> VideoPlayer(file, loop = media.isGif)
-            else -> {
+            file != null && !video -> ZoomableImage(
+                file,
+                active,
+                inPager = true,
+                onTap = onTap,
+                onDismiss = onDismiss,
+                onDismissProgress = onDismissProgress,
+            )
+            file != null && active -> VideoPlayer(
+                file,
+                loop = media.isGif,
+                onControls = onControls,
+                modifier = Modifier.padding(bottom = bottomInset),
+            )
+            else -> Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onTap = { tap() }) }) {
                 preview?.file?.let {
                     AsyncImage(model = it, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
                 }
@@ -206,7 +327,7 @@ private fun ViewerTopBar(page: ViewerPage, file: File?, onDismiss: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .background(Color.Black.copy(alpha = 0.4f))
-            .windowInsetsPadding(WindowInsets.safeDrawing),
+            .windowInsetsPadding(viewerInsets().only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
     ) {
         IconButton(onClick = onDismiss) {
             Icon(Icons.Default.Close, stringResource(R.string.action_close), tint = Color.White)
@@ -258,7 +379,7 @@ private fun ViewerTopBar(page: ViewerPage, file: File?, onDismiss: () -> Unit) {
 
 /**
  * A profile picture full screen on black, zoomable: the small one at once, then the full-size
- * one when it has loaded.
+ * one when it has loaded. A tap hides or shows the bars; dragging it up or down closes it.
  */
 @Composable
 fun AvatarViewer(accountId: String, avatarUrl: String, name: String, small: File?, onDismiss: () -> Unit) {
@@ -273,30 +394,47 @@ fun AvatarViewer(accountId: String, avatarUrl: String, name: String, small: File
         }
         loading = false
     }
+    var chrome by remember { mutableStateOf(true) }
+    val dismissing = remember { mutableFloatStateOf(0f) }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
+        ViewerSystemBars(shown = chrome)
+        Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black, alpha = 1f - dismissing.floatValue) }) {
             val file = full ?: small
-            if (file != null) ZoomableImage(file)
+            if (file != null) {
+                ZoomableImage(
+                    file,
+                    onTap = { chrome = !chrome },
+                    onDismiss = onDismiss,
+                    onDismissProgress = { dismissing.floatValue = it },
+                )
+            }
             if (loading) {
                 CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color.Black.copy(alpha = 0.4f))
-                    .windowInsetsPadding(WindowInsets.safeDrawing),
+            AnimatedVisibility(
+                visible = chrome,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.TopCenter).graphicsLayer { alpha = 1f - dismissing.floatValue },
             ) {
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.Close, stringResource(R.string.action_close), tint = Color.White)
-                }
-                Text(name, color = Color.White, maxLines = 1, modifier = Modifier.weight(1f))
-                if (file != null) {
-                    IconButton(onClick = { context.shareFile(file, "image/jpeg") }) {
-                        Icon(Icons.Default.Share, stringResource(R.string.media_share), tint = Color.White)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color.Black.copy(alpha = 0.4f))
+                        .windowInsetsPadding(viewerInsets().only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
+                ) {
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, stringResource(R.string.action_close), tint = Color.White)
+                    }
+                    Text(name, color = Color.White, maxLines = 1, modifier = Modifier.weight(1f))
+                    if (file != null) {
+                        IconButton(onClick = { context.shareFile(file, "image/jpeg") }) {
+                            Icon(Icons.Default.Share, stringResource(R.string.media_share), tint = Color.White)
+                        }
                     }
                 }
             }
@@ -305,134 +443,14 @@ fun AvatarViewer(accountId: String, avatarUrl: String, name: String, small: File
 }
 
 /**
- * Pinch to zoom, drag to pan, double-tap to zoom in (where tapped) or back out. [inPager]: a
- * sideways drag turns the page instead unless the picture is zoomed in and can still move that
- * way; and when the page isn't [active] any more the picture is shown whole again.
+ * Plays a downloaded video with the standard controls. [onControls]: they were shown or hidden (a
+ * tap on the video does that, and they hide by themselves while it plays).
  */
 @Composable
-private fun ZoomableImage(file: File, active: Boolean = true, inPager: Boolean = false) {
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
-    var box by remember { mutableStateOf(Size.Zero) }
-    var picture by remember { mutableStateOf(Size.Unspecified) }
-    LaunchedEffect(active) {
-        if (!active) {
-            scale = 1f
-            offset = Offset.Zero
-        }
-    }
-
-    // How far the picture (fitted in the box, then zoomed by [s]) reaches past each edge.
-    fun reach(s: Float): Offset {
-        val fits = picture.isSpecified && picture.width > 0f && picture.height > 0f && box.width > 0f && box.height > 0f
-        val fit = if (fits) min(box.width / picture.width, box.height / picture.height) else 1f
-        val width = if (fits) picture.width * fit else box.width
-        val height = if (fits) picture.height * fit else box.height
-        return Offset(max(0f, (width * s - box.width) / 2f), max(0f, (height * s - box.height) / 2f))
-    }
-
-    fun clamp(o: Offset, s: Float): Offset {
-        val r = reach(s)
-        return Offset(o.x.coerceIn(-r.x, r.x), o.y.coerceIn(-r.y, r.y))
-    }
-
-    // Zooms by [zoom] about [centroid] (keeping that point under the fingers), then moves by [pan].
-    fun transform(centroid: Offset, pan: Offset, zoom: Float) {
-        val newScale = (scale * zoom).coerceIn(1f, MAX_ZOOM)
-        if (newScale == 1f) {
-            scale = 1f
-            offset = Offset.Zero
-            return
-        }
-        val anchor = if (centroid.isSpecified) centroid - Offset(box.width / 2f, box.height / 2f) else Offset.Zero
-        offset = clamp(anchor - (anchor - offset) * (newScale / scale) + pan, newScale)
-        scale = newScale
-    }
-
-    // Whether the zoomed picture can still move sideways in the direction of [pan].
-    fun canMoveSideways(pan: Offset): Boolean {
-        val r = reach(scale).x
-        return when {
-            pan.x > 0f -> offset.x < r - EDGE_SLACK
-            pan.x < 0f -> offset.x > -r + EDGE_SLACK
-            else -> false
-        }
-    }
-
-    AsyncImage(
-        model = file,
-        contentDescription = null,
-        contentScale = ContentScale.Fit,
-        onSuccess = { picture = it.painter.intrinsicSize },
-        modifier = Modifier
-            .fillMaxSize()
-            .onSizeChanged { box = it.toSize() }
-            .pointerInput(Unit) {
-                detectTapGestures(onDoubleTap = { tap ->
-                    if (scale > 1f) {
-                        scale = 1f
-                        offset = Offset.Zero
-                    } else {
-                        transform(tap, Offset.Zero, DOUBLE_TAP_ZOOM)
-                    }
-                })
-            }
-            .pointerInput(inPager) {
-                detectZoomAndPan(
-                    takesDrag = { pan -> scale > 1f && (!inPager || abs(pan.y) > abs(pan.x) || canMoveSideways(pan)) },
-                    onGesture = { centroid, pan, zoom -> transform(centroid, pan, zoom) },
-                )
-            }
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                translationX = offset.x
-                translationY = offset.y
-            },
-    )
-}
-
-/**
- * Pinches and drags of a zoomable picture. A pinch is always the picture's; a one-finger drag is
- * only if [takesDrag] for its direction once it passes the touch slop. Drags it doesn't take are
- * left unconsumed, for a pager around it to turn the page.
- */
-private suspend fun PointerInputScope.detectZoomAndPan(
-    takesDrag: (pan: Offset) -> Boolean,
-    onGesture: (centroid: Offset, pan: Offset, zoom: Float) -> Unit,
-) {
-    awaitEachGesture {
-        awaitFirstDown(requireUnconsumed = false)
-        val slop = viewConfiguration.touchSlop
-        var mine = false
-        var pan = Offset.Zero
-        while (true) {
-            val event = awaitPointerEvent()
-            if (event.changes.none { it.pressed }) break
-            if (!mine) {
-                // Someone else (the pager) took it.
-                if (event.changes.any { it.isConsumed }) break
-                pan += event.calculatePan()
-                when {
-                    event.changes.count { it.pressed } > 1 -> mine = true
-                    pan.getDistance() > slop -> if (takesDrag(pan)) mine = true else break
-                    else -> continue
-                }
-            }
-            val zoom = event.calculateZoom()
-            val move = event.calculatePan()
-            if (zoom != 1f || move != Offset.Zero) onGesture(event.calculateCentroid(useCurrent = false), move, zoom)
-            // All of it, so the pager can't pick the gesture up halfway.
-            event.changes.forEach { it.consume() }
-        }
-    }
-}
-
-/** Plays a downloaded video with the standard controls. */
-@Composable
-private fun VideoPlayer(file: File, loop: Boolean = false) {
+private fun VideoPlayer(file: File, loop: Boolean = false, onControls: (Boolean) -> Unit = {}, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val player = remember { ExoPlayer.Builder(context).build() }
+    val controls by rememberUpdatedState(onControls)
     DisposableEffect(file) {
         player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
         player.prepare()
@@ -442,8 +460,16 @@ private fun VideoPlayer(file: File, loop: Boolean = false) {
         onDispose { player.release() }
     }
     AndroidView(
-        factory = { PlayerView(it).apply { this.player = player } },
-        modifier = Modifier.fillMaxSize(),
+        factory = {
+            PlayerView(it).apply {
+                this.player = player
+                setControllerVisibilityListener(
+                    PlayerView.ControllerVisibilityListener { visibility -> controls(visibility == View.VISIBLE) },
+                )
+            }
+        },
+        onRelease = { it.setControllerVisibilityListener(null as PlayerView.ControllerVisibilityListener?) },
+        modifier = modifier.fillMaxSize(),
     )
 }
 
@@ -452,9 +478,3 @@ private const val PRELOAD_PAGES = 5
 
 /** Gallery pages loaded one after another while still near the oldest (some have none to show). */
 private const val MAX_LOADS_IN_A_ROW = 3
-
-private const val MAX_ZOOM = 6f
-private const val DOUBLE_TAP_ZOOM = 2.5f
-
-/** Pixels short of an edge that count as at it. */
-private const val EDGE_SLACK = 0.5f

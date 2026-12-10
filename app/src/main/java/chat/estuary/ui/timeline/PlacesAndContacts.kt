@@ -1,5 +1,6 @@
 package chat.estuary.ui.timeline
 
+import chat.estuary.ui.common.SheetDialog
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -19,7 +20,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -93,7 +93,7 @@ fun ShareLocationDialog(
         }
         onDispose { cancel.cancel() }
     }
-    AlertDialog(
+    SheetDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(painterResource(R.drawable.ic_location), null) },
         title = { Text(stringResource(R.string.location_title)) },

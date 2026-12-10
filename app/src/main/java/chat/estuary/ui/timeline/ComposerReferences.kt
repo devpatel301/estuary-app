@@ -42,7 +42,7 @@ import kotlinx.coroutines.delay
 // spaces, ":" for custom emoji of the image packs. Both are passed to the core as [Mention]s,
 // which sends them as links (rooms) or images (emoji).
 
-/** The "#word" being typed at the end of the text (without the "#"), if any. */
+/** The "#word" being typed at the end of [text] (without the "#"), if any. */
 fun roomQuery(text: String): String? {
     val hash = text.lastIndexOf('#')
     if (hash < 0 || hash < text.lastIndexOf('@')) return null
@@ -130,15 +130,15 @@ suspend fun loadPacks(packs: suspend () -> List<ImagePack>): List<ImagePack> = t
 }
 
 /**
- * The [suggestions] above the composer. [onPick] gets the composer's new text (the "#…" or
- * ":…" being typed replaced) and the reference to send with it.
+ * The [suggestions] above the composer, for [text] (the composer's, up to the cursor). [onPick]
+ * gets where the "#…" or ":…" being typed starts, what replaces it, and the reference to send.
  */
 @Composable
 fun ReferenceSuggestionList(
     suggestions: ReferenceSuggestions,
     text: String,
     accountId: String,
-    onPick: (String, Mention) -> Unit,
+    onPick: (Int, String, Mention) -> Unit,
 ) {
     if (suggestions.rooms.isEmpty() && suggestions.emoji.isEmpty()) return
     Surface(
@@ -152,7 +152,7 @@ fun ReferenceSuggestionList(
                     val hash = text.lastIndexOf('#')
                     if (hash < 0) return@RoomSuggestionRow
                     val label = "#" + room.name
-                    onPick(text.substring(0, hash) + label + " ", Mention(room.canonicalAlias ?: room.roomId, label))
+                    onPick(hash, "$label ", Mention(room.canonicalAlias ?: room.roomId, label))
                 }
             }
             items(suggestions.emoji, key = { "emoji:" + it.shortcode }) { image ->
@@ -160,7 +160,7 @@ fun ReferenceSuggestionList(
                     val colon = text.lastIndexOf(':')
                     if (colon < 0) return@EmojiSuggestionRow
                     val code = shortcodeText(image)
-                    onPick(text.substring(0, colon) + code + " ", Mention(image.url, code))
+                    onPick(colon, "$code ", Mention(image.url, code))
                 }
             }
         }

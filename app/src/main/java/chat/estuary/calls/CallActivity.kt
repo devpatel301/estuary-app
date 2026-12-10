@@ -52,8 +52,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -90,6 +92,9 @@ class CallActivity : EstuaryActivity() {
         const val EXTRA_VIDEO = "chat.estuary.extra.VIDEO"
         const val EXTRA_EVENT = "chat.estuary.extra.EVENT_ID"
 
+        /** Who rings, for a group call (the chat is the group). */
+        const val EXTRA_CALLER = "chat.estuary.extra.CALLER"
+
         /** Starts or joins the call in [chat]. */
         fun start(context: Context, chat: ChatRef, name: String, isDirect: Boolean, video: Boolean) {
             val intent = intent(context, ACTION_CALL, ChatTarget(chat, name, isDirect), video, null)
@@ -103,8 +108,8 @@ class CallActivity : EstuaryActivity() {
                 .putExtra(EXTRA_EVENT, eventId)
     }
 
-    /** A call that rings, shown until answered or declined. */
-    private data class Ringing(val target: ChatTarget, val video: Boolean, val eventId: String?)
+    /** A call that rings, shown until answered or declined; [caller]: who rings a group. */
+    private data class Ringing(val target: ChatTarget, val video: Boolean, val eventId: String?, val caller: String?)
 
     private var ringing by mutableStateOf<Ringing?>(null)
     private var inPip by mutableStateOf(false)
@@ -211,13 +216,15 @@ class CallActivity : EstuaryActivity() {
             }
         }
         setAppContent {
-            Surface(Modifier.fillMaxSize(), color = Color(0xFF101114), contentColor = Color.White) {
+            // The app's own colours (theme, light or dark, pure black), like its other screens.
+            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface) {
                 val state by ActiveCall.state.collectAsStateWithLifecycle()
                 val ring = ringing
                 when {
                     ring != null -> IncomingScreen(
                         ring.target,
                         ring.video,
+                        ring.caller,
                         onAnswer = { answer(ring) },
                         onDecline = { decline(ring) },
                     )
@@ -239,7 +246,12 @@ class CallActivity : EstuaryActivity() {
             ACTION_INCOMING -> ChatTarget.from(intent, ACTION_INCOMING)?.let { target ->
                 setShowWhenLocked(true)
                 setTurnScreenOn(true)
-                ringing = Ringing(target, intent.getBooleanExtra(EXTRA_VIDEO, false), intent.getStringExtra(EXTRA_EVENT))
+                ringing = Ringing(
+                    target,
+                    intent.getBooleanExtra(EXTRA_VIDEO, false),
+                    intent.getStringExtra(EXTRA_EVENT),
+                    intent.getStringExtra(EXTRA_CALLER),
+                )
             }
             ACTION_ANSWER -> ChatTarget.from(intent, ACTION_ANSWER)?.let { target ->
                 setShowWhenLocked(true)
@@ -318,7 +330,7 @@ class CallActivity : EstuaryActivity() {
 }
 
 @Composable
-private fun IncomingScreen(target: ChatTarget, video: Boolean, onAnswer: () -> Unit, onDecline: () -> Unit) {
+private fun IncomingScreen(target: ChatTarget, video: Boolean, caller: String?, onAnswer: () -> Unit, onDecline: () -> Unit) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp),
@@ -336,14 +348,22 @@ private fun IncomingScreen(target: ChatTarget, video: Boolean, onAnswer: () -> U
         Spacer(Modifier.height(20.dp))
         Text(target.name, style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
         Text(
-            stringResource(if (video) R.string.call_incoming_video else R.string.call_incoming_voice),
+            CallNotifier.incomingText(LocalContext.current, video, caller),
             style = MaterialTheme.typography.bodyLarge,
-            color = Color.White.copy(alpha = 0.7f),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
         )
         Spacer(Modifier.weight(1f))
         Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth().padding(bottom = 32.dp)) {
-            RoundButton(R.drawable.ic_call_end, stringResource(R.string.call_decline), Color(0xFFD93025), onDecline)
-            RoundButton(R.drawable.ic_call, stringResource(R.string.call_answer), Color(0xFF1E8E3E), onAnswer)
+            RoundButton(
+                R.drawable.ic_call_end,
+                stringResource(R.string.call_decline),
+                MaterialTheme.colorScheme.error,
+                onDecline,
+                tint = MaterialTheme.colorScheme.onError,
+            )
+            // Answering stays green, as on every phone.
+            RoundButton(R.drawable.ic_call, stringResource(R.string.call_answer), ANSWER_GREEN, onAnswer, tint = Color.White)
         }
     }
 }
@@ -359,13 +379,18 @@ private fun CallScreen(
     val remote = state.tiles.filter { !it.isOwn }
     val own = state.tiles.firstOrNull { it.isOwn }
     if (inPip) {
-        // Only the most relevant person: whoever speaks, else the first other one, else us.
-        val shown = remote.firstOrNull { it.speaking } ?: remote.firstOrNull() ?: own
+        // Only the most relevant person: whoever speaks, else who shows video, else the first
+        // other one, else us.
+        val shown = remote.firstOrNull { it.speaking } ?: remote.firstOrNull { it.video != null } ?: remote.firstOrNull() ?: own
         if (shown != null) Tile(shown, state, Modifier.fillMaxSize())
         return
     }
+    var people by remember { mutableStateOf(false) }
+    if (people && state.group) ParticipantsSheet(state, app, onDismiss = { people = false })
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-        Header(state)
+        Header(state) {
+            if (state.group) GroupActions(state, app, onPeople = { people = true })
+        }
         Box(Modifier.weight(1f).fillMaxWidth().padding(8.dp)) {
             when {
                 remote.isEmpty() && own != null -> Tile(own, state, Modifier.fillMaxSize())
@@ -395,8 +420,9 @@ private fun CallScreen(
     }
 }
 
+/** The call's name and how it goes; [actions] at its end (a group call's). */
 @Composable
-private fun Header(state: CallState) {
+private fun Header(state: CallState, actions: @Composable () -> Unit = {}) {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(state.connectedAtMs) {
         while (state.connectedAtMs != null) {
@@ -404,7 +430,15 @@ private fun Header(state: CallState) {
             delay(1000)
         }
     }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(end = 8.dp)) {
+        HeaderText(state, now, Modifier.weight(1f))
+        actions()
+    }
+}
+
+@Composable
+private fun HeaderText(state: CallState, now: Long, modifier: Modifier) {
+    Column(modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
         Text(state.name, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
         val status = when (state.phase) {
             CallPhase.Connecting -> stringResource(R.string.call_connecting)
@@ -421,7 +455,7 @@ private fun Header(state: CallState) {
         Text(
             listOfNotNull(status.takeIf { it.isNotEmpty() }, lock).joinToString(" · "),
             style = MaterialTheme.typography.bodyMedium,
-            color = Color.White.copy(alpha = 0.7f),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -440,8 +474,8 @@ private fun Tile(tile: CallTile, state: CallState, modifier: Modifier) {
     Box(
         modifier
             .clip(shape)
-            .background(Color(0xFF22252B))
-            .then(if (tile.speaking) Modifier.border(3.dp, Color(0xFF1E8E3E), shape) else Modifier),
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .then(if (tile.speaking) Modifier.border(3.dp, MaterialTheme.colorScheme.primary, shape) else Modifier),
         contentAlignment = Alignment.Center,
     ) {
         val video = tile.video
@@ -455,23 +489,29 @@ private fun Tile(tile: CallTile, state: CallState, modifier: Modifier) {
                 network = state.chat.network,
                 avatarUrl = tile.avatarUrl,
                 accountId = state.chat.accountId,
+                // Someone still being rung shows faded.
+                modifier = if (tile.ringing) Modifier.alpha(0.5f) else Modifier,
             )
         }
+        TileMarks(tile, Modifier.align(Alignment.TopEnd).padding(8.dp))
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .padding(8.dp)
-                .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
                 .padding(horizontal = 8.dp, vertical = 4.dp),
         ) {
+            // Over a camera picture too: light on a dark scrim, whatever the theme.
             if (!tile.micOn) {
-                Icon(painterResource(R.drawable.ic_mic_off), stringResource(R.string.call_muted), Modifier.size(14.dp))
+                Icon(painterResource(R.drawable.ic_mic_off), stringResource(R.string.call_muted), Modifier.size(14.dp), tint = Color.White)
                 Spacer(Modifier.width(4.dp))
             }
+            val label = if (tile.isOwn) stringResource(R.string.call_you) else tile.name
             Text(
-                if (tile.isOwn) stringResource(R.string.call_you) else tile.name,
+                if (tile.ringing) stringResource(R.string.call_participant_ringing_tile, label) else label,
                 style = MaterialTheme.typography.labelMedium,
+                color = Color.White,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -509,35 +549,45 @@ private fun Controls(state: CallState, app: EstuaryApplication, onShareScreen: (
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
     ) {
-        val off = Color.White.copy(alpha = 0.15f)
+        // A control in its usual state, and one switched to stand out (muted, camera off,
+        // sharing the screen).
+        val colors = MaterialTheme.colorScheme
+        val normal = colors.surfaceContainerHighest
+        val marked = colors.inverseSurface
         RoundButton(
             if (state.micOn) R.drawable.ic_mic else R.drawable.ic_mic_off,
             stringResource(if (state.micOn) R.string.call_mute else R.string.call_unmute),
-            if (state.micOn) off else Color.White,
+            if (state.micOn) normal else marked,
             { ActiveCall.setMicrophone(!state.micOn) },
-            tint = if (state.micOn) Color.White else Color.Black,
+            tint = if (state.micOn) colors.onSurface else colors.inverseOnSurface,
         )
         if (state.canVideo) {
             RoundButton(
                 if (state.cameraOn) R.drawable.ic_videocam else R.drawable.ic_videocam_off,
                 stringResource(if (state.cameraOn) R.string.call_camera_off else R.string.call_camera_on),
-                if (state.cameraOn) off else Color.White,
+                if (state.cameraOn) normal else marked,
                 { onCamera(!state.cameraOn) },
-                tint = if (state.cameraOn) Color.White else Color.Black,
+                tint = if (state.cameraOn) colors.onSurface else colors.inverseOnSurface,
             )
             if (state.cameraOn) {
-                RoundButton(R.drawable.ic_flip_camera, stringResource(R.string.call_flip_camera), off, { ActiveCall.flipCamera() })
+                RoundButton(R.drawable.ic_flip_camera, stringResource(R.string.call_flip_camera), normal, { ActiveCall.flipCamera() }, tint = colors.onSurface)
             }
             RoundButton(
                 if (state.sharingScreen) R.drawable.ic_stop_screen_share else R.drawable.ic_screen_share,
                 stringResource(if (state.sharingScreen) R.string.call_stop_sharing else R.string.call_share_screen),
-                if (state.sharingScreen) Color.White else off,
+                if (state.sharingScreen) marked else normal,
                 { onShareScreen(!state.sharingScreen) },
-                tint = if (state.sharingScreen) Color.Black else Color.White,
+                tint = if (state.sharingScreen) colors.inverseOnSurface else colors.onSurface,
             )
         }
         AudioButton(state)
-        RoundButton(R.drawable.ic_call_end, stringResource(R.string.call_hang_up), Color(0xFFD93025), { ActiveCall.hangUp(app) })
+        RoundButton(
+            R.drawable.ic_call_end,
+            stringResource(R.string.call_hang_up),
+            colors.error,
+            { ActiveCall.hangUp(app) },
+            tint = colors.onError,
+        )
     }
 }
 
@@ -549,8 +599,9 @@ private fun AudioButton(state: CallState) {
         RoundButton(
             if (selected is AudioDevice.Speakerphone) R.drawable.ic_volume_up else R.drawable.ic_hearing,
             stringResource(R.string.call_audio_output),
-            Color.White.copy(alpha = 0.15f),
+            MaterialTheme.colorScheme.surfaceContainerHighest,
             { open = true },
+            tint = MaterialTheme.colorScheme.onSurface,
         )
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             state.audioDevices.forEach { device ->
@@ -576,8 +627,11 @@ private fun AudioButton(state: CallState) {
     }
 }
 
+/** The answer button's green (every phone's), the one colour not from the app's theme. */
+private val ANSWER_GREEN = Color(0xFF1E8E3E)
+
 @Composable
-private fun RoundButton(icon: Int, label: String, background: Color, onClick: () -> Unit, tint: Color = Color.White) {
+private fun RoundButton(icon: Int, label: String, background: Color, onClick: () -> Unit, tint: Color) {
     FilledIconButton(
         onClick = onClick,
         shape = CircleShape,

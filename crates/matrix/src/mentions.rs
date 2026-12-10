@@ -82,10 +82,12 @@ pub(super) async fn name_people(
             kind,
             caption,
             media,
+            caption_html,
         } => MessageBody::Media {
             kind,
             caption: replace(&caption, &names),
             media,
+            caption_html,
         },
         other => other,
     }

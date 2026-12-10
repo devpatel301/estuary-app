@@ -454,12 +454,65 @@ pub(super) async fn change(
             .map(drop)
             .map_err(|e| CoreError::network(format!("cannot change it: {e}")))
         }
+        ChatChange::OwnName { name } => set_own_room_name(client, room, name.trim()).await,
+        ChatChange::MarkDirect { user_id: Some(user) } => {
+            let user = UserId::parse(user.trim())
+                .map_err(|e| CoreError::invalid_argument(format!("bad user id: {e}")))?;
+            let member = room
+                .get_member_no_sync(&user)
+                .await
+                .map_err(failed("cannot look them up"))?;
+            if member.is_none() {
+                return Err(CoreError::invalid_argument(format!(
+                    "{user} isn't in this room"
+                )));
+            }
+            client
+                .account()
+                .mark_as_dm(room.room_id(), &[user])
+                .await
+                .map_err(failed("cannot mark it as a direct chat"))
+        }
+        ChatChange::MarkDirect { user_id: None } => room
+            .set_is_direct(false)
+            .await
+            .map_err(failed("cannot mark it as a group")),
+        ChatChange::DiscardRoomKey => room
+            .discard_room_key()
+            .await
+            .map_err(failed("cannot start a new encryption session")),
         ChatChange::OnlyAdminsSend { .. }
         | ChatChange::OnlyAdminsEditInfo { .. }
         | ChatChange::OnlyAdminsAdd { .. }
         | ChatChange::ApprovalRequired { .. }
         | ChatChange::Disappearing { .. } => Err(CoreError::unsupported("a WhatsApp setting")),
     }
+}
+
+/// Sets the user's own name in `room` only: their membership event again, with the name changed
+/// (their picture there kept).
+async fn set_own_room_name(client: &Client, room: &Room, name: &str) -> Result<(), CoreError> {
+    use matrix_sdk::ruma::events::room::member::RoomMemberEventContent;
+
+    if name.is_empty() {
+        return Err(CoreError::invalid_argument("give a name"));
+    }
+    let own = client
+        .user_id()
+        .ok_or_else(|| CoreError::not_found("the account's user"))?
+        .to_owned();
+    let member = room
+        .get_member_no_sync(&own)
+        .await
+        .map_err(failed("cannot read your membership"))?
+        .ok_or_else(|| CoreError::not_found("your membership of this room"))?;
+    let mut content = RoomMemberEventContent::new(MembershipState::Join);
+    content.avatar_url = member.avatar_url().map(ToOwned::to_owned);
+    content.displayname = Some(name.to_owned());
+    room.send_state_event_for_key(&own, content)
+        .await
+        .map(drop)
+        .map_err(failed("cannot change your name here"))
 }
 
 /// The user's server, which is in every room they're in (rooms' own IDs may name none).

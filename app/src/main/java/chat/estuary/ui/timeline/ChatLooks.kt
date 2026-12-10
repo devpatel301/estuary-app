@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -126,16 +125,16 @@ fun ForwardedLabel(modifier: Modifier = Modifier) {
 
 /**
  * With [enabled] ("Enter sends"), a hardware keyboard's Enter calls [onSend] and Shift+Enter
- * starts a new line in [state]. Soft keyboards show a Send key instead (`ImeAction.Send`).
+ * starts a new line ([onNewLine]). Soft keyboards show a Send key instead (`ImeAction.Send`).
  */
-fun Modifier.sendOnEnter(enabled: Boolean, state: TextFieldState, onSend: () -> Unit): Modifier =
+fun Modifier.sendOnEnter(enabled: Boolean, onNewLine: () -> Unit, onSend: () -> Unit): Modifier =
     if (!enabled) {
         this
     } else {
         onPreviewKeyEvent { event ->
             if (event.key != Key.Enter && event.key != Key.NumPadEnter) return@onPreviewKeyEvent false
             if (event.type == KeyEventType.KeyDown) {
-                if (event.isShiftPressed) state.insertAtCursor("\n") else onSend()
+                if (event.isShiftPressed) onNewLine() else onSend()
             }
             true
         }

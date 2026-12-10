@@ -441,6 +441,7 @@ fn message(event: &TimelineEvent) -> Option<Message> {
                 kind: MediaKind::Sticker,
                 caption: String::new(),
                 media: None,
+                caption_html: None,
             },
         }),
         _ => None,

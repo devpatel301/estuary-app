@@ -36,6 +36,21 @@ enum class ReactionNotifications {
 /** The tab the app opens on. */
 enum class StartTab { Chats, Spaces }
 
+/** The order of the Spaces tab. */
+enum class SpaceSort {
+    /** The space with the latest message in any of its chats first. */
+    Recent,
+
+    /** By name. */
+    Alphabetical,
+}
+
+/**
+ * The user's own [label] and [color] (an index into the app's account colours) for an account,
+ * to tell it from their other accounts on the same network. `null`: the default.
+ */
+data class AccountLook(val label: String? = null, val color: Int? = null)
+
 /** What swiping a chat in the list does (like swiping mail in an email app). */
 enum class SwipeAction {
     None,
@@ -52,24 +67,32 @@ enum class SwipeAction {
     /** Mutes it, or unmutes. */
     Mute,
 
-    /** Calls (a Matrix call, or a WhatsApp call through [AppPrefs.whatsAppCalls]). */
+    /** Calls (a Matrix call, or a WhatsApp call the first way its call button offers). */
     Call,
 }
 
-/** Where WhatsApp calls go (see chat.estuary.calls.WhatsAppCalls). */
-enum class WhatsAppCallMode {
-    /** The WhatsApp app (the call itself when possible, else the chat). */
+/**
+ * What the call button of a direct WhatsApp chat offers: a call in Estuary ([Voice], [Video]),
+ * handing the call to the WhatsApp app, or a phone call to the number. With one, the button
+ * does it at once; with several, it asks.
+ */
+enum class WhatsAppCallOption {
+    /** A voice call made in Estuary (experimental). */
+    Voice,
+
+    /** A video call made in Estuary (experimental). */
+    Video,
+
+    /** The WhatsApp app (its call itself when possible, else the chat). */
     WhatsApp,
 
     /** The phone app, with the person's number. */
     Phone,
-
-    /**
-     * Estuary itself (experimental; the default): voice calls with one person, made and answered
-     * here, and calls ring here (see [AppPrefs.whatsAppRingWithApp]).
-     */
-    Estuary,
 }
+
+/** Whether WhatsApp calls are made (and ring) in Estuary: its voice or video call is offered. */
+val AppPrefs.whatsAppCallsInEstuary: Boolean
+    get() = WhatsAppCallOption.Voice in whatsAppCallOptions || WhatsAppCallOption.Video in whatsAppCallOptions
 
 /**
  * The app's preferences that aren't about looks ([chat.estuary.ui.theme.Appearance]) or one
@@ -84,6 +107,8 @@ data class AppPrefs(
     val swipeToReply: Boolean = true,
     /** Joins, leaves, name changes and other room and group events in the timeline. */
     val showRoomEvents: Boolean = true,
+    /** Messages the app can't show (unknown kinds) appear as a note; else they're left out. */
+    val showUnsupported: Boolean = true,
     /** A message of only a few emoji shows them large. */
     val largeEmoji: Boolean = true,
     /** A switch in the forward dialog: mark forwarded messages as forwarded (default on). */
@@ -127,8 +152,11 @@ data class AppPrefs(
     val whatsAppLinksInBrowser: Boolean = false,
 
     // --- Calls ---
-    /** Where WhatsApp calls go (in Estuary by default, since 0.3.2). */
-    val whatsAppCalls: WhatsAppCallMode = WhatsAppCallMode.Estuary,
+    /**
+     * What a direct WhatsApp chat's call button offers (calls in Estuary by default, since
+     * 0.3.2). Never empty.
+     */
+    val whatsAppCallOptions: Set<WhatsAppCallOption> = setOf(WhatsAppCallOption.Voice, WhatsAppCallOption.Video),
     /**
      * With WhatsApp calls in Estuary: calls ring here even when the WhatsApp app is on the
      * phone (it rings too). Off: they ring here only without the WhatsApp app.
@@ -165,6 +193,10 @@ data class AppPrefs(
     val wallpaper: String? = null,
     /** Darkens the wallpaper (a black layer of this opacity over it), 0 to 0.8. */
     val wallpaperDim: Float = 0.3f,
+    /** The Spaces tab's order. */
+    val spacesSort: SpaceSort = SpaceSort.Recent,
+    /** Labels and colours the user gave accounts, by account id. */
+    val accountLooks: Map<String, AccountLook> = emptyMap(),
 )
 
 /** The key of a space in [AppPrefs.spaceGrouping]. */
@@ -221,6 +253,7 @@ class AppPrefsStore(context: Context) {
             enterSends = bool("enter_sends", defaults.enterSends),
             swipeToReply = bool("swipe_to_reply", defaults.swipeToReply),
             showRoomEvents = bool("show_room_events", defaults.showRoomEvents),
+            showUnsupported = bool("show_unsupported", defaults.showUnsupported),
             largeEmoji = bool("large_emoji", defaults.largeEmoji),
             markForwarded = bool("mark_forwarded", defaults.markForwarded),
             jumpToUnread = bool("jump_to_unread", defaults.jumpToUnread),
@@ -242,12 +275,7 @@ class AppPrefsStore(context: Context) {
             sendLinkPreviews = bool("send_link_previews", defaults.sendLinkPreviews),
             whatsAppLinksInBrowser = bool("whatsapp_links_in_browser", defaults.whatsAppLinksInBrowser),
             matrixCalls = bool("matrix_calls", defaults.matrixCalls),
-            // Stored under a new key since calls in Estuary became the default: of the old one only
-            // "Phone" was ever chosen ("WhatsApp" was its default, written along with everything).
-            whatsAppCalls = (
-                stored.getString("whatsapp_call_mode", null)
-                    ?: stored.getString("whatsapp_calls", null)?.takeIf { it == WhatsAppCallMode.Phone.name }
-                )?.let { name -> WhatsAppCallMode.entries.firstOrNull { it.name == name } } ?: defaults.whatsAppCalls,
+            whatsAppCallOptions = readCallOptions() ?: defaults.whatsAppCallOptions,
             whatsAppRingWithApp = bool("whatsapp_ring_with_app", defaults.whatsAppRingWithApp),
             startTab = stored.getString("start_tab", null)
                 ?.let { name -> StartTab.entries.firstOrNull { it.name == name } } ?: defaults.startTab,
@@ -262,13 +290,45 @@ class AppPrefsStore(context: Context) {
                 stored.getStringSet("ungrouped_spaces", null).orEmpty().associateWith { false },
             wallpaper = stored.getString("wallpaper", null),
             wallpaperDim = stored.getFloat("wallpaper_dim", defaults.wallpaperDim),
+            spacesSort = stored.getString("spaces_sort", null)
+                ?.let { name -> SpaceSort.entries.firstOrNull { it.name == name } } ?: defaults.spacesSort,
+            accountLooks = stored.getStringSet("account_looks", null).orEmpty().mapNotNull(::readAccountLook).toMap(),
         )
+    }
+
+    /**
+     * The call button's options; before 0.5.0 one way to call, by name: "Estuary" (voice and
+     * video), "WhatsApp" or "Phone" (under `whatsapp_call_mode`, or `whatsapp_calls` before
+     * calls in Estuary became the default; of that one only "Phone" was ever chosen).
+     */
+    private fun readCallOptions(): Set<WhatsAppCallOption>? {
+        stored.getStringSet("whatsapp_call_options", null)?.let { names ->
+            return names.mapNotNull { name -> WhatsAppCallOption.entries.firstOrNull { it.name == name } }
+                .toSet()
+                .ifEmpty { null }
+        }
+        val old = stored.getString("whatsapp_call_mode", null)
+            ?: stored.getString("whatsapp_calls", null)?.takeIf { it == "Phone" }
+        return when (old) {
+            "Estuary" -> setOf(WhatsAppCallOption.Voice, WhatsAppCallOption.Video)
+            "WhatsApp" -> setOf(WhatsAppCallOption.WhatsApp)
+            "Phone" -> setOf(WhatsAppCallOption.Phone)
+            else -> null
+        }
+    }
+
+    /** An entry of the `account_looks` set: `<account id>\t<colour index or empty>\t<label>`. */
+    private fun readAccountLook(entry: String): Pair<String, AccountLook>? {
+        val parts = entry.split('\t', limit = 3)
+        if (parts.size < 3 || parts[0].isEmpty()) return null
+        return parts[0] to AccountLook(label = parts[2].ifEmpty { null }, color = parts[1].toIntOrNull())
     }
 
     private fun write(p: AppPrefs) = stored.edit {
         putBoolean("enter_sends", p.enterSends)
         putBoolean("swipe_to_reply", p.swipeToReply)
         putBoolean("show_room_events", p.showRoomEvents)
+        putBoolean("show_unsupported", p.showUnsupported)
         putBoolean("large_emoji", p.largeEmoji)
         putBoolean("mark_forwarded", p.markForwarded)
         putBoolean("jump_to_unread", p.jumpToUnread)
@@ -287,7 +347,7 @@ class AppPrefsStore(context: Context) {
         putBoolean("links_in_app", p.linksInApp)
         putBoolean("send_link_previews", p.sendLinkPreviews)
         putBoolean("whatsapp_links_in_browser", p.whatsAppLinksInBrowser)
-        putString("whatsapp_call_mode", p.whatsAppCalls.name)
+        putStringSet("whatsapp_call_options", p.whatsAppCallOptions.map { it.name }.toSet())
         putBoolean("whatsapp_ring_with_app", p.whatsAppRingWithApp)
         putBoolean("matrix_calls", p.matrixCalls)
         putString("start_tab", p.startTab.name)
@@ -300,5 +360,13 @@ class AppPrefsStore(context: Context) {
         putStringSet("ungrouped_spaces", p.spaceGrouping.filterValues { !it }.keys.toSet())
         if (p.wallpaper == null) remove("wallpaper") else putString("wallpaper", p.wallpaper)
         putFloat("wallpaper_dim", p.wallpaperDim)
+        putString("spaces_sort", p.spacesSort.name)
+        putStringSet(
+            "account_looks",
+            p.accountLooks
+                .filterValues { it.label != null || it.color != null }
+                .map { (id, look) -> "$id\t${look.color ?: ""}\t${look.label.orEmpty().replace('\t', ' ')}" }
+                .toSet(),
+        )
     }
 }

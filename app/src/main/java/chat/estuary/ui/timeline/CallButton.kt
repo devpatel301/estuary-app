@@ -29,15 +29,16 @@ import chat.estuary.calls.Calls
 import chat.estuary.core.ChatRef
 import chat.estuary.core.NetworkKind
 import chat.estuary.core.callStateFlow
-import chat.estuary.prefs.WhatsAppCallMode
+import chat.estuary.prefs.WhatsAppCallOption
+import chat.estuary.ui.settings.whatsAppCallOptionLabel
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 
 /**
  * The chat's call button, in its top bar: "Join" while a Matrix call is going on in it; else a
- * call button that asks voice or video in direct chats called in Estuary, and calls at once
- * otherwise (WhatsApp calls handed over: straight to the WhatsApp or phone app).
+ * call button that asks voice or video in direct chats called in Estuary (and WhatsApp groups),
+ * and calls at once otherwise (WhatsApp calls handed over: straight to the WhatsApp or phone app).
  */
 @Composable
 fun CallButton(chat: ChatRef, name: String, isDirect: Boolean) {
@@ -62,10 +63,12 @@ fun CallButton(chat: ChatRef, name: String, isDirect: Boolean) {
         }
         return
     }
-    // Voice or video in direct chats called in Estuary; WhatsApp calls handed over go straight to
-    // WhatsApp (or the phone app), which decides the rest.
-    val inEstuary = chat.network == NetworkKind.MATRIX || prefs.whatsAppCalls == WhatsAppCallMode.Estuary
-    val choose = isDirect && inEstuary
+    if (chat.network == NetworkKind.WHATS_APP) {
+        WhatsAppCallButton(app, chat, name, isDirect, prefs.whatsAppCallOptions)
+        return
+    }
+    // Matrix: voice or video in direct chats; a room's call starts with the camera off.
+    val choose = isDirect
     Box {
         IconButton(onClick = { if (choose) menu = true else start(false) }) {
             Icon(painterResource(R.drawable.ic_call), stringResource(R.string.call_action))
@@ -87,6 +90,59 @@ fun CallButton(chat: ChatRef, name: String, isDirect: Boolean) {
                     start(true)
                 },
             )
+        }
+    }
+}
+
+/**
+ * A WhatsApp chat's call button: the user's one way to call at once, or a menu of the ways they
+ * picked (Settings › Preferences › Calls). A group is never called by phone.
+ */
+@Composable
+private fun WhatsAppCallButton(
+    app: EstuaryApplication,
+    chat: ChatRef,
+    name: String,
+    isDirect: Boolean,
+    options: Set<WhatsAppCallOption>,
+) {
+    val context = LocalContext.current
+    val offered = WhatsAppCallOption.entries.filter { it in options && (isDirect || it != WhatsAppCallOption.Phone) }
+    if (offered.isEmpty()) return
+    val call = { option: WhatsAppCallOption -> Calls.startWhatsApp(app, context, chat, name, isDirect, option) }
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { if (offered.size == 1) call(offered.single()) else menu = true }) {
+            val only = offered.singleOrNull()
+            Icon(
+                painterResource(if (only == WhatsAppCallOption.Video) R.drawable.ic_videocam else R.drawable.ic_call),
+                stringResource(only?.let(::whatsAppCallOptionLabel) ?: R.string.call_action),
+            )
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            offered.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(stringResource(whatsAppCallOptionLabel(option))) },
+                    leadingIcon = {
+                        Icon(
+                            painterResource(
+                                when (option) {
+                                    WhatsAppCallOption.Voice -> R.drawable.ic_call
+                                    WhatsAppCallOption.Video -> R.drawable.ic_videocam
+                                    WhatsAppCallOption.WhatsApp -> R.drawable.ic_network_whatsapp
+                                    WhatsAppCallOption.Phone -> R.drawable.ic_dialpad
+                                },
+                            ),
+                            contentDescription = null,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    },
+                    onClick = {
+                        menu = false
+                        call(option)
+                    },
+                )
+            }
         }
     }
 }

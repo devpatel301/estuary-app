@@ -1,5 +1,6 @@
 package chat.estuary.ui.inbox
 
+import chat.estuary.ui.common.AppPopup
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.emitAll
@@ -47,7 +48,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -408,7 +408,7 @@ private fun filterLabel(filter: ChatFilter): String = when (filter) {
 /** Long-press options of a chat: favourite, low priority, mute, lock and grouping its space. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ChatOptionsSheet(
+internal fun ChatOptionsSheet(
     chat: ChatSummary,
     onDismiss: () -> Unit,
     onSetFavourite: (Boolean) -> Unit,
@@ -416,7 +416,7 @@ private fun ChatOptionsSheet(
     /** The space or community the chat is in, which can be grouped. */
     space: SpaceSummary? = null,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    AppPopup(onDismissRequest = onDismiss) {
         Column(Modifier.padding(bottom = 24.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,

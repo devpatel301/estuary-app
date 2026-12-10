@@ -1,5 +1,7 @@
 package chat.estuary.ui.chatinfo
 
+import chat.estuary.ui.common.SheetDialog
+import chat.estuary.ui.common.AppPopup
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -16,12 +18,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
@@ -166,7 +166,7 @@ private fun MemberSheet(member: ChatMember, details: ChatDetails, chat: ChatRef,
     val mayChangeRole = details.can.changeRoles && below
     var customLevel by remember { mutableStateOf(false) }
     var confirming by remember { mutableStateOf<MemberAction?>(null) }
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    AppPopup(onDismissRequest = onDismiss) {
         Column(Modifier.padding(bottom = 24.dp).verticalScroll(rememberScrollState())) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) {
                 InitialsAvatar(member.name, member.userId, size = 52.dp, avatarUrl = member.avatarUrl, accountId = chat.accountId)
@@ -251,7 +251,7 @@ private fun MemberSheet(member: ChatMember, details: ChatDetails, chat: ChatRef,
     }
     if (customLevel) {
         var text by remember { mutableStateOf(member.level.toString()) }
-        AlertDialog(
+        SheetDialog(
             onDismissRequest = { customLevel = false },
             title = { Text(stringResource(R.string.ci_custom_level)) },
             text = {
@@ -276,7 +276,7 @@ private fun MemberSheet(member: ChatMember, details: ChatDetails, chat: ChatRef,
     confirming?.let { action ->
         var reason by remember { mutableStateOf("") }
         val ban = action is MemberAction.Ban
-        AlertDialog(
+        SheetDialog(
             onDismissRequest = { confirming = null },
             title = { Text(stringResource(if (ban) R.string.ci_ban_title else R.string.ci_remove_title, member.name)) },
             text = {

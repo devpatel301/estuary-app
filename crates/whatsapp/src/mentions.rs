@@ -33,7 +33,7 @@ use super::{
     messages::{MessageStore, StoredBody, StoredGroupMention, StoredMentions},
     rich,
 };
-use estuary_base::api::types::MessageBody;
+use estuary_base::{api::types::MessageBody, search};
 
 /// Stands for a mention while a text is formatted (a private-use character).
 const MARK: char = '\u{E000}';
@@ -460,6 +460,12 @@ pub(crate) fn wanted<'a>(bodies: impl IntoIterator<Item = &'a StoredBody>) -> Wa
         if let StoredBody::Group { event } = body {
             // The people a group event is about, to name them.
             wanted.people.extend(event.people().iter().cloned());
+        } else if let StoredBody::Poll { added_by, .. } = body {
+            // Who added answers to a poll.
+            wanted.people.extend(added_by.values().cloned());
+        } else if let StoredBody::Event { responses, .. } = body {
+            // Who answered an event.
+            wanted.people.extend(responses.keys().cloned());
         } else if let Some((text, stored)) = text_of(body) {
             candidates(text, stored, &mut wanted.people, &mut wanted.groups);
         }
@@ -469,6 +475,61 @@ pub(crate) fn wanted<'a>(bodies: impl IntoIterator<Item = &'a StoredBody>) -> Wa
         list.dedup();
     }
     wanted
+}
+
+/// Who search snippets (`snippet()` output, with match marks) may mention.
+pub(crate) fn wanted_in_snippets<'a>(
+    found: impl IntoIterator<Item = (&'a str, &'a StoredMentions)>,
+) -> Wanted {
+    let mut wanted = Wanted::default();
+    for (snippet, stored) in found {
+        let plain: String = snippet
+            .chars()
+            .filter(|&c| c != search::MATCH_START && c != search::MATCH_END)
+            .collect();
+        candidates(&plain, stored, &mut wanted.people, &mut wanted.groups);
+    }
+    for list in [&mut wanted.people, &mut wanted.groups] {
+        list.sort_unstable();
+        list.dedup();
+    }
+    wanted
+}
+
+/// A search snippet (`snippet()` output) with the people it mentions as `@Name`. A number that
+/// matched (the search named the person) stays marked: the name is.
+pub(crate) fn name_snippet(snippet: &str, stored: &StoredMentions, names: &MentionNames) -> String {
+    if !snippet.contains('@') {
+        return snippet.to_owned();
+    }
+    let mut out = String::with_capacity(snippet.len());
+    let mut rest = snippet;
+    while let Some(at) = rest.find('@') {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        let (marked, number) = match after.strip_prefix(search::MATCH_START) {
+            Some(number) => (true, number),
+            None => (false, after),
+        };
+        let digits = number.bytes().take_while(u8::is_ascii_digit).count();
+        let in_word = out.chars().next_back().is_some_and(char::is_alphanumeric);
+        let shown = (digits >= MIN_DIGITS && !in_word && !number[digits..].starts_with("@g.us"))
+            .then(|| names.person(&number[..digits], stored))
+            .flatten();
+        out.push('@');
+        match shown {
+            Some(shown) => {
+                if marked {
+                    out.push(search::MATCH_START);
+                }
+                out.push_str(&shown.name());
+                rest = &number[digits..];
+            }
+            None => rest = after,
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Looks up the people and groups in `wanted`, in one query (none if there are none).
@@ -532,11 +593,36 @@ pub(crate) fn shown_body(
             },
             MessageBody::Media {
                 caption: shown_caption,
+                caption_html,
                 ..
             },
         ) => {
-            if let Some((plain, _)) = show(caption, mentions, names) {
+            // Mentions as pills, like in a text message.
+            if let Some((plain, marked)) = show(caption, mentions, names) {
                 *shown_caption = plain;
+                *caption_html = Some(marked);
+            }
+        }
+        (
+            StoredBody::Poll { .. },
+            MessageBody::Poll {
+                poll: Some(poll), ..
+            },
+        ) => {
+            for answer in &mut poll.answers {
+                if let Some(adder) = &mut answer.added_by {
+                    adder.name = names.label_of(&adder.user_id);
+                }
+            }
+        }
+        (StoredBody::Event { .. }, MessageBody::Event { event }) => {
+            for person in event
+                .going
+                .iter_mut()
+                .chain(event.maybe.iter_mut())
+                .chain(event.not_going.iter_mut())
+            {
+                person.name = names.label_of(&person.user_id);
             }
         }
         _ => {}
@@ -676,6 +762,31 @@ mod tests {
                 .collect(),
             everyone: false,
         }
+    }
+
+    #[test]
+    fn search_snippets_name_mentions() {
+        let jid = format!("{PHONE}@s.whatsapp.net");
+        let known = names(&[(&jid, person(Some("Ann Lee"), Some(PHONE)))], &[]);
+        let stored = mentions(&[&jid], &[]);
+        let (s, e) = (search::MATCH_START, search::MATCH_END);
+        // A matched number: the name is marked instead.
+        assert_eq!(
+            name_snippet(&format!("ask @{s}{PHONE}{e} about {s}lunch{e}"), &stored, &known),
+            format!("ask @{s}Ann Lee{e} about {s}lunch{e}")
+        );
+        assert_eq!(
+            name_snippet(&format!("…@{PHONE}, hi"), &stored, &known),
+            "…@Ann Lee, hi"
+        );
+        // Not a mention: inside a word, or someone unknown.
+        assert_eq!(
+            name_snippet(&format!("mail x@{PHONE}"), &stored, &known),
+            format!("mail x@{PHONE}")
+        );
+        assert_eq!(name_snippet("@12345678 hi", &stored, &known), "@12345678 hi");
+        let wanted = wanted_in_snippets([(format!("@{s}{PHONE}{e}").as_str(), &stored)]);
+        assert!(wanted.people.contains(&jid));
     }
 
     #[test]

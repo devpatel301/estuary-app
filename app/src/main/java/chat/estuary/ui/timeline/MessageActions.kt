@@ -1,5 +1,7 @@
 package chat.estuary.ui.timeline
 
+import chat.estuary.ui.common.SheetDialog
+import chat.estuary.ui.common.AppPopup
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -9,6 +11,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -25,7 +28,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -33,7 +35,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -57,6 +58,7 @@ import chat.estuary.ui.emoji.EmojiGrid
 import chat.estuary.ui.emoji.EmojiPrefs
 import chat.estuary.EstuaryApplication
 import chat.estuary.R
+import chat.estuary.core.ImagePack
 import chat.estuary.core.ChatRef
 import chat.estuary.core.CoreException
 import chat.estuary.core.EventContent
@@ -64,6 +66,7 @@ import chat.estuary.core.MediaKind
 import chat.estuary.core.MessageBody
 import chat.estuary.core.NetworkKind
 import chat.estuary.core.ReactionGroup
+import chat.estuary.core.SendState
 import chat.estuary.core.TimelineEvent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -105,6 +108,9 @@ fun MessageActionsSheet(
     onReplyPrivately: (() -> Unit)? = null,
     /** "Message info": when it was sent, who received and read it. */
     onInfo: (() -> Unit)? = null,
+    /** Matrix: the image packs, for reacting with custom emoji. */
+    imagePacks: (suspend () -> List<ImagePack>)? = null,
+    accountId: String = "",
 ) {
     val context = LocalContext.current
     var picking by remember { mutableStateOf(false) }
@@ -120,7 +126,7 @@ fun MessageActionsSheet(
     val emojiContext = LocalContext.current
     val emojiPrefs = remember { EmojiPrefs(emojiContext) }
     val quick = remember { emojiPrefs.quickReactions() }
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    AppPopup(onDismissRequest = onDismiss) {
         Column(Modifier.padding(bottom = 24.dp)) {
             if (sent) {
                 Row(
@@ -188,7 +194,9 @@ fun MessageActionsSheet(
                 }
             }
             if (onDiscard != null) {
-                Option(stringResource(R.string.message_discard), { Icon(Icons.Default.Delete, null) }) {
+                // Still sending: it goes at once, and is deleted for everyone should it still arrive.
+                val label = if (event.sendState is SendState.Failed) R.string.message_discard else R.string.message_discard_sending
+                Option(stringResource(label), { Icon(Icons.Default.Delete, null) }) {
                     onDiscard()
                     onDismiss()
                 }
@@ -238,7 +246,7 @@ fun MessageActionsSheet(
                     app.appScope.launch {
                         val result = runCatching {
                             val path = app.core.get().loadMedia(linkChat.accountId, source)
-                            addStickerFromFile(app, linkChat.accountId, java.io.File(path), picture.media?.filename ?: picture.caption.takeIf { it.isNotBlank() })
+                            addStickerFromFile(app, linkChat.accountId, java.io.File(path), picture.media.filename ?: picture.caption.takeIf { it.isNotBlank() })
                         }
                         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                             Toast.makeText(
@@ -283,7 +291,7 @@ fun MessageActionsSheet(
                     onDismiss()
                 }
             }
-            if (event.canDelete && sent) {
+            if (event.canDelete && sent && event.sendState == SendState.Sent) {
                 Option(
                     stringResource(R.string.message_delete),
                     { Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error) },
@@ -292,15 +300,16 @@ fun MessageActionsSheet(
         }
     }
     if (picking) {
-        EmojiPickerDialog(onDismiss = { picking = false }) { emoji ->
+        EmojiPickerDialog(onDismiss = { picking = false }, packs = imagePacks, accountId = accountId) { emoji ->
             picking = false
-            emojiPrefs.usedReaction(emoji)
+            // Custom emoji (pictures) stay out of the quick reactions, which are text.
+            if (!emoji.startsWith("mxc://")) emojiPrefs.usedReaction(emoji)
             onReact(emoji)
             onDismiss()
         }
     }
     if (confirmDelete) {
-        AlertDialog(
+        SheetDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text(stringResource(R.string.message_delete_title)) },
             text = { Text(stringResource(R.string.message_delete_text)) },
@@ -352,13 +361,58 @@ private fun copyMessageLink(context: Context, chat: ChatRef, event: TimelineEven
     }
 }
 
-/** Every emoji, to react with, in a dialog. */
+/**
+ * Every emoji, to react with, in a dialog. With [packs] (Matrix), a second tab has the image
+ * packs' custom emoji: picking one gives its picture's `mxc://` URL (MSC4027 reactions).
+ */
 @Composable
-fun EmojiPickerDialog(onDismiss: () -> Unit, onPicked: (String) -> Unit) {
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-            EmojiGrid(onPick = onPicked, modifier = Modifier.fillMaxWidth().height(440.dp).padding(8.dp))
+fun EmojiPickerDialog(
+    onDismiss: () -> Unit,
+    packs: (suspend () -> List<ImagePack>)? = null,
+    accountId: String = "",
+    onPicked: (String) -> Unit,
+) {
+    AppPopup(onDismissRequest = onDismiss) {
+        Box {
+            Column(Modifier.fillMaxWidth().height(480.dp)) {
+                var custom by remember { mutableStateOf(false) }
+                if (packs != null) {
+                    androidx.compose.material3.PrimaryTabRow(
+                        selectedTabIndex = if (custom) 1 else 0,
+                        containerColor = Color.Transparent,
+                    ) {
+                        androidx.compose.material3.Tab(
+                            selected = !custom,
+                            onClick = { custom = false },
+                            text = { Text(stringResource(R.string.composer_emoji_tab)) },
+                        )
+                        androidx.compose.material3.Tab(
+                            selected = custom,
+                            onClick = { custom = true },
+                            text = { Text(stringResource(R.string.custom_emoji_tab)) },
+                        )
+                    }
+                }
+                Box(Modifier.weight(1f).padding(8.dp)) {
+                    if (custom && packs != null) {
+                        CustomEmojiGrid(accountId = accountId, load = packs, onPick = { onPicked(it.url) })
+                    } else {
+                        EmojiGrid(onPick = onPicked, modifier = Modifier.fillMaxSize())
+                    }
+                }
+            }
         }
+    }
+}
+
+/** A reaction: the emoji, or the picture of a custom one (`mxc://`), [size] tall. */
+@Composable
+fun ReactionKey(key: String, accountId: String, size: androidx.compose.ui.unit.TextUnit) {
+    if (key.startsWith("mxc://")) {
+        val height = with(androidx.compose.ui.platform.LocalDensity.current) { size.toDp() } * 1.2f
+        Box(Modifier.size(height)) { CustomEmojiPicture(CustomEmoji(key, ""), accountId) }
+    } else {
+        Text(key, fontSize = size)
     }
 }
 
@@ -388,7 +442,7 @@ fun ReactionChips(reactions: List<ReactionGroup>, accountId: String, onToggle: (
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                     ) {
-                        Text(reaction.key, fontSize = 15.sp)
+                        ReactionKey(reaction.key, accountId, 15.sp)
                         if (reaction.count > 1u) {
                             Text(
                                 " ${reaction.count}",
@@ -406,7 +460,7 @@ fun ReactionChips(reactions: List<ReactionGroup>, accountId: String, onToggle: (
                                 InitialsAvatar(reactor.name, reactor.userId, size = 36.dp, avatarUrl = reactor.avatarUrl, accountId = accountId)
                             },
                             text = { Text(reactor.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            trailingIcon = { Text(reaction.key, fontSize = 18.sp) },
+                            trailingIcon = { ReactionKey(reaction.key, accountId, 18.sp) },
                             // Their profile (Message, Mention, …).
                             onClick = {
                                 showWho = false

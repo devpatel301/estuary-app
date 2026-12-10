@@ -13,8 +13,8 @@ use tokio::sync::watch;
 
 use crate::{
     api::types::{
-        Account, ChatChange, ChatDetails, ChatMember, ChatSummary, DirectoryPage, EditVersion,
-        ForwardSource, IncomingCall, IncomingMessage, IncomingReaction, MediaUpload, Member,
+        Account, ChatChange, ChatDetails, ChatMember, ChatSummary, CuteEvent, DirectoryPage,
+        EditVersion, FormattedText, ForwardSource, IncomingCall, IncomingMessage, IncomingReaction, MediaUpload, Member,
         MemberAction, Mention, NetworkKind, NewRoom, OwnProfile, PersonResult, PinnedMessage,
         SpaceChildren, TimelineDiff,
     },
@@ -339,6 +339,14 @@ pub trait Network: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// Events in the account's chats that haven't ended by `after_ms` (Unix ms), soonest first.
+    async fn upcoming_events(
+        &self,
+        _after_ms: u64,
+    ) -> Result<Vec<crate::api::types::ChatEvent>, CoreError> {
+        Ok(Vec::new())
+    }
+
     async fn open_timeline(&self, chat_id: &str) -> Result<Arc<dyn NetworkTimeline>, CoreError>;
 
     /// A thread's own timeline (Matrix).
@@ -424,6 +432,51 @@ pub trait NetworkTimeline: Send + Sync {
         mentions: Vec<Mention>,
     ) -> Result<(), CoreError>;
 
+    /// Sends `text` as the composer wrote it (see [`FormattedText`]), as a reply to `in_reply_to`
+    /// if given. Networks without HTML send `body` as it is; actions (`emote`) are Matrix's.
+    async fn send_formatted(
+        &self,
+        text: FormattedText,
+        in_reply_to: Option<&str>,
+        mentions: Vec<Mention>,
+    ) -> Result<(), CoreError> {
+        if text.emote {
+            return Err(CoreError::unsupported("actions (/me) aren't possible here"));
+        }
+        match in_reply_to {
+            Some(event_id) => self.send_reply(text.body, event_id, mentions).await,
+            None => self.send_text(text.body, mentions).await,
+        }
+    }
+
+    /// Replaces the text of the user's message `event_id` with `text` (see
+    /// [`Self::send_formatted`]).
+    async fn edit_formatted(
+        &self,
+        event_id: &str,
+        text: FormattedText,
+        mentions: Vec<Mention>,
+    ) -> Result<(), CoreError> {
+        self.edit(event_id, text.body, mentions).await
+    }
+
+    /// [`Self::send_private_reply`] with `text` as the composer wrote it.
+    async fn send_private_reply_formatted(
+        &self,
+        text: FormattedText,
+        mentions: Vec<Mention>,
+        from_chat: String,
+        event_id: String,
+    ) -> Result<(), CoreError> {
+        self.send_private_reply(text.body, mentions, from_chat, event_id)
+            .await
+    }
+
+    /// Sends one of FluffyChat's cute events (`/hug`, …).
+    async fn send_cute_event(&self, _event: CuteEvent) -> Result<(), CoreError> {
+        Err(CoreError::unsupported("hugs and the like are Matrix's"))
+    }
+
     /// Sends a message whose sending failed again (`TimelineEvent::local_id`).
     async fn retry_send(&self, local_id: &str) -> Result<(), CoreError>;
 
@@ -464,14 +517,40 @@ pub trait NetworkTimeline: Send + Sync {
         Err(CoreError::unsupported("polls can't be ended here"))
     }
 
-    /// Starts a poll.
+    /// Starts a poll. `allow_add_answers`: everyone may add answers; `ends_at_ms`: voting closes
+    /// then (Unix ms); `anonymous`: voters' names hidden; `correct_answer`: a quiz with this
+    /// right answer. All WhatsApp only, ignored elsewhere.
+    #[allow(clippy::too_many_arguments)]
     async fn send_poll(
         &self,
         question: String,
         answers: Vec<String>,
         max_selections: u32,
         disclosed: bool,
+        allow_add_answers: bool,
+        ends_at_ms: Option<u64>,
+        anonymous: bool,
+        correct_answer: Option<String>,
     ) -> Result<(), CoreError>;
+
+    /// Adds `answer` to poll `poll_id` (see `PollInfo::can_add_answer`).
+    async fn add_poll_answer(&self, _poll_id: &str, _answer: String) -> Result<(), CoreError> {
+        Err(CoreError::unsupported("answers can't be added to polls here"))
+    }
+
+    /// Sets up an event in the chat (WhatsApp).
+    async fn send_event(&self, _event: crate::api::types::NewEvent) -> Result<(), CoreError> {
+        Err(CoreError::unsupported("events can't be set up here"))
+    }
+
+    /// Answers event `event_id` (see `EventInfo::can_respond`).
+    async fn respond_to_event(
+        &self,
+        _event_id: &str,
+        _response: crate::api::types::EventResponse,
+    ) -> Result<(), CoreError> {
+        Err(CoreError::unsupported("events can't be answered here"))
+    }
 
     /// Sends a file (picture, video, voice note, document).
     async fn send_media(&self, upload: MediaUpload) -> Result<(), CoreError>;

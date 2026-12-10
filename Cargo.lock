@@ -1375,7 +1375,7 @@ dependencies = [
 
 [[package]]
 name = "estuary-base"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "async-trait",
  "chacha20poly1305",
@@ -1398,7 +1398,7 @@ dependencies = [
 
 [[package]]
 name = "estuary-core"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1425,7 +1425,7 @@ dependencies = [
 
 [[package]]
 name = "estuary-ffi"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1434,7 +1434,7 @@ dependencies = [
 
 [[package]]
 name = "estuary-matrix"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "async-trait",
  "estuary-base",
@@ -1456,7 +1456,7 @@ dependencies = [
 
 [[package]]
 name = "estuary-whatsapp"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "async-channel",
  "async-trait",
@@ -1464,6 +1464,7 @@ dependencies = [
  "chrono",
  "estuary-base",
  "futures-util",
+ "getrandom 0.4.3",
  "rcgen",
  "reqwest",
  "rusqlite",
@@ -5356,7 +5357,7 @@ dependencies = [
 
 [[package]]
 name = "uniffi-bindgen"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "uniffi",
 ]
@@ -5596,7 +5597,7 @@ dependencies = [
 [[package]]
 name = "wacore"
 version = "0.8.0"
-source = "git+https://code.iiit.ac.in/Estuary/whatsapp-rust.git?rev=ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7#ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7"
+source = "git+https://code.iiit.ac.in/Estuary/whatsapp-rust.git?rev=0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8#0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8"
 dependencies = [
  "aes 0.9.4",
  "aes-gcm",
@@ -5642,7 +5643,7 @@ dependencies = [
 [[package]]
 name = "wacore-appstate"
 version = "0.8.0"
-source = "git+https://code.iiit.ac.in/Estuary/whatsapp-rust.git?rev=ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7#ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7"
+source = "git+https://code.iiit.ac.in/Estuary/whatsapp-rust.git?rev=0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8#0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8"
 dependencies = [
  "hex",
  "hkdf",
@@ -5662,7 +5663,7 @@ dependencies = [
 [[package]]
 name = "wacore-binary"
 version = "0.8.0"
-source = "git+https://code.iiit.ac.in/Estuary/whatsapp-rust.git?rev=ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7#ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7"
+source = "git+https://code.iiit.ac.in/Estuary/whatsapp-rust.git?rev=0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8#0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8"
 dependencies = [
  "bytes",
  "compact_str",
@@ -5681,7 +5682,7 @@ dependencies = [
 [[package]]
 name = "wacore-derive"
 version = "0.8.0"
-source = "git+https://code.iiit.ac.in/Estuary/whatsapp-rust.git?rev=ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7#ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7"
+source = "git+https://code.iiit.ac.in/Estuary/whatsapp-rust.git?rev=0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8#0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5692,7 +5693,7 @@ dependencies = [
 [[package]]
 name = "wacore-libsignal"
 version = "0.8.0"
-source = "git+https://code.iiit.ac.in/Estuary/whatsapp-rust.git?rev=ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7#ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7"
+source = "git+https://code.iiit.ac.in/Estuary/whatsapp-rust.git?rev=0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8#0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8"
 dependencies = [
  "aes 0.9.4",
  "aes-gcm",
@@ -5721,7 +5722,7 @@ dependencies = [
 [[package]]
 name = "wacore-noise"
 version = "0.8.0"
-source = "git+https://code.iiit.ac.in/Estuary/whatsapp-rust.git?rev=ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7#ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7"
+source = "git+https://code.iiit.ac.in/Estuary/whatsapp-rust.git?rev=0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8#0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8"
 dependencies = [
  "bytes",
  "hkdf",
@@ -5757,7 +5758,7 @@ dependencies = [
 [[package]]
 name = "waproto"
 version = "0.8.0"
-source = "git+https://code.iiit.ac.in/Estuary/whatsapp-rust.git?rev=ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7#ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7"
+source = "git+https://code.iiit.ac.in/Estuary/whatsapp-rust.git?rev=0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8#0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8"
 dependencies = [
  "bytes",
  "hashbrown 0.15.5",
@@ -5922,7 +5923,7 @@ dependencies = [
 [[package]]
 name = "whatsapp-rust"
 version = "0.8.0"
-source = "git+https://code.iiit.ac.in/Estuary/whatsapp-rust.git?rev=ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7#ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7"
+source = "git+https://code.iiit.ac.in/Estuary/whatsapp-rust.git?rev=0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8#0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8"
 dependencies = [
  "async-channel",
  "async-lock",
@@ -5964,7 +5965,7 @@ dependencies = [
 [[package]]
 name = "whatsapp-rust-sqlite-storage"
 version = "0.8.0"
-source = "git+https://code.iiit.ac.in/Estuary/whatsapp-rust.git?rev=ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7#ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7"
+source = "git+https://code.iiit.ac.in/Estuary/whatsapp-rust.git?rev=0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8#0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8"
 dependencies = [
  "async-trait",
  "bytes",
@@ -5984,7 +5985,7 @@ dependencies = [
 [[package]]
 name = "whatsapp-rust-tokio-transport"
 version = "0.8.0"
-source = "git+https://code.iiit.ac.in/Estuary/whatsapp-rust.git?rev=ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7#ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7"
+source = "git+https://code.iiit.ac.in/Estuary/whatsapp-rust.git?rev=0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8#0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8"
 dependencies = [
  "async-channel",
  "async-trait",

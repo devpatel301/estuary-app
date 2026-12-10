@@ -1,5 +1,6 @@
 package chat.estuary.ui.matrix
 
+import chat.estuary.ui.common.SheetDialog
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -13,7 +14,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -278,7 +278,7 @@ private fun modeLabel(mode: DefaultNotificationMode?): String = stringResource(
 @Composable
 private fun KeywordDialog(onDismiss: () -> Unit, onAdd: (String) -> Unit) {
     var keyword by remember { mutableStateOf("") }
-    AlertDialog(
+    SheetDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.matrix_notif_add_keyword)) },
         text = {

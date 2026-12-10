@@ -10,7 +10,7 @@ pub mod types;
 /// How Estuary registers itself with OAuth 2.0 authorization servers (MAS).
 ///
 /// MAS requires the redirect URI's custom scheme to be the reverse-DNS of `client_uri`'s host,
-/// e.g. `https://estuary.example.com` → `com.example.estuary:/oauth/callback`.
+/// e.g. `https://estuary.devs.surf` → `surf.devs.estuary:/oauth/callback`.
 #[derive(Debug, Clone, estuary_ffi::Record)]
 pub struct OAuthClientConfig {
     pub client_name: String,

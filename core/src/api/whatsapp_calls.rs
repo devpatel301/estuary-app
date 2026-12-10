@@ -1,9 +1,10 @@
-//! WhatsApp calls in Estuary (1:1, voice and video): the core does the signalling, the relays, the
-//! media encryption (whatsapp-rust) and encoding the microphone (libopus, the way WhatsApp does);
-//! the app records the microphone and decodes and plays the other side (Opus, 16 kHz mono), and
-//! encodes its camera and decodes the other side's (H.264). Offers ring through
-//! [`EstuaryCore::subscribe_incoming_calls`], as an `IncomingCall` whose `event_id` is the call
-//! id to answer or decline.
+//! WhatsApp calls in Estuary (with one person or a group, voice and video): the core does the
+//! signalling, the relays, the media encryption (whatsapp-rust) and encoding the microphone
+//! (libopus, the way WhatsApp does); the app records the microphone and plays the others, and
+//! encodes its camera and decodes the others' (H.264). With one person their sound comes as Opus
+//! packets (16 kHz mono) for the app to decode; in a group call everyone's sound comes decoded and
+//! mixed (16 kHz mono PCM). Offers ring through [`EstuaryCore::subscribe_incoming_calls`], as an
+//! `IncomingCall` whose `event_id` is the call id to answer or decline.
 
 use std::sync::Arc;
 
@@ -14,7 +15,10 @@ use crate::{
         Network,
         whatsapp::{
             WhatsAppNetwork,
-            calls::{CallEnd, CallEvents, CallStatus, NativeCall, Picture, RingEnd},
+            calls::{
+                CallEnd, CallEvents, CallStatus, NativeCall, Participant, ParticipantState,
+                Picture, RingEnd, Roster,
+            },
         },
     },
     runtime,
@@ -61,21 +65,65 @@ pub enum WhatsAppRingEnd {
     DeclinedElsewhere,
 }
 
+/// Where someone of a WhatsApp group call is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum WhatsAppParticipantState {
+    InCall,
+    /// Being rung (invited, not answered yet).
+    Ringing,
+    /// Not in the call: left, declined, or didn't answer. They can be rung again.
+    Away,
+}
+
+/// Someone of a WhatsApp group call (not the user).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WhatsAppCallParticipant {
+    /// Their WhatsApp id in the call: what `on_participant_video` and `on_reaction` name them
+    /// by, and what [`WhatsAppCall::ring`] takes.
+    pub key: String,
+    /// Their id in Estuary (their direct chat; their picture's `avatar_url`).
+    pub person_id: String,
+    pub name: String,
+    pub state: WhatsAppParticipantState,
+    /// Their camera (or shared screen) is on, as they last said.
+    pub video: bool,
+    /// What they send is their shared screen.
+    pub screen_sharing: bool,
+    pub hand_raised: bool,
+}
+
 /// Hears a WhatsApp call's state, audio and video (on core threads: return quickly).
 #[uniffi::export(foreign)]
 pub trait WhatsAppCallListener: Send + Sync {
     fn on_state(&self, state: WhatsAppCallState);
     /// One Opus packet from the other side (16 kHz mono, usually 60 ms), to decode and play.
+    /// Calls with one person only.
     fn on_audio(&self, packet: Vec<u8>);
-    /// One picture from the other side's camera: an H.264 access unit (Annex-B), whether a
-    /// decoder can start at it, and the degrees to turn it clockwise (0, 90, 180, 270).
+    /// The other side's camera: an H.264 access unit (Annex-B), whether a decoder can start at
+    /// it, and the degrees to turn it clockwise (0, 90, 180, 270). Calls with one person only.
     fn on_video(&self, data: Vec<u8>, keyframe: bool, rotation: u32);
     /// The camera's encoder must make a keyframe now.
     fn on_keyframe_needed(&self);
-    /// The other side's camera went on or off.
+    /// The other side's camera went on or off (calls with one person).
     fn on_peer_video(&self, on: bool);
     /// Turning the camera on didn't work (the other side's app didn't take video): it's off.
     fn on_camera_refused(&self);
+    /// Group calls: everyone else's sound, mixed: 16 kHz mono 16-bit PCM, little-endian bytes,
+    /// usually 20 ms (it keeps coming, silent when nobody speaks), to play as it comes.
+    fn on_group_audio(&self, pcm: Vec<u8>);
+    /// Group calls: everyone else, whenever anything about them changes. `video_call`: cameras
+    /// can be on (a voice call stays one); `hand_raised`: the user's own hand.
+    fn on_participants(
+        &self,
+        participants: Vec<WhatsAppCallParticipant>,
+        video_call: bool,
+        hand_raised: bool,
+    );
+    /// Group calls: one picture from `participant`'s camera or shared screen, as
+    /// [`Self::on_video`].
+    fn on_participant_video(&self, participant: String, data: Vec<u8>, keyframe: bool, rotation: u32);
+    /// Group calls: `participant` reacted with `emoji` (`None`: their reaction went).
+    fn on_reaction(&self, participant: String, emoji: Option<String>);
 }
 
 /// Told how a ringing WhatsApp call stopped ringing.
@@ -122,6 +170,46 @@ impl CallEvents for Events {
     fn camera_refused(&self) {
         self.0.on_camera_refused();
     }
+
+    fn pcm(&self, pcm: Vec<i16>) {
+        self.0
+            .on_group_audio(pcm.iter().flat_map(|s| s.to_le_bytes()).collect());
+    }
+
+    fn roster(&self, roster: Roster) {
+        let participants = roster
+            .people
+            .into_iter()
+            .map(|p: Participant| WhatsAppCallParticipant {
+                key: p.key,
+                person_id: p.person,
+                name: p.name,
+                state: match p.state {
+                    ParticipantState::InCall => WhatsAppParticipantState::InCall,
+                    ParticipantState::Ringing => WhatsAppParticipantState::Ringing,
+                    ParticipantState::Away => WhatsAppParticipantState::Away,
+                },
+                video: p.video,
+                screen_sharing: p.screen,
+                hand_raised: p.hand_raised,
+            })
+            .collect();
+        self.0
+            .on_participants(participants, roster.video_call, roster.hand_raised);
+    }
+
+    fn participant_video(&self, key: String, picture: Picture) {
+        self.0.on_participant_video(
+            key,
+            picture.data,
+            picture.keyframe,
+            u32::from(picture.rotation) * 90,
+        );
+    }
+
+    fn reaction(&self, key: String, emoji: Option<String>) {
+        self.0.on_reaction(key, emoji);
+    }
 }
 
 /// A WhatsApp call this device is in. Feed it the microphone with [`Self::send_audio`] and the
@@ -156,18 +244,56 @@ impl WhatsAppCall {
         self.call.send_video(data, timestamp)
     }
 
-    /// Turns our video on (a voice call becomes a video call) or off: the camera's, or the
-    /// screen's pictures (sent the same way; WhatsApp only marks a shared screen in group calls).
+    /// Turns our video on (a voice call becomes a video call; in a group call only a video call's
+    /// cameras can go on) or off: the camera's, or the screen's pictures (sent the same way; with
+    /// one person this is how a screen is shared).
     pub fn set_camera(&self, on: bool) {
         self.call.set_camera(on);
     }
 
-    /// Asks the other side for a keyframe (the decoder lost pictures).
+    /// Group calls: shares the screen (its pictures go through [`Self::send_video`]; the others
+    /// are told it's a screen) or stops sharing it, turning our video off. With one person it's
+    /// [`Self::set_camera`].
+    pub fn set_screen_share(&self, on: bool) {
+        self.call.set_screen_share(on);
+    }
+
+    /// Asks the other side for a keyframe (the decoder lost pictures; in a group call everyone
+    /// is asked).
     pub fn request_keyframe(&self) {
         self.call.request_keyframe();
     }
 
-    /// Ends the call; the other side sees it end.
+    /// Whether it's a group call (the listener hears `on_group_audio` and the participants).
+    pub fn is_group(&self) -> bool {
+        self.call.is_group()
+    }
+
+    /// Group calls: tells the others whether the microphone is muted (keep sending silence
+    /// either way). Nothing with one person.
+    pub fn set_muted(&self, muted: bool) {
+        self.call.set_muted(muted);
+    }
+
+    /// Group calls: raises or lowers the user's hand.
+    pub async fn set_hand_raised(&self, raised: bool) -> Result<(), CoreError> {
+        let call = self.call.clone();
+        runtime::run(async move { call.set_hand_raised(raised).await }).await
+    }
+
+    /// Group calls: shows an emoji to everyone (an empty one takes the user's back).
+    pub fn send_reaction(&self, emoji: String) -> Result<(), CoreError> {
+        self.call.send_reaction(emoji)
+    }
+
+    /// Group calls: rings `person` into the call: a participant's `key` (who left or didn't
+    /// answer), or a group member's id (who isn't in the call's list).
+    pub async fn ring(&self, person: String) -> Result<(), CoreError> {
+        let call = self.call.clone();
+        runtime::run(async move { call.ring(&person).await }).await
+    }
+
+    /// Ends the call (leaves a group call); the others see it.
     pub fn hang_up(&self) {
         self.call.hang_up();
     }
@@ -175,9 +301,10 @@ impl WhatsAppCall {
 
 #[uniffi::export]
 impl EstuaryCore {
-    /// Calls the person of the direct WhatsApp chat `chat`; `video`: a video call (send the
-    /// camera from the start). The listener hears it ring, connect and end. Fails if a WhatsApp
-    /// call is going on already.
+    /// Calls the person of the direct WhatsApp chat `chat`, or everyone in the WhatsApp group
+    /// `chat` (up to 32); `video`: a video call (send the camera from the start). The listener
+    /// hears it ring, connect (someone answered) and end. Fails if a WhatsApp call is going on
+    /// already.
     pub async fn whatsapp_start_call(
         &self,
         chat: ChatRef,
@@ -195,9 +322,9 @@ impl EstuaryCore {
         .await
     }
 
-    /// Answers the WhatsApp call `call_id` (an `IncomingCall`'s `event_id`) ringing in `chat`;
-    /// `video`: with the camera on, when it's a video call (the other side's video shows either
-    /// way).
+    /// Answers the WhatsApp call `call_id` (an `IncomingCall`'s `event_id`) ringing in `chat`
+    /// (a direct chat, or a group for a group call); `video`: with the camera on, when it's a
+    /// video call (the others' video shows either way).
     pub async fn whatsapp_answer_call(
         &self,
         chat: ChatRef,

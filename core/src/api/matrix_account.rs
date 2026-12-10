@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 
 use super::{
     EstuaryCore, MatrixVerification,
-    types::{ChatRef, StickerSource},
+    types::{ChatRef, EditablePack, ImagePack, StickerSource},
 };
 use crate::{
     error::CoreError,
@@ -90,6 +90,120 @@ impl EstuaryCore {
         runtime::run(async move {
             let network = shared.accounts.get(&account_id)?;
             matrix_of(&*network)?.add_sticker(source, name).await
+        })
+        .await
+    }
+
+    /// The user's own image pack on Matrix account `account_id` (`room_id` `None`), or room
+    /// `room_id`'s, to manage.
+    pub async fn matrix_image_pack(
+        &self,
+        account_id: String,
+        room_id: Option<String>,
+    ) -> Result<EditablePack, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            let network = shared.accounts.get(&account_id)?;
+            matrix_of(&*network)?.image_pack(room_id).await
+        })
+        .await
+    }
+
+    /// Adds a picture to a pack (the user's own, or room `room_id`'s) as an emoji and/or a
+    /// sticker, named `name`. Returns its shortcode.
+    pub async fn matrix_image_pack_add(
+        &self,
+        account_id: String,
+        room_id: Option<String>,
+        source: StickerSource,
+        name: String,
+        emoji: bool,
+        sticker: bool,
+    ) -> Result<String, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            let network = shared.accounts.get(&account_id)?;
+            matrix_of(&*network)?
+                .image_pack_add(room_id, source, name, emoji, sticker)
+                .await
+        })
+        .await
+    }
+
+    /// Renames picture `shortcode` of a pack to `name` and sets what it's used as.
+    pub async fn matrix_image_pack_edit(
+        &self,
+        account_id: String,
+        room_id: Option<String>,
+        shortcode: String,
+        name: String,
+        emoji: bool,
+        sticker: bool,
+    ) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            let network = shared.accounts.get(&account_id)?;
+            matrix_of(&*network)?
+                .image_pack_edit(room_id, shortcode, name, emoji, sticker)
+                .await
+        })
+        .await
+    }
+
+    /// Takes picture `shortcode` out of a pack.
+    pub async fn matrix_image_pack_remove(
+        &self,
+        account_id: String,
+        room_id: Option<String>,
+        shortcode: String,
+    ) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            let network = shared.accounts.get(&account_id)?;
+            matrix_of(&*network)?.image_pack_remove(room_id, shortcode).await
+        })
+        .await
+    }
+
+    /// Names a pack.
+    pub async fn matrix_image_pack_rename(
+        &self,
+        account_id: String,
+        room_id: Option<String>,
+        name: String,
+    ) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            let network = shared.accounts.get(&account_id)?;
+            matrix_of(&*network)?.image_pack_rename(room_id, name).await
+        })
+        .await
+    }
+
+    /// Uses (or stops using) room `room_id`'s pack in every chat.
+    pub async fn matrix_image_pack_use_everywhere(
+        &self,
+        account_id: String,
+        room_id: String,
+        on: bool,
+    ) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            let network = shared.accounts.get(&account_id)?;
+            matrix_of(&*network)?.image_pack_use_everywhere(room_id, on).await
+        })
+        .await
+    }
+
+    /// The packs of rooms the user uses in every chat (each pack's id is its room's).
+    pub async fn matrix_image_packs_used_everywhere(
+        &self,
+        account_id: String,
+    ) -> Result<Vec<ImagePack>, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            let network = shared.accounts.get(&account_id)?;
+            matrix_of(&*network)?.image_packs_used_everywhere().await
         })
         .await
     }

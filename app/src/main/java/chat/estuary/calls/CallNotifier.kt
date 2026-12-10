@@ -37,11 +37,11 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Calls others start in Matrix rooms, while Matrix calls are on, and WhatsApp calls while they're
- * made in Estuary ([WhatsAppCalls.ringsHere]): a direct chat's call rings (a call-style
- * notification with Answer and Decline, full screen over the lock screen, with the phone's
- * ringtone) until answered, declined, given up by the caller, answered on another device, or its
- * time is up (then a missed-call notification); a group call shows a quiet "started a call"
- * notification to join.
+ * made in Estuary ([WhatsAppCalls.ringsHere]): a direct chat's call, and a WhatsApp group call
+ * someone rings the user into, rings (a call-style notification with Answer and Decline, full
+ * screen over the lock screen, with the phone's ringtone) until answered, declined, given up by
+ * the caller, answered on another device, or its time is up (then a missed-call notification); a
+ * Matrix group call shows a quiet "started a call" notification to join.
  */
 object CallNotifier {
 
@@ -96,10 +96,13 @@ object CallNotifier {
             .build()
         val piFlags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         val code = id(call.chat)
+        // A group call says who rang (the chat is the group).
+        val callerName = (call.callerName ?: call.callerId).takeIf { !call.isDirect }
         val full = PendingIntent.getActivity(
             app,
             code,
-            CallActivity.intent(app, CallActivity.ACTION_INCOMING, target, call.video, call.eventId),
+            CallActivity.intent(app, CallActivity.ACTION_INCOMING, target, call.video, call.eventId)
+                .putExtra(CallActivity.EXTRA_CALLER, callerName),
             piFlags,
         )
         val answer = PendingIntent.getActivity(
@@ -119,7 +122,7 @@ object CallNotifier {
         val notification = NotificationCompat.Builder(app, CHANNEL_RINGING)
             .setSmallIcon(R.drawable.ic_call)
             .setContentTitle(call.chatName)
-            .setContentText(app.getString(if (call.video) R.string.call_incoming_video else R.string.call_incoming_voice))
+            .setContentText(incomingText(app, call.video, callerName))
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setOngoing(true)
@@ -151,6 +154,16 @@ object CallNotifier {
             NotificationManagerCompat.from(app).cancel(code)
             if (!answeredElsewhere && OngoingCall.chat.value != call.chat) missed(app, call, target)
         }
+    }
+
+    /**
+     * What a ringing call says under its chat's name: the kind of call, and for a group call
+     * (WhatsApp) who's calling ([callerName]).
+     */
+    fun incomingText(context: Context, video: Boolean, callerName: String?): String = when {
+        callerName == null -> context.getString(if (video) R.string.call_incoming_video else R.string.call_incoming_voice)
+        video -> context.getString(R.string.call_incoming_group_video, callerName)
+        else -> context.getString(R.string.call_incoming_group_voice, callerName)
     }
 
     /** A group call started: a quiet notification to join it. */

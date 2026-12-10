@@ -1,6 +1,7 @@
-//! WhatsApp payments (UPI in India): requests, payments sent, bill splits, and their declines and
-//! cancellations. Estuary can't pay (it isn't a payments app), so they show as text in WhatsApp's
-//! markup, like the business messages in `rich`: "*Payment request* · ₹500.00" and the note.
+//! WhatsApp payments (UPI in India): requests, payments sent, bill splits, reminders, payment
+//! records, and declines and cancellations. Estuary can't pay (it isn't a payments app), so they
+//! show as text in WhatsApp's markup, like the business messages in `rich`: "*Payment request* ·
+//! ₹500.00" and the note.
 
 use whatsapp_rust::prelude::wa;
 
@@ -51,6 +52,39 @@ pub(crate) fn text(message: &wa::Message) -> Option<String> {
     }
     if message.payment_invite_message.is_set() {
         return Some("_Invited you to send and receive payments on WhatsApp_".to_owned());
+    }
+    if let Some(m) = message.payment_reminder_message.as_option() {
+        let description = m
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(ToOwned::to_owned);
+        return Some(card(
+            "Payment reminder",
+            m.amount.as_option().and_then(money),
+            description,
+        ));
+    }
+    // A record of a payment (UPI): who paid whom.
+    if let Some(m) = message.payment_details_message.as_option() {
+        let name = |n: &Option<String>| {
+            n.as_deref()
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .map(ToOwned::to_owned)
+        };
+        let parties = match (name(&m.payer_name), name(&m.payee_name)) {
+            (Some(payer), Some(payee)) => Some(format!("{payer} → {payee}")),
+            (None, Some(payee)) => Some(format!("To {payee}")),
+            (Some(payer), None) => Some(format!("From {payer}")),
+            (None, None) => None,
+        };
+        return Some(card(
+            "Payment",
+            m.amount.as_option().and_then(money),
+            parties,
+        ));
     }
     None
 }

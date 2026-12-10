@@ -271,6 +271,35 @@ impl EstuaryCore {
         .await
     }
 
+    /// Events in every account's chats that haven't ended yet (or started in the last day, when
+    /// they have no end), soonest first.
+    pub async fn upcoming_events(&self) -> Result<Vec<types::ChatEvent>, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+            let now = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or_default();
+            let after = now.saturating_sub(DAY_MS);
+            let networks = shared.accounts.list();
+            let found = futures_util::future::join_all(
+                networks.iter().map(|network| network.upcoming_events(after)),
+            )
+            .await;
+            let mut events: Vec<types::ChatEvent> = found
+                .into_iter()
+                .filter_map(|result| {
+                    result
+                        .inspect_err(|e| tracing::warn!("cannot list events: {e}"))
+                        .ok()
+                })
+                .flatten()
+                .filter(|e| e.event.ends_at_ms.is_none_or(|end| end >= now))
+                .collect();
+            events.sort_by_key(|e| e.event.starts_at_ms.unwrap_or(u64::MAX));
+            Ok(events)
+        })
+        .await
+    }
+
     /// Opens a chat's timeline.
     pub async fn open_timeline(&self, chat: ChatRef) -> Result<Arc<ChatTimeline>, CoreError> {
         let shared = self.shared.clone();
@@ -397,7 +426,8 @@ impl EstuaryCore {
         account_id: String,
         room: NewRoom,
     ) -> Result<ChatSummary, CoreError> {
-        if room.name.trim().is_empty() {
+        // A direct chat is named after the other person.
+        if room.name.trim().is_empty() && !room.is_direct {
             return Err(CoreError::invalid_argument("give it a name"));
         }
         let shared = self.shared.clone();
@@ -1452,8 +1482,8 @@ mod tests {
             user_agent: "estuary-test".into(),
             oauth: OAuthClientConfig {
                 client_name: "Estuary".into(),
-                client_uri: "https://estuary.example.com".into(),
-                redirect_uri: "com.example.estuary:/oauth/callback".into(),
+                client_uri: "https://estuary.devs.surf".into(),
+                redirect_uri: "surf.devs.estuary:/oauth/callback".into(),
                 policy_uri: None,
                 tos_uri: None,
                 logo_uri: None,

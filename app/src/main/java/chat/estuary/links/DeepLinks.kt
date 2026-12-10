@@ -34,8 +34,9 @@ import kotlinx.coroutines.withContext
  * - `estuary://` with any of those after it: `estuary://matrix.to/#/@alice:example.org`,
  *   `estuary://wa.me/91…`, or `estuary://matrix/u/alice:example.org` for a `matrix:` URI.
  *
- * Matrix links go to the first Matrix account; WhatsApp links ask which account when there are
- * several. Links clicked inside Estuary come here too (see [chat.estuary.ui.common.AppLinks]).
+ * Both ask which account opens the link when there are several of its network. Links clicked
+ * inside Estuary come here too (see [chat.estuary.ui.common.AppLinks]), except those in a Matrix
+ * chat, which open from that chat's account.
  */
 object DeepLinks {
 
@@ -54,7 +55,7 @@ object DeepLinks {
         val link = normalize(uri.toString()) ?: return false
         val whatsApp = parseWhatsAppLink(link)
         when {
-            parseMatrixLink(link) != null -> app.appScope.launch { openMatrix(app, link) }
+            parseMatrixLink(link) != null -> app.appScope.launch { openMatrix(app, link, accountId = null) }
             whatsApp != null -> app.appScope.launch { openWhatsApp(app, whatsApp, link, accountId = null) }
             // A WhatsApp link Estuary can't open (a channel, a call link): the browser, not back here.
             isWhatsAppHost(link) -> ExternalLinks.openInBrowser(app, Uri.parse(link))
@@ -76,8 +77,22 @@ object DeepLinks {
         }
     }
 
-    private suspend fun openMatrix(app: EstuaryApplication, link: String) {
-        val account = accountOf(app, NetworkKind.MATRIX) ?: return complain(app, R.string.link_no_matrix_account)
+    /**
+     * Opens Matrix [link] from [accountId], or the only Matrix account (asking which one when
+     * there are several).
+     */
+    suspend fun openMatrix(app: EstuaryApplication, link: String, accountId: String?) {
+        val account = accountId ?: run {
+            val accounts = accountsOf(app, NetworkKind.MATRIX)
+            when (accounts.size) {
+                0 -> return complain(app, R.string.link_no_matrix_account)
+                1 -> accounts.single().id
+                else -> {
+                    _prompt.value = LinkPrompt.PickAccount(NetworkKind.MATRIX, link, accounts, whatsApp = null)
+                    return
+                }
+            }
+        }
         val target = when (val parsed = parseMatrixLink(link)) {
             is MatrixLink.User -> parsed.userId to null
             is MatrixLink.Room -> parsed.address() to null
@@ -106,7 +121,7 @@ object DeepLinks {
             }
             1 -> accounts.single().id
             else -> {
-                _prompt.value = LinkPrompt.PickAccount(link, raw, accounts)
+                _prompt.value = LinkPrompt.PickAccount(NetworkKind.WHATS_APP, raw, accounts, whatsApp = link)
                 return
             }
         }
@@ -147,11 +162,7 @@ object DeepLinks {
         }
     }
 
-    /** The first account of [network], once the core runs (links can start the app). */
-    private suspend fun accountOf(app: EstuaryApplication, network: NetworkKind): String? =
-        accountsOf(app, network).firstOrNull()?.id
-
-    /** The accounts of [network], once the core runs. */
+    /** The accounts of [network], once the core runs (links can start the app). */
     private suspend fun accountsOf(app: EstuaryApplication, network: NetworkKind): List<Account> {
         val running = app.core.state.first { it is CoreState.Running } as CoreState.Running
         return running.accounts.filter { it.network == network }
@@ -164,8 +175,16 @@ object DeepLinks {
 
 /** A question about a link that the main UI asks (DeepLinks.prompt). */
 sealed interface LinkPrompt {
-    /** Which WhatsApp account opens [link] ([raw] as it came). */
-    data class PickAccount(val link: WhatsAppLink, val raw: String, val accounts: List<Account>) : LinkPrompt
+    /**
+     * Which of the [accounts] of [network] opens link [raw]: a Matrix link, or WhatsApp link
+     * [whatsApp] as read from it.
+     */
+    data class PickAccount(
+        val network: NetworkKind,
+        val raw: String,
+        val accounts: List<Account>,
+        val whatsApp: WhatsAppLink?,
+    ) : LinkPrompt
 
     /** A group invite to look at before joining, from [accountId]. */
     data class Invite(val accountId: String, val link: String) : LinkPrompt

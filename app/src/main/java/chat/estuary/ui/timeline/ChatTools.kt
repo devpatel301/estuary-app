@@ -1,5 +1,7 @@
 package chat.estuary.ui.timeline
 
+import chat.estuary.ui.common.SheetDialog
+import chat.estuary.ui.common.AppPopup
 import android.content.Context
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
@@ -26,13 +28,10 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.insert
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -46,6 +45,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,7 +55,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -81,6 +83,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.launch
 import chat.estuary.notifications.ChatTarget
 import chat.estuary.ui.search.snippetText
+import com.mohamedrejeb.richeditor.model.RichTextState
 
 // --- Link previews -------------------------------------------------------------------------------
 
@@ -173,59 +176,37 @@ fun LinkPreviewCard(event: TimelineEvent, chat: ChatRef) {
 
 // --- Formatting toolbar ----------------------------------------------------------------------
 
-/** Wraps the selection (or the cursor) in [before] and [after]. */
-fun TextFieldState.wrapSelection(before: String, after: String = before) {
-    edit {
-        val start = selection.min
-        val end = selection.max
-        insert(end, after)
-        insert(start, before)
-        selection = if (start == end) TextRange(start + before.length) else TextRange(start + before.length, end + before.length)
-    }
-}
-
-/** Starts each selected line (or the cursor's line) with [prefix] (`1. ` numbers count up). */
-fun TextFieldState.prefixLines(prefix: String) {
-    edit {
-        val all = toString()
-        val lineStart = all.lastIndexOf('\n', (selection.min - 1).coerceAtLeast(0)).let { if (it < 0 || selection.min == 0) 0 else it + 1 }
-        var index = lineStart
-        var n = 1
-        var added = 0
-        while (index <= selection.max + added && index <= length) {
-            val text = if (prefix == "1. ") "${n++}. " else prefix
-            insert(index, text)
-            added += text.length
-            val next = toString().indexOf('\n', index)
-            if (next < 0 || next >= selection.max + added) break
-            index = next + 1
-        }
-    }
-}
-
 /**
- * Bold, italic, strikethrough, code, quote and lists over the composer, written the way the
- * network formats: Markdown for Matrix, WhatsApp's own markers there.
+ * Bold, italic, strikethrough, code, code blocks, quotes, lists and links over the composer's
+ * rich text (RichComposer.kt): the selection, or what's typed next. A highlighted button is on
+ * where the cursor is. WhatsApp has no links of its own (they're sent as written).
  */
 @Composable
-fun FormattingBar(state: TextFieldState, whatsApp: Boolean) {
-    data class Format(val label: String, val style: androidx.compose.ui.text.SpanStyle, val apply: () -> Unit)
-    val formats = listOf(
-        Format("B", androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.Bold)) {
-            state.wrapSelection(if (whatsApp) "*" else "**")
+fun FormattingBar(state: RichTextState, whatsApp: Boolean) {
+    var linking by remember { mutableStateOf(false) }
+    data class Format(val label: String, val style: SpanStyle, val description: String, val on: Boolean, val apply: () -> Unit)
+    val formats = listOfNotNull(
+        Format("B", SpanStyle(fontWeight = FontWeight.Bold), stringResource(R.string.format_bold), state.has(TextFormat.Bold)) {
+            state.toggle(TextFormat.Bold)
         },
-        Format("I", androidx.compose.ui.text.SpanStyle(fontStyle = FontStyle.Italic)) {
-            state.wrapSelection(if (whatsApp) "_" else "*")
+        Format("I", SpanStyle(fontStyle = FontStyle.Italic), stringResource(R.string.format_italic), state.has(TextFormat.Italic)) {
+            state.toggle(TextFormat.Italic)
         },
-        Format("S", androidx.compose.ui.text.SpanStyle(textDecoration = TextDecoration.LineThrough)) {
-            state.wrapSelection(if (whatsApp) "~" else "~~")
+        Format("S", SpanStyle(textDecoration = TextDecoration.LineThrough), stringResource(R.string.format_strikethrough), state.has(TextFormat.Strikethrough)) {
+            state.toggle(TextFormat.Strikethrough)
         },
-        Format("</>", androidx.compose.ui.text.SpanStyle(fontFamily = FontFamily.Monospace)) {
-            state.wrapSelection("`")
+        Format("</>", SpanStyle(fontFamily = FontFamily.Monospace), stringResource(R.string.format_code), state.has(TextFormat.Code)) {
+            state.toggle(TextFormat.Code)
         },
-        Format("❝", androidx.compose.ui.text.SpanStyle()) { state.prefixLines("> ") },
-        Format("•", androidx.compose.ui.text.SpanStyle()) { state.prefixLines(if (whatsApp) "* " else "- ") },
-        Format("1.", androidx.compose.ui.text.SpanStyle()) { state.prefixLines("1. ") },
+        Format("{ }", SpanStyle(fontFamily = FontFamily.Monospace), stringResource(R.string.format_code_block), state.has(BlockFormat.CodeBlock)) {
+            state.toggle(BlockFormat.CodeBlock)
+        },
+        Format("❝", SpanStyle(), stringResource(R.string.format_quote), state.has(BlockFormat.Quote)) {
+            state.toggle(BlockFormat.Quote)
+        },
+        Format("•", SpanStyle(), stringResource(R.string.format_bullets), state.isUnorderedList) { state.toggleUnorderedList() },
+        Format("1.", SpanStyle(), stringResource(R.string.format_numbers), state.isOrderedList) { state.toggleOrderedList() },
+        if (whatsApp) null else Format("🔗", SpanStyle(), stringResource(R.string.format_link), state.isLink) { linking = true },
     )
     Row(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -234,8 +215,9 @@ fun FormattingBar(state: TextFieldState, whatsApp: Boolean) {
         formats.forEach { format ->
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                color = if (format.on) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
                 onClick = format.apply,
+                modifier = Modifier.semantics { contentDescription = format.description },
             ) {
                 Text(
                     androidx.compose.ui.text.AnnotatedString(format.label, format.style),
@@ -245,6 +227,57 @@ fun FormattingBar(state: TextFieldState, whatsApp: Boolean) {
             }
         }
     }
+    if (linking) {
+        LinkDialog(
+            selected = state.selection.takeIf { !it.collapsed }?.let { state.annotatedString.text.substring(it.min, it.max) },
+            onDismiss = { linking = false },
+            onAdd = { text, url ->
+                linking = false
+                state.link(text, url)
+            },
+        )
+    }
+}
+
+/** Asks for a link's address (and its text, when nothing is selected). */
+@Composable
+private fun LinkDialog(selected: String?, onDismiss: () -> Unit, onAdd: (String, String) -> Unit) {
+    var text by rememberSaveable { mutableStateOf("") }
+    var url by rememberSaveable { mutableStateOf("https://") }
+    val valid = url.trim().let { it.contains("://") && it.length > it.indexOf("://") + 3 }
+    SheetDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.format_link_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (selected == null) {
+                    androidx.compose.material3.OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        label = { Text(stringResource(R.string.format_link_text)) },
+                        singleLine = true,
+                    )
+                } else {
+                    Text(selected, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                androidx.compose.material3.OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    label = { Text(stringResource(R.string.format_link_url)) },
+                    singleLine = true,
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri,
+                    ),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onAdd(text.trim(), url.trim()) }, enabled = valid) {
+                Text(stringResource(R.string.format_link_add))
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } },
+    )
 }
 
 // --- Search in a chat ------------------------------------------------------------------------
@@ -288,7 +321,7 @@ fun ChatSearchResults(hits: List<MessageSearchHit>?, searching: Boolean, onOpen:
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StickerSheet(accountId: String, load: suspend () -> List<ImagePack>, onDismiss: () -> Unit, onSend: (PackImage) -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    AppPopup(onDismissRequest = onDismiss) {
         StickerGrid(accountId, load, onSend)
     }
 }

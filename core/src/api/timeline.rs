@@ -5,8 +5,8 @@ use futures_util::StreamExt;
 use super::{
     TaskHandle,
     types::{
-        EditVersion, MediaUpload, Member, Mention, PinnedListener, PinnedMessage, TimelineListener,
-        TypingListener,
+        CuteEvent, EditVersion, FormattedText, MediaUpload, Member, Mention, PinnedListener,
+        PinnedMessage, TimelineListener, TypingListener,
     },
 };
 use crate::{error::CoreError, networks::NetworkTimeline, runtime};
@@ -68,6 +68,61 @@ impl ChatTimeline {
         }
         let inner = self.inner.clone();
         runtime::run(async move { inner.send_reply(body, &in_reply_to, mentions).await }).await
+    }
+
+    /// Sends a message as the composer wrote it (see `FormattedText`): with its formatting as
+    /// HTML (Matrix), as an action (`/me`), and as a reply to `in_reply_to` if given. It appears
+    /// immediately as a local echo.
+    pub async fn send_formatted(
+        &self,
+        text: FormattedText,
+        in_reply_to: Option<String>,
+        mentions: Vec<Mention>,
+    ) -> Result<(), CoreError> {
+        check_not_empty(&text)?;
+        let inner = self.inner.clone();
+        runtime::run(async move {
+            inner
+                .send_formatted(text, in_reply_to.as_deref(), mentions)
+                .await
+        })
+        .await
+    }
+
+    /// Replaces the text of the user's message `event_id` with `text` (see `send_formatted`).
+    pub async fn edit_formatted(
+        &self,
+        event_id: String,
+        text: FormattedText,
+        mentions: Vec<Mention>,
+    ) -> Result<(), CoreError> {
+        check_not_empty(&text)?;
+        let inner = self.inner.clone();
+        runtime::run(async move { inner.edit_formatted(&event_id, text, mentions).await }).await
+    }
+
+    /// "Reply privately" (see `send_private_reply`) with `text` as the composer wrote it.
+    pub async fn send_private_reply_formatted(
+        &self,
+        text: FormattedText,
+        mentions: Vec<Mention>,
+        from_chat: String,
+        event_id: String,
+    ) -> Result<(), CoreError> {
+        check_not_empty(&text)?;
+        let inner = self.inner.clone();
+        runtime::run(async move {
+            inner
+                .send_private_reply_formatted(text, mentions, from_chat, event_id)
+                .await
+        })
+        .await
+    }
+
+    /// Sends one of FluffyChat's cute events (`/hug`, `/googly`, `/cuddle`; Matrix).
+    pub async fn send_cute_event(&self, event: CuteEvent) -> Result<(), CoreError> {
+        let inner = self.inner.clone();
+        runtime::run(async move { inner.send_cute_event(event).await }).await
     }
 
     /// Sends a message whose sending failed again.
@@ -150,13 +205,58 @@ impl ChatTimeline {
         runtime::run(async move { inner.end_poll(&poll_id).await }).await
     }
 
-    /// Starts a poll with 2 to 12 answers.
+    /// Adds `answer` to poll `poll_id`, where everyone may (see `PollInfo::can_add_answer`).
+    pub async fn add_poll_answer(&self, poll_id: String, answer: String) -> Result<(), CoreError> {
+        let answer = answer.trim().to_owned();
+        if answer.is_empty() {
+            return Err(CoreError::invalid_argument("the answer is empty"));
+        }
+        let inner = self.inner.clone();
+        runtime::run(async move { inner.add_poll_answer(&poll_id, answer).await }).await
+    }
+
+    /// Sets up an event in the chat (WhatsApp): a name and a start are needed.
+    pub async fn send_event(&self, event: super::types::NewEvent) -> Result<(), CoreError> {
+        let mut event = event;
+        event.name = event.name.trim().to_owned();
+        if event.name.is_empty() {
+            return Err(CoreError::invalid_argument("the event needs a name"));
+        }
+        if event.ends_at_ms.is_some_and(|end| end < event.starts_at_ms) {
+            return Err(CoreError::invalid_argument("the event ends before it starts"));
+        }
+        let trimmed = |text: Option<String>| text.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
+        event.description = trimmed(event.description);
+        event.place = trimmed(event.place);
+        event.join_link = trimmed(event.join_link);
+        let inner = self.inner.clone();
+        runtime::run(async move { inner.send_event(event).await }).await
+    }
+
+    /// Answers event `event_id`: going, maybe, or not.
+    pub async fn respond_to_event(
+        &self,
+        event_id: String,
+        response: super::types::EventResponse,
+    ) -> Result<(), CoreError> {
+        let inner = self.inner.clone();
+        runtime::run(async move { inner.respond_to_event(&event_id, response).await }).await
+    }
+
+    /// Starts a poll with 2 to 12 answers. WhatsApp only: `allow_add_answers`, everyone in the
+    /// chat may add answers; `ends_at_ms`, voting closes then (Unix ms, in the future);
+    /// `anonymous`, voters' names are hidden; `correct_answer`, a quiz with this right answer.
+    #[allow(clippy::too_many_arguments)]
     pub async fn send_poll(
         &self,
         question: String,
         answers: Vec<String>,
         max_selections: u32,
         disclosed: bool,
+        allow_add_answers: bool,
+        ends_at_ms: Option<u64>,
+        anonymous: bool,
+        correct_answer: Option<String>,
     ) -> Result<(), CoreError> {
         let answers: Vec<String> = answers
             .into_iter()
@@ -168,11 +268,29 @@ impl ChatTimeline {
                 "a poll needs a question and 2 to 12 answers",
             ));
         }
-        let max = max_selections.clamp(1, u32::try_from(answers.len()).unwrap_or(1));
+        let correct_answer = correct_answer.map(|a| a.trim().to_owned());
+        if correct_answer.as_ref().is_some_and(|a| !answers.contains(a)) {
+            return Err(CoreError::invalid_argument("the quiz's right answer isn't one of its answers"));
+        }
+        // A quiz has one answer per person.
+        let max = if correct_answer.is_some() {
+            1
+        } else {
+            max_selections.clamp(1, u32::try_from(answers.len()).unwrap_or(1))
+        };
         let inner = self.inner.clone();
         runtime::run(async move {
             inner
-                .send_poll(question.trim().to_owned(), answers, max, disclosed)
+                .send_poll(
+                    question.trim().to_owned(),
+                    answers,
+                    max,
+                    disclosed,
+                    allow_add_answers,
+                    ends_at_ms,
+                    anonymous,
+                    correct_answer,
+                )
                 .await
         })
         .await
@@ -297,4 +415,13 @@ impl ChatTimeline {
             }
         }))
     }
+}
+
+/// Refuses a message with nothing in it.
+fn check_not_empty(text: &FormattedText) -> Result<(), CoreError> {
+    let html_empty = text.html.as_deref().is_none_or(|html| html.trim().is_empty());
+    if text.body.trim().is_empty() && html_empty {
+        return Err(CoreError::invalid_argument("message is empty"));
+    }
+    Ok(())
 }

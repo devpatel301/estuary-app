@@ -1,5 +1,7 @@
 package chat.estuary.ui.timeline
 
+import chat.estuary.ui.common.AppPopup
+import chat.estuary.ui.common.SheetDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -27,7 +29,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
@@ -42,10 +43,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -69,6 +72,7 @@ import chat.estuary.core.ForwardSource
 import chat.estuary.core.InboxQuery
 import chat.estuary.core.MediaUpload
 import chat.estuary.core.Member
+import chat.estuary.core.NetworkKind
 import chat.estuary.core.Mention
 import chat.estuary.core.MessageBody
 import chat.estuary.core.PinnedMessage
@@ -93,6 +97,7 @@ import kotlinx.coroutines.withContext
 /** Unsent composer text per chat (and thread), kept across restarts; shown in the chat list. */
 object Drafts {
     private const val PREFS = "drafts"
+    private const val RICH = "drafts_html"
     private val all = MutableStateFlow<Map<String, String>>(emptyMap())
     private var loaded = false
 
@@ -108,7 +113,20 @@ object Drafts {
         return all.value[key].orEmpty()
     }
 
-    fun set(context: Context, key: String, text: String) {
+    /** The draft's formatting (HTML, see RichComposer.kt), if it's formatted. */
+    fun html(context: Context, key: String): String? =
+        context.getSharedPreferences(RICH, Context.MODE_PRIVATE).getString(key, null)
+
+    /**
+     * Keeps [text] as the draft, with [html] its formatting if it has any. Setting only the text
+     * (e.g. text shared to the chat added to it) drops the formatting kept before.
+     */
+    fun set(context: Context, key: String, text: String, html: String? = null) {
+        val rich = context.getSharedPreferences(RICH, Context.MODE_PRIVATE)
+        val formatting = html?.takeIf { text.isNotBlank() }
+        if (rich.getString(key, null) != formatting) {
+            rich.edit { if (formatting == null) remove(key) else putString(key, formatting) }
+        }
         load(context)
         if (all.value[key].orEmpty() == text) return
         all.value = if (text.isBlank()) all.value - key else all.value + (key to text)
@@ -208,7 +226,7 @@ private fun pinnedText(pinned: PinnedMessage): String {
 
 @Composable
 fun PinnedListDialog(pinned: List<PinnedMessage>, onJump: (String) -> Unit, onUnpin: (String) -> Unit, onDismiss: () -> Unit) {
-    AlertDialog(
+    SheetDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.pinned_all)) },
         text = {
@@ -243,7 +261,7 @@ fun PinnedListDialog(pinned: List<PinnedMessage>, onJump: (String) -> Unit, onUn
 
 @Composable
 fun EditHistoryDialog(versions: List<EditVersion>, onDismiss: () -> Unit) {
-    AlertDialog(
+    SheetDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.message_history)) },
         text = {
@@ -272,7 +290,7 @@ private fun formatDateTime(ms: ULong): String =
 @Composable
 fun SourceDialog(source: String, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    AlertDialog(
+    SheetDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.message_source)) },
         text = {
@@ -316,7 +334,69 @@ fun everyoneMention(query: String, whatsApp: Boolean, isDirect: Boolean): Mentio
     return if (matches) Mention("@$word", "@$word") else null
 }
 
-/** People matching the "@…" being typed, above the composer; [everyone] first if it matches. */
+/**
+ * WhatsApp groups: people from the contacts who aren't in the group, suggested for "@" after the
+ * members (as WhatsApp does); a group admin can add them.
+ */
+class OutsiderMentions(
+    /** Contacts matching the query, but not [members] (who are in the group). */
+    val search: suspend (query: String, members: List<Member>) -> List<Member>,
+    /** Whether the user may add people (a group admin). */
+    val canAdd: Boolean,
+    /** Adds someone to the group; `true` once done. */
+    val add: suspend (Member) -> Boolean,
+)
+
+/** [OutsiderMentions] for a WhatsApp group (`null` elsewhere): the account's contacts. */
+@Composable
+fun rememberOutsiderMentions(chat: ChatRef, isDirect: Boolean, viewModel: TimelineViewModel): OutsiderMentions? {
+    if (chat.network != NetworkKind.WHATS_APP || isDirect) return null
+    val app = LocalContext.current.applicationContext as EstuaryApplication
+    // Whether the user may add people (an admin, or everyone may): asked once per chat.
+    val canAdd by produceState(false, chat) {
+        value = try {
+            app.core.get().chatDetails(chat).can.invite
+        } catch (_: CoreException) {
+            false
+        }
+    }
+    return remember(chat, canAdd) {
+        OutsiderMentions(
+            search = { query, members ->
+                val inGroup = members.flatMap { listOfNotNull(it.userId, it.avatarUrl) }.map(::numberOf).toSet()
+                try {
+                    app.core.get().searchPeople(query)
+                        .filter { it.accountId == chat.accountId && it.network == NetworkKind.WHATS_APP }
+                        .mapNotNull { person ->
+                            // The contact's phone-number JID (what WhatsApp's people search puts there).
+                            val jid = person.avatarUrl?.takeIf { '@' in it } ?: return@mapNotNull null
+                            if (numberOf(jid) in inGroup) null else Member(jid, person.displayName ?: person.address, jid)
+                        }
+                } catch (_: CoreException) {
+                    emptyList()
+                }
+            },
+            canAdd = canAdd,
+            add = { person ->
+                try {
+                    app.core.get().invite(chat, listOf(person.userId))
+                    true
+                } catch (e: CoreException) {
+                    viewModel.notice(e.userMessage())
+                    false
+                }
+            },
+        )
+    }
+}
+
+/** The user part (number) of a WhatsApp JID. */
+private fun numberOf(jid: String) = jid.substringBefore('@').substringBefore(':')
+
+/**
+ * People matching the "@…" being typed, above the composer; [everyone] first if it matches, and
+ * [outsiders] (not in the group) last, marked so, enabled only if [canAddOutsiders].
+ */
 @Composable
 fun MentionSuggestions(
     members: List<Member>,
@@ -324,8 +404,11 @@ fun MentionSuggestions(
     onPick: (Member) -> Unit,
     everyone: Mention? = null,
     onPickEveryone: (Mention) -> Unit = {},
+    outsiders: List<Member> = emptyList(),
+    canAddOutsiders: Boolean = false,
+    onPickOutsider: (Member) -> Unit = {},
 ) {
-    if (members.isEmpty() && everyone == null) return
+    if (members.isEmpty() && everyone == null && outsiders.isEmpty()) return
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -354,23 +437,36 @@ fun MentionSuggestions(
                 }
             }
             items(members, key = { it.userId }) { member ->
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth().clickable { onPick(member) }.padding(horizontal = 12.dp, vertical = 8.dp),
-                ) {
-                    InitialsAvatar(member.name, member.userId, size = 32.dp, avatarUrl = member.avatarUrl, accountId = accountId)
-                    Spacer(Modifier.width(10.dp))
-                    Column {
-                        Text(member.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
-                        Text(
-                            member.userId,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                        )
-                    }
-                }
+                MentionRow(member, member.userId, accountId, enabled = true) { onPick(member) }
             }
+            items(outsiders, key = { "outsider:" + it.userId }) { person ->
+                val note = stringResource(if (canAddOutsiders) R.string.mention_not_in_group_admin else R.string.mention_not_in_group)
+                MentionRow(person, note, accountId, enabled = canAddOutsiders) { onPickOutsider(person) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MentionRow(member: Member, detail: String, accountId: String, enabled: Boolean, onClick: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onClick)
+            .alpha(if (enabled) 1f else 0.5f)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        InitialsAvatar(member.name, member.userId, size = 32.dp, avatarUrl = member.avatarUrl, accountId = accountId)
+        Spacer(Modifier.width(10.dp))
+        Column {
+            Text(member.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+            Text(
+                detail,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
         }
     }
 }
@@ -425,8 +521,8 @@ fun ForwardDialog(onDismiss: () -> Unit, onForward: (targets: List<ChatSummary>,
         }
     }
     val page by chatsFlow.collectAsStateWithLifecycle(initialValue = null)
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+    AppPopup(onDismissRequest = onDismiss) {
+        Box(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp)) {
                 Text(stringResource(R.string.forward_title), style = MaterialTheme.typography.titleLarge)
                 OutlinedTextField(

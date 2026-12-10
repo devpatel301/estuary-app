@@ -347,8 +347,18 @@ own sessions.
   unknown tags; links limited to safe schemes; nothing runs in a WebView). WhatsApp's
   `*bold*` / `_italic_` / `~strike~` / `` `code` `` / ```` ``` ```` / `> quote` markup becomes the
   same safe subset (`networks/whatsapp/markup.rs`, everything else escaped). Plain-text links are
-  clickable. Messages sent to Matrix are written in Markdown (pulldown-cmark). Chat list previews
-  show the formatting too, plus a thumbnail for photos and videos.
+  clickable. The composer is a rich-text (WYSIWYG) editor (compose-rich-editor): bold, italic,
+  strikethrough, code, code blocks, quotes, lists and links show as they're typed (from the
+  formatting bar, the selection menu, or typed Markdown / WhatsApp markers such as `**bold**`,
+  `> `, ```` ``` ````). Formatted messages go to Matrix as HTML with a plain body, unformatted ones
+  as Markdown as before (pulldown-cmark); to WhatsApp as its markers. Drafts keep their
+  formatting. Chat list previews show the formatting too, plus a thumbnail for photos and videos.
+- **Slash commands** (a list appears on "/"; `/help` shows them all): Element's and FluffyChat's,
+  e.g. `/me`, `/shrug`, `/plain`, `/html`, `/spoiler`, `/send`, `/react`, `/invite`, `/kick`,
+  `/ban`, `/op`, `/topic`, `/roomname`, `/nick`, `/myroomnick`, `/join`, `/part`, `/msg`, `/dm`,
+  `/create`, `/ignore`, `/whois`, `/markasdm`, `/hug`, `/discardsession`, `/roomupgrade`,
+  `/clearcache`, `/logout`. WhatsApp has those it can do (groups, people, reactions). Other
+  "/words" are sent as typed.
 - **Reactions** (long-press a message, or tap a reaction to add / take back yours), **reply,
   copy, edit** (own text messages; WhatsApp allows 15 minutes) and **delete for everyone**.
 - **Typing** shows above the composer and is sent while typing. WhatsApp only sends typing to
@@ -369,7 +379,18 @@ own sessions.
 - **Polls:** create (2 to 12 answers, one or several choices; on Matrix also whether votes show
   before the end), vote or change a vote, see results; end your own Matrix polls. WhatsApp votes
   are encrypted with the poll's secret; Estuary decrypts and stores them as they arrive (polls
-  received before this version show without votes).
+  received before this version show without votes). WhatsApp polls can also let everyone add
+  answers (`crates/whatsapp/src/poll_answers.rs` builds those, and the added answers, which carry the stanza label
+  phones expect), close at a set time, hide voters, or be a quiz. Unsent polls are kept as drafts.
+- **Scheduled messages** (hold Send): kept on the device (`scheduled/Scheduled.kt`) and sent by
+  an alarm (exact if the user allows it) through the core, like a notification reply; failed ones
+  are retried a few times, then wait for the user.
+- **WhatsApp events:** phones now send invites to events WhatsApp keeps outside the chat, whose
+  answers aren't messages; Estuary shows them as read-only cards (Add to calendar, Answer in
+  WhatsApp) and lists upcoming ones across chats (Settings › Upcoming events).
+- **Voice messages as text:** decoded to 16 kHz PCM on the phone and given to Android's
+  on-device speech recognizer (`media/Transcriber.kt`, Android 13+); no audio or text leaves the
+  phone.
 
 ### Other features
 
@@ -446,8 +467,9 @@ own sessions.
   runs once typing pauses, off the main thread),
   skin tones by long-press and a default tone in Preferences;
   stickers: Matrix image packs, WhatsApp recent stickers; Matrix custom emoji); Bold, Italic,
-  Strikethrough and Monospace in the menu over selected text; a formatting bar (Markdown /
-  WhatsApp markers) under the field, shown from the attach sheet. Optional: Enter sends;
+  Strikethrough and Monospace in the menu over selected text; a formatting bar (also code
+  blocks, quotes, lists and Matrix links) under the field, shown from the attach sheet. In
+  WhatsApp groups "@" also suggests contacts who aren't in the group (an admin can add them). Optional: Enter sends;
   incognito keyboard (asks keyboards not to learn).
 - **Sending:** share from other apps (and Direct Share; opened for a share, the app starts on the
   chat picker), Gboard GIFs and stickers (GIFs to WhatsApp are converted to looping MP4 on the
@@ -461,6 +483,12 @@ own sessions.
   aren't shown on their own.
 - **WhatsApp payments** (UPI requests, payments sent, split bills, declines) show as text with the
   amount and note; Estuary can't pay.
+- **Stickers and custom emoji:** WhatsApp's animated (Lottie) stickers play (`LottieSticker.kt`,
+  read from the sticker's zip in memory); make a WhatsApp sticker from a photo; favourite
+  stickers (kept on the phone) come first. Matrix image packs (`crates/matrix/src/packs.rs`): the
+  user's own pack and rooms' packs can be managed (Settings › Emoji and sticker packs, chat info),
+  and custom emoji work as reactions (MSC4027, with the shortcode for other clients).
+  Animated GIF and WebP pictures play (coil-gif).
 - **Media:** auto-download per kind (photos, videos, files: never / Wi-Fi only / always), HD by
   default or not, received media copied to the gallery once (optional), first-page previews of
   PDFs, WhatsApp round video notes and looping GIFs, view-once media (opened once where WhatsApp
@@ -715,11 +743,11 @@ store through `rustls-platform-verifier`, which calls into the JVM:
 - **Discovery:** the server name or URL is resolved via `.well-known`; native sliding sync and the
   available sign-in methods (password, OAuth) are detected.
 - **OAuth (Matrix Authentication Service):** Estuary registers dynamically and opens the server's
-  sign-in page in a Custom Tab. The browser redirects to `com.example.estuary:/oauth/callback`,
+  sign-in page in a Custom Tab. The browser redirects to `surf.devs.estuary:/oauth/callback`,
   which `MainActivity` (`singleTask`) hands to the waiting login flow. The client identity is in
-  `core/OAuthClient.kt`. MAS requires the redirect scheme to be the reverse-DNS of `client_uri`;
-  `https://estuary.example.com` is a **placeholder to replace with a domain we control before
-  release**.
+  `core/OAuthClient.kt`: `client_uri` `https://estuary.devs.surf` (since 0.5.0), with the privacy
+  policy and logo on the same host, as MAS requires; MAS also requires the redirect scheme to be
+  the reverse-DNS of `client_uri`'s host.
 - **QR code** (`networks/matrix/qr_login.rs`, MSC4108 and MSC4388 codes, matrix-sdk feature
   `unstable-msc4388`): another signed-in session (Element X: Link new device) shows a QR code,
   Estuary scans it (raw bytes from ZXing's byte segments), shows the two-digit check code to type
@@ -767,8 +795,15 @@ store through `rustls-platform-verifier`, which calls into the JVM:
   of it and lists the fixes. The first: since WhatsApp's server change of 2026-12-07, 0.8.0's
   lookup of a group member it hadn't seen before is refused ("400 bad-request"), which failed the
   whole group send (upstream #2233, fixed by #2234: WhatsApp Web's identity request, and a member
-  the server still refuses is left out instead of failing the send). To add a fix: cherry-pick it
-  onto `estuary-0.8`, push, and move the `rev`s. Once a release has the fixes, drop the section.
+  the server still refuses is left out instead of failing the send). The next two (#2239, #2251,
+  for 0.5.0): that fix looked members up one request each (eight at a time) and never remembered
+  the ones refused, so every message to a big group repeated those lookups, and the refused
+  members' phones asked for retries that slowed the next send again. Now their phone stays on the
+  send list with a pre-key fetch (as WhatsApp Web does), so they get the message the first time
+  (upstream #2248 measured 6–45 s sends drop to under 2 s). Four more for group calls in 0.5.0
+  (#2220, #2221, #2222, #2229: relay tokens in group updates, starting video in a group call,
+  rekey receipts). To add a fix: cherry-pick it onto
+  `estuary-0.8`, push, and move the `rev`s. Once a release has the fixes, drop the section.
 - **TLS:** WhatsApp's WebSocket uses rustls with the compiled-in Mozilla roots (webpki-roots); its
   HTTP (version check, media) goes through reqwest with the Android trust store, like Matrix.
   Both rustls crypto backends are linked, so the core installs aws-lc-rs as the process default.
@@ -863,7 +898,10 @@ Android (exact versions in `gradle/libs.versions.toml`):
 | AndroidX Browser (Custom Tabs) | 1.10.0 | Apache-2.0 |
 | AndroidX Biometric (app lock; 1.1.0 is the latest stable, 1.4.0 is a release candidate) | 1.1.0 | Apache-2.0 |
 | AndroidX Fragment (BiometricPrompt needs a FragmentActivity) | 1.9.1 | Apache-2.0 |
-| Compose BOM | 2026.02.01 | Apache-2.0 |
+| Compose BOM (Compose 1.12.1) | 2026.09.00 | Apache-2.0 |
+| Material 3 (over the BOM's 1.4.0, for the rich-text editor) | 1.5.0-alpha22 | Apache-2.0 |
+| compose-rich-editor (rich-text composer) | 1.2.1 | Apache-2.0 |
+| └ ksoup-html 0.6.0, JetBrains markdown 0.7.9, Compose Material (M2) 1.12 | | Apache-2.0 |
 | kotlinx-coroutines | 1.11.0 | Apache-2.0 |
 | material-color-utilities (MaterialKolor port, themes from a seed color) | 4.0.5 | MIT (upstream Apache-2.0) |
 | CameraX (camera2, lifecycle, view), for the QR scanner | 1.7.0 | Apache-2.0 |
@@ -889,8 +927,8 @@ Assets:
 The font lives in `assets/` rather than `res/font/`: Compose only applies a variable font's weight
 reliably to asset fonts on recent Android versions.
 
-material-color-utilities stays on 4.0.x, the last line built for Kotlin 2.2; 5.x and later need
-Kotlin 2.4.
+material-color-utilities is still on 4.0.x and Coil on 3.3.x, the last lines built for Kotlin 2.2;
+the app is on Kotlin 2.4 now, so they can move up (not done yet).
 
 Compose BOM 2026.11.x (Compose 1.13) needs compileSdk 37.1; install SDK Platform 37.1 before
 bumping it.
@@ -947,8 +985,8 @@ Later:
 - **WhatsApp:** live location, creating events (dated invitations) in groups, broadcast lists, chat lists, sticker packs, usernames,
   your own QR code, linked-devices list, business tools (quick replies, labels, catalogs),
   transcription and translation, proxy.
-- **Matrix:** rich-text composer, slash commands (`/me`, `/shrug`, `/invite`), account management
-  (password, email and phone, deactivate), animated GIF/WebP, widgets.
+- **Matrix:** account management (password, email and phone, deactivate), animated GIF/WebP,
+  widgets.
 - **App-wide:** scheduled messages, app translations, per-chat notification sounds, home-screen
   widgets, Android Auto, Wear OS, accessibility and tablet passes.
 

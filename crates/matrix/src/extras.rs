@@ -415,7 +415,7 @@ pub(super) async fn add_sticker(
 }
 
 #[derive(Deserialize, Default)]
-struct RawPack {
+pub(super) struct RawPack {
     #[serde(default)]
     images: BTreeMap<String, RawImage>,
     #[serde(default)]
@@ -506,7 +506,7 @@ pub(super) async fn image_packs(room: &Room) -> Result<Vec<ImagePack>, CoreError
     Ok(packs)
 }
 
-fn to_pack(id: String, fallback_name: String, raw: RawPack) -> ImagePack {
+pub(super) fn to_pack(id: String, fallback_name: String, raw: RawPack) -> ImagePack {
     let pack_usage = raw.pack.usage;
     let images: Vec<PackImage> = raw
         .images

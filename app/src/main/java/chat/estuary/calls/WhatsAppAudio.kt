@@ -22,9 +22,10 @@ import kotlin.concurrent.thread
 /**
  * The sound of a WhatsApp call in Estuary. The microphone (the voice-call source, with the
  * phone's echo cancelling and noise suppression) goes to the core as 16 kHz mono PCM, 60 ms at a
- * time ([send], little-endian bytes); the core encodes it the way WhatsApp does. The other side's
- * Opus packets ([play]) are decoded by Android's codec and played as a voice call. Each direction
- * runs on its own thread until [stop].
+ * time ([send], little-endian bytes); the core encodes it the way WhatsApp does. With one person,
+ * their Opus packets ([play]) are decoded by Android's codec; in a group call ([group]) the core
+ * decodes and mixes everyone, and the mixed PCM ([playMixed]) is played as it comes. Either way it
+ * plays as a voice call. Each direction runs on its own thread until [stop].
  *
  * Mute sends silence rather than nothing, so the call's packets keep coming (WhatsApp expects a
  * steady stream).
@@ -41,6 +42,9 @@ internal class WhatsAppAudio(private val send: (ByteArray) -> Unit) {
         /** Packets waiting to be played (60 ms each); older ones go when it's more (catching up). */
         private const val MAX_WAITING = 5
 
+        /** Mixed group sound waiting to be played (20 ms each), likewise. */
+        private const val MAX_WAITING_MIXED = 10
+
         /** Whether this phone can decode Opus (Android 10 and later normally can). */
         fun available(): Boolean {
             val codecs = MediaCodecList(MediaCodecList.REGULAR_CODECS)
@@ -52,20 +56,32 @@ internal class WhatsAppAudio(private val send: (ByteArray) -> Unit) {
     @Volatile
     var muted = false
 
+    /** A group call: the sound comes mixed ([playMixed]). Set before [start]. */
+    var group = false
+
     @Volatile
     private var running = true
     private val waiting = LinkedBlockingDeque<ByteArray>()
+    private val mixed = LinkedBlockingDeque<ByteArray>()
     private val threads = mutableListOf<Thread>()
 
     fun start() {
         threads += thread(name = "wa-call-mic") { runCatching { record() }.onFailure { Log.w(TAG, "microphone", it) } }
-        threads += thread(name = "wa-call-speaker") { runCatching { playBack() }.onFailure { Log.w(TAG, "speaker", it) } }
+        threads += thread(name = "wa-call-speaker") {
+            runCatching { if (group) playMixedBack() else playBack() }.onFailure { Log.w(TAG, "speaker", it) }
+        }
     }
 
     /** One packet from the other side. */
     fun play(packet: ByteArray) {
         waiting.offerLast(packet)
         while (waiting.size > MAX_WAITING) waiting.pollFirst()
+    }
+
+    /** Group calls: everyone else's sound, mixed (16 kHz mono PCM, little-endian). */
+    fun playMixed(pcm: ByteArray) {
+        mixed.offerLast(pcm)
+        while (mixed.size > MAX_WAITING_MIXED) mixed.pollFirst()
     }
 
     fun stop() {
@@ -180,10 +196,30 @@ internal class WhatsAppAudio(private val send: (ByteArray) -> Unit) {
         }
     }
 
+    /** Plays a group call's mixed sound as it comes (the core keeps it coming, silent or not). */
+    private fun playMixedBack() {
+        val track = speaker(RATE, stereo = false)
+        try {
+            while (running) {
+                val pcm = try {
+                    mixed.pollFirst(100, TimeUnit.MILLISECONDS)
+                } catch (_: InterruptedException) {
+                    null
+                } ?: continue
+                track.write(pcm, 0, pcm.size, AudioTrack.WRITE_BLOCKING)
+            }
+        } finally {
+            runCatching { track.stop() }
+            track.release()
+        }
+    }
+
     /** A voice-call output at the decoder's rate, playing. */
-    private fun speaker(format: MediaFormat): AudioTrack {
-        val rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-        val stereo = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) == 2
+    private fun speaker(format: MediaFormat): AudioTrack =
+        speaker(format.getInteger(MediaFormat.KEY_SAMPLE_RATE), format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) == 2)
+
+    /** A voice-call output at [rate], playing. */
+    private fun speaker(rate: Int, stereo: Boolean): AudioTrack {
         val mask = if (stereo) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
         val minimum = AudioTrack.getMinBufferSize(rate, mask, AudioFormat.ENCODING_PCM_16BIT)
         return AudioTrack.Builder()

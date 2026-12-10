@@ -1,5 +1,8 @@
 package chat.estuary.ui.chatinfo
 
+import chat.estuary.ui.common.SheetDialog
+import chat.estuary.ui.settings.RoomPackPopup
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -38,7 +41,6 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -135,6 +137,8 @@ fun ChatInfoScreen(chat: ChatRef, nav: ChatInfoNavigation, modifier: Modifier = 
     var editing by remember { mutableStateOf(false) }
     var choosing by remember { mutableStateOf<Choice?>(null) }
     var confirm by remember { mutableStateOf<Confirm?>(null) }
+    var showPack by remember { mutableStateOf(false) }
+    if (showPack) RoomPackPopup(chat) { showPack = false }
     var leavingSpace by remember { mutableStateOf(false) }
     val bubbleHint = stringResource(R.string.bubble_needs_approval)
     val pickAvatar = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -303,6 +307,10 @@ fun ChatInfoScreen(chat: ChatRef, nav: ChatInfoNavigation, modifier: Modifier = 
                         if (!whatsApp && !details.isDirect) {
                             InfoRow(painterIcon = R.drawable.ic_thread, title = stringResource(R.string.threads_title)) { nav.threads(chat) }
                         }
+                        if (!whatsApp) {
+                            // The room's custom emoji and stickers: use them everywhere, or add to them.
+                            InfoRow(painterIcon = R.drawable.ic_sticker, title = stringResource(R.string.packs_room)) { showPack = true }
+                        }
                     }
                 }
             }
@@ -429,7 +437,7 @@ fun ChatInfoScreen(chat: ChatRef, nav: ChatInfoNavigation, modifier: Modifier = 
     }
     confirm?.let { what ->
         var reason by remember { mutableStateOf("") }
-        AlertDialog(
+        SheetDialog(
             onDismissRequest = { confirm = null },
             title = { Text(stringResource(what.title)) },
             text = {
@@ -648,7 +656,7 @@ fun SwitchRow(title: String, subtitle: String?, checked: Boolean, enabled: Boole
 
 @Composable
 fun ChoiceDialog(title: String, options: List<String>, selected: Int, onDismiss: () -> Unit, onPick: (Int) -> Unit) {
-    AlertDialog(
+    SheetDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
@@ -672,7 +680,7 @@ fun ChoiceDialog(title: String, options: List<String>, selected: Int, onDismiss:
 private fun EditDialog(details: ChatDetails, onDismiss: () -> Unit, onSave: (String, String) -> Unit) {
     var name by remember { mutableStateOf(details.name) }
     var topic by remember { mutableStateOf(details.topic.orEmpty()) }
-    AlertDialog(
+    SheetDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.ci_edit)) },
         text = {

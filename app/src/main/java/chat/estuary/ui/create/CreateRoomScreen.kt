@@ -28,6 +28,10 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import chat.estuary.ui.chatinfo.PeoplePicker
+import chat.estuary.core.PersonResult
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -113,7 +117,7 @@ fun CreateRoomScreen(
     var topic by rememberSaveable { mutableStateOf("") }
     var isPublic by rememberSaveable { mutableStateOf(false) }
     var address by rememberSaveable { mutableStateOf("") }
-    var invite by rememberSaveable { mutableStateOf("") }
+    val invite = remember { mutableStateListOf<PersonResult>() }
     val account = accounts.firstOrNull { it.id == accountId } ?: accounts.firstOrNull()
     val matrix = account?.network == NetworkKind.MATRIX
 
@@ -196,15 +200,13 @@ fun CreateRoomScreen(
                         )
                     }
                 }
-                if (!(isSpace && !matrix)) {
-                    OutlinedTextField(
-                        value = invite,
-                        onValueChange = { invite = it },
-                        label = { Text(stringResource(R.string.create_invite)) },
-                        supportingText = {
-                            Text(stringResource(if (matrix) R.string.create_invite_matrix else R.string.create_invite_whatsapp))
-                        },
-                        modifier = Modifier.fillMaxWidth(),
+                if (!(isSpace && !matrix) && account != null) {
+                    Text(stringResource(R.string.create_invite), style = MaterialTheme.typography.titleSmall)
+                    // Picking people as in a chat's "Add people" (search, chips), not typing a list.
+                    PeoplePicker(
+                        accountId = account.id,
+                        network = account.network,
+                        picked = invite,
                     )
                 }
                 state.error?.let {
@@ -222,7 +224,7 @@ fun CreateRoomScreen(
                                 isPublic = matrix && isPublic,
                                 address = address.trim().takeIf { matrix && isPublic && it.isNotEmpty() },
                                 isSpace = isSpace,
-                                invite = invite.split(',', '\n', ';').map { it.trim() }.filter { it.isNotEmpty() },
+                                invite = invite.map { it.address },
                                 parent = parent?.id,
                             ),
                         )

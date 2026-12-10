@@ -1,9 +1,11 @@
-//! Native 1:1 voice and video calls. whatsapp-rust's voip runtime does the signalling, the relays
-//! and the media encryption; the app records and plays the audio, and encodes and decodes video.
-//! The microphone (16 kHz mono PCM from the app) is encoded here with libopus the way WhatsApp's
-//! apps do it: one 60 ms SILK frame per packet, 24 kbit/s. (Android's own encoder makes 20 ms
-//! frames, which WhatsApp receives but doesn't play.) Incoming audio is passed on as it comes:
-//! 60 ms Opus packets, which Android's decoder plays.
+//! Native voice and video calls, with one person or a group. whatsapp-rust's voip runtime does the
+//! signalling, the relays and the media encryption; the app records and plays the audio, and
+//! encodes and decodes video. In a call with one person the microphone (16 kHz mono PCM from the
+//! app) is encoded here with libopus the way WhatsApp's apps do it: one 60 ms SILK frame per
+//! packet, 24 kbit/s. (Android's own encoder makes 20 ms frames, which WhatsApp receives but
+//! doesn't play.) Incoming audio is passed on as it comes: 60 ms Opus packets, which Android's
+//! decoder plays. Group calls are in [`group`]: there the library encodes the microphone the same
+//! way, and decodes and mixes everyone else into one sound.
 //!
 //! Video is H.264 both ways (Annex-B access units; the app's encoder sends upright pictures, so no
 //! rotation is announced). The camera can go on and off during a call: a voice call asks the other
@@ -12,8 +14,11 @@
 //!
 //! Offers ring through [`Network::incoming_calls`](estuary_base::networks::Network): an
 //! `IncomingCall` whose `event_id` is the call id. [`WhatsAppNetwork::ring_end`] says how one
-//! stopped ringing (unless it was answered or declined here). One call at a time; group calls
-//! aren't supported.
+//! stopped ringing (unless it was answered or declined here). One call at a time.
+
+mod group;
+
+pub use group::{Participant, ParticipantState, Roster};
 
 use std::{
     collections::HashMap,
@@ -39,6 +44,7 @@ use whatsapp_rust::{
         REJECT_REASON_BUSY, TERMINATE_REASON_ACCEPTED_ELSEWHERE,
         TERMINATE_REASON_REJECTED_ELSEWHERE,
     },
+    wacore_binary::JidExt,
 };
 
 use whatsapp_rust::voip::audio::{WA_FRAME_SAMPLES, WaOpusEncoder};
@@ -86,6 +92,15 @@ pub trait CallEvents: Send + Sync {
     fn peer_video(&self, on: bool);
     /// Turning our camera on didn't work (the other side didn't take video): it's off again.
     fn camera_refused(&self);
+    /// Group calls: everyone else's sound, mixed (16 kHz mono PCM, usually 20 ms), to play.
+    fn pcm(&self, pcm: Vec<i16>);
+    /// Group calls: who's in the call and who's still being rung, whenever that changes.
+    fn roster(&self, roster: Roster);
+    /// Group calls: one picture from someone's camera or shared screen (`key`: whose, as in the
+    /// roster).
+    fn participant_video(&self, key: String, picture: Picture);
+    /// Group calls: someone reacted (`None`: their reaction went).
+    fn reaction(&self, key: String, emoji: Option<String>);
 }
 
 /// One H.264 access unit from the other side.
@@ -164,6 +179,9 @@ pub(crate) struct Calls {
     ringing: StdMutex<HashMap<String, Arc<WaCall>>>,
     /// Offers, until their call is in its chat (see `call_log`), by call id.
     offered: StdMutex<HashMap<String, Offered>>,
+    /// Group calls offered (their call ids): put in their group when they stop ringing, never
+    /// in the chat of whoever WhatsApp says rang.
+    group_offers: StdMutex<std::collections::HashSet<String>>,
     signals: broadcast::Sender<Signal>,
     offers: broadcast::Sender<IncomingCall>,
     /// A call is going on here.
@@ -173,7 +191,11 @@ pub(crate) struct Calls {
 /// A call offered to the user, to put in its chat once it's over.
 #[derive(Debug, Clone)]
 struct Offered {
+    /// The caller's direct chat, or the group the call is in.
     chat: String,
+    /// Who rang the user.
+    caller: String,
+    is_group: bool,
     video: bool,
     at_ms: i64,
 }
@@ -182,9 +204,9 @@ impl Offered {
     fn entry(self, call_id: &str, outcome: CallOutcome) -> CallEntry {
         CallEntry {
             call_id: call_id.to_owned(),
-            caller: Some(self.chat.clone()),
+            caller: Some(self.caller),
             chat: self.chat,
-            is_group: false,
+            is_group: self.is_group,
             video: self.video,
             outcome,
             duration_secs: None,
@@ -198,7 +220,9 @@ struct LogTo {
     network: Weak<WhatsAppNetwork>,
     call_id: String,
     chat: String,
-    /// The other person when they called; `None` for the user's own call.
+    /// `chat` is a group.
+    is_group: bool,
+    /// Who called when it was someone else; `None` for the user's own call.
     caller: Option<String>,
     video: bool,
     at_ms: i64,
@@ -209,6 +233,7 @@ impl Calls {
         Self {
             ringing: StdMutex::new(HashMap::new()),
             offered: StdMutex::new(HashMap::new()),
+            group_offers: StdMutex::new(std::collections::HashSet::new()),
             signals: broadcast::channel(32).0,
             offers: broadcast::channel(8).0,
             busy: Arc::new(AtomicBool::new(false)),
@@ -257,18 +282,39 @@ impl WhatsAppNetwork {
         match &call.action {
             CallAction::Offer {
                 call_id,
+                call_creator,
                 caller_pn,
                 is_video,
                 group_jid,
                 ..
             } => {
-                // Group calls aren't supported (WhatsApp's own history puts them in the group).
-                if group_jid.is_some() || call.group.is_some() {
-                    return;
-                }
-                let Ok(chat) = self.identity(&call.from, caller_pn.as_ref()).await else {
+                let is_group_call = group_jid.is_some() || call.group.is_some();
+                // A group call rings in its group; one made for a few people (no group) in the
+                // chat with whoever rang.
+                let group = group_jid
+                    .clone()
+                    .or_else(|| call.group.as_ref().and_then(|g| g.group_jid.clone()))
+                    .map(|g| g.to_non_ad().to_string());
+                let caller = if is_group_call {
+                    // Whoever rang us: the device that sent the offer (someone in the call may
+                    // add us), else the call's creator. The creator's phone number only goes
+                    // with the creator.
+                    match call.participant.as_ref().map(Jid::to_non_ad) {
+                        Some(sender) if sender.user != call_creator.user => {
+                            self.identity(&sender, None).await
+                        }
+                        _ => self.identity(call_creator, caller_pn.as_ref()).await,
+                    }
+                } else {
+                    self.identity(&call.from, caller_pn.as_ref()).await
+                };
+                let Ok(caller) = caller else {
                     return;
                 };
+                let chat = group.clone().unwrap_or_else(|| caller.clone());
+                if is_group_call {
+                    locked(&calls.group_offers).insert(call_id.clone());
+                }
                 let at_ms = call
                     .timestamp
                     .map_or_else(|| chrono::Utc::now().timestamp_millis(), |t| t.as_millis());
@@ -276,12 +322,15 @@ impl WhatsAppNetwork {
                     call_id.clone(),
                     Offered {
                         chat: chat.clone(),
+                        caller: caller.clone(),
+                        is_group: group.is_some(),
                         video: *is_video,
                         at_ms,
                     },
                 );
-                // An offer without our key can't be answered here.
-                if call.offline || call.media().is_none() {
+                // An offer without our key can't be answered here (a group call's comes from
+                // its roster's relay instead, once answered).
+                if call.offline || (!is_group_call && call.media().is_none()) {
                     return;
                 }
                 if calls.busy.load(Ordering::SeqCst) {
@@ -289,6 +338,11 @@ impl WhatsAppNetwork {
                     return;
                 }
                 let name = self.name_of(&chat).await;
+                let caller_name = if chat == caller {
+                    name.clone()
+                } else {
+                    self.name_of(&caller).await
+                };
                 locked(&calls.ringing).insert(call_id.clone(), Arc::new(call.clone()));
                 let now = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0);
                 let _ = calls.offers.send(IncomingCall {
@@ -297,11 +351,11 @@ impl WhatsAppNetwork {
                         network: NetworkKind::WhatsApp,
                         id: chat.clone(),
                     },
-                    chat_name: name.clone(),
-                    chat_avatar: Some(chat.clone()),
-                    is_direct: true,
-                    caller_id: chat,
-                    caller_name: Some(name),
+                    chat_name: name,
+                    chat_avatar: Some(chat),
+                    is_direct: group.is_none(),
+                    caller_id: caller,
+                    caller_name: Some(caller_name),
                     event_id: call_id.clone(),
                     ring: true,
                     video: *is_video,
@@ -360,12 +414,17 @@ impl WhatsAppNetwork {
             Some(false) => CallOutcome::Declined,
         };
         let offered = locked(&self.calls.offered).remove(call_id);
+        let group_call = locked(&self.calls.group_offers).remove(call_id);
         let offered = match offered {
             Some(offered) => offered,
-            // Never seen ringing (it came while offline): the caller from the event.
+            // Never seen ringing (it came while offline): the caller from the event. A group
+            // call is in its group already (or WhatsApp's own call history brings it).
+            None if group_call || !(from.is_pn() || from.is_lid()) => return,
             None => match self.identity(from, None).await {
                 Ok(chat) => Offered {
+                    caller: chat.clone(),
                     chat,
+                    is_group: false,
                     video: false,
                     at_ms,
                 },
@@ -426,8 +485,8 @@ impl WhatsAppNetwork {
         }
     }
 
-    /// Calls the person of the direct chat `chat_id`; `video`: a video call (the app sends its
-    /// camera from the start).
+    /// Calls the person of the direct chat `chat_id`, or the members of the group `chat_id`;
+    /// `video`: a video call (the app sends its camera from the start).
     pub async fn start_call(
         &self,
         chat_id: &str,
@@ -438,8 +497,11 @@ impl WhatsAppNetwork {
         let peer: Jid = chat_id
             .parse()
             .map_err(|e| CoreError::invalid_argument(format!("not a WhatsApp id: {e}")))?;
+        if peer.is_group() {
+            return self.start_group_call(&client, peer, video, events).await;
+        }
         if !(peer.is_pn() || peer.is_lid()) {
-            return Err(CoreError::unsupported("only people can be called"));
+            return Err(CoreError::unsupported("only people and groups can be called"));
         }
         let encoder = new_encoder()?;
         self.calls.claim()?;
@@ -467,6 +529,7 @@ impl WhatsAppNetwork {
             network: self.me.clone(),
             call_id: handle.call_id().to_owned(),
             chat: chat_id.to_owned(),
+            is_group: false,
             caller: None,
             video,
             at_ms: chrono::Utc::now().timestamp_millis(),
@@ -475,10 +538,11 @@ impl WhatsAppNetwork {
             Setup {
                 handle,
                 log,
-                encoder,
-                send,
+                mic: Mic::opus(encoder, send),
                 camera,
                 camera_on: video,
+                video_attached: video,
+                group: false,
                 events,
                 busy: self.calls.busy.clone(),
                 outgoing: true,
@@ -501,6 +565,11 @@ impl WhatsAppNetwork {
         let offer = locked(&self.calls.ringing)
             .remove(call_id)
             .ok_or_else(|| CoreError::not_found("the call is over"))?;
+        if offer.group.is_some() {
+            return self
+                .answer_group_call(&client, offer, call_id, video, events)
+                .await;
+        }
         let encoder = new_encoder()?;
         self.calls.claim()?;
         let signals = self.calls.signals.subscribe();
@@ -530,7 +599,8 @@ impl WhatsAppNetwork {
             network: self.me.clone(),
             call_id: call_id.to_owned(),
             chat: offered.as_ref().map_or_else(String::new, |o| o.chat.clone()),
-            caller: offered.as_ref().map(|o| o.chat.clone()),
+            is_group: false,
+            caller: offered.as_ref().map(|o| o.caller.clone()),
             video: offered.as_ref().is_some_and(|o| o.video),
             at_ms: offered.map_or_else(|| chrono::Utc::now().timestamp_millis(), |o| o.at_ms),
         };
@@ -538,10 +608,11 @@ impl WhatsAppNetwork {
             Setup {
                 handle,
                 log,
-                encoder,
-                send,
+                mic: Mic::opus(encoder, send),
                 camera,
                 camera_on: offered_video && video,
+                video_attached: offered_video,
+                group: false,
                 events,
                 busy: self.calls.busy.clone(),
                 outgoing: false,
@@ -566,6 +637,7 @@ impl WhatsAppNetwork {
             .reject(&offer)
             .await
             .map_err(|e| CoreError::network(format!("cannot decline the call: {e}")))?;
+        locked(&self.calls.group_offers).remove(call_id);
         let offered = locked(&self.calls.offered).remove(call_id);
         if let Some(offered) = offered {
             self.log_call(offered.entry(call_id, CallOutcome::Declined))
@@ -634,14 +706,48 @@ impl VideoIo {
     }
 }
 
+/// Where the microphone goes.
+enum Mic {
+    /// A call with one person: encoded here (see the module's notes), with samples waiting for a
+    /// whole packet.
+    Opus {
+        send: async_channel::Sender<Bytes>,
+        encoder: StdMutex<(WaOpusEncoder, Vec<i16>)>,
+    },
+    /// A group call: 60 ms of PCM at a time for the library, which encodes it the same way; with
+    /// samples waiting for a whole frame.
+    Pcm {
+        send: async_channel::Sender<Vec<i16>>,
+        pending: StdMutex<Vec<i16>>,
+    },
+}
+
+impl Mic {
+    fn opus(encoder: WaOpusEncoder, send: async_channel::Sender<Bytes>) -> Self {
+        Self::Opus {
+            send,
+            encoder: StdMutex::new((encoder, Vec::with_capacity(WA_FRAME_SAMPLES * 2))),
+        }
+    }
+
+    fn pcm(send: async_channel::Sender<Vec<i16>>) -> Self {
+        Self::Pcm {
+            send,
+            pending: StdMutex::new(Vec::with_capacity(WA_FRAME_SAMPLES * 2)),
+        }
+    }
+}
+
 /// What a call starts with.
 struct Setup {
     handle: CallHandle,
     log: LogTo,
-    encoder: WaOpusEncoder,
-    send: async_channel::Sender<Bytes>,
+    mic: Mic,
     camera: VideoIo,
     camera_on: bool,
+    /// The call was set up with video (its pictures come).
+    video_attached: bool,
+    group: bool,
     events: Arc<dyn CallEvents>,
     busy: Arc<AtomicBool>,
     outgoing: bool,
@@ -651,9 +757,7 @@ struct Setup {
 pub struct NativeCall {
     handle: CallHandle,
     log: LogTo,
-    send: async_channel::Sender<Bytes>,
-    /// The microphone's encoder, and samples waiting for a whole packet.
-    encoder: StdMutex<(WaOpusEncoder, Vec<i16>)>,
+    mic: Mic,
     /// Audio goes out (the other side answered).
     live: AtomicBool,
     /// Packets handed to the call (for the log).
@@ -661,16 +765,52 @@ pub struct NativeCall {
     camera: VideoIo,
     /// The user wants the camera on.
     camera_on: AtomicBool,
+    /// Our video is the shared screen (group calls mark it as such).
+    screen_on: AtomicBool,
+    /// The group was told we share the screen.
+    screen_told: AtomicBool,
+    /// The call has video endpoints (the other side's pictures can come).
+    video_attached: AtomicBool,
     /// One camera change at a time (they wait for signalling).
     camera_change: tokio::sync::Mutex<()>,
     /// Pictures handed to the call (for the log).
     pictures_sent: std::sync::atomic::AtomicU64,
+    /// A group call (see [`group`]).
+    group: bool,
+    /// Group calls: the user muted the microphone (the others are told).
+    muted: AtomicBool,
+    /// One mute change at a time, so the last one wins.
+    mute_change: tokio::sync::Mutex<()>,
     events: Arc<dyn CallEvents>,
     hang_up: Notify,
     busy: Arc<AtomicBool>,
 }
 
 impl NativeCall {
+    fn new(setup: Setup) -> Arc<Self> {
+        Arc::new(Self {
+            handle: setup.handle,
+            log: setup.log,
+            mic: setup.mic,
+            live: AtomicBool::new(!setup.outgoing || setup.group),
+            sent: std::sync::atomic::AtomicU64::new(0),
+            camera: setup.camera,
+            camera_on: AtomicBool::new(setup.camera_on),
+            screen_on: AtomicBool::new(false),
+            screen_told: AtomicBool::new(false),
+            video_attached: AtomicBool::new(setup.video_attached),
+            camera_change: tokio::sync::Mutex::new(()),
+            pictures_sent: std::sync::atomic::AtomicU64::new(0),
+            group: setup.group,
+            muted: AtomicBool::new(false),
+            mute_change: tokio::sync::Mutex::new(()),
+            events: setup.events,
+            hang_up: Notify::new(),
+            busy: setup.busy,
+        })
+    }
+
+    /// A call with one person, followed until it ends.
     fn run(
         setup: Setup,
         play: async_channel::Receiver<EncodedAudioFrame>,
@@ -678,23 +818,14 @@ impl NativeCall {
         signals: broadcast::Receiver<Signal>,
     ) -> Arc<Self> {
         let outgoing = setup.outgoing;
-        let call = Arc::new(Self {
-            handle: setup.handle,
-            log: setup.log,
-            send: setup.send,
-            encoder: StdMutex::new((setup.encoder, Vec::with_capacity(WA_FRAME_SAMPLES * 2))),
-            live: AtomicBool::new(!outgoing),
-            sent: std::sync::atomic::AtomicU64::new(0),
-            camera: setup.camera,
-            camera_on: AtomicBool::new(setup.camera_on),
-            camera_change: tokio::sync::Mutex::new(()),
-            pictures_sent: std::sync::atomic::AtomicU64::new(0),
-            events: setup.events,
-            hang_up: Notify::new(),
-            busy: setup.busy,
-        });
+        let call = Self::new(setup);
         estuary_base::runtime::handle().spawn(call.clone().drive(play, pictures, signals, outgoing));
         call
+    }
+
+    /// Whether it's a group call.
+    pub fn is_group(&self) -> bool {
+        self.group
     }
 
     /// One picture from our camera: an H.264 access unit (Annex-B; keyframes with their SPS and
@@ -722,60 +853,110 @@ impl NativeCall {
     }
 
     /// Turns our camera on or off. On: the call becomes a video call if it wasn't (the other
-    /// side's app switches; if it doesn't, the listener hears `camera_refused`).
+    /// side's app switches; if it doesn't, the listener hears `camera_refused`). In a group call
+    /// only a video call's cameras can go on.
     pub fn set_camera(self: &Arc<Self>, on: bool) {
+        self.set_video(on, false);
+    }
+
+    /// Shares the screen (its pictures come through [`Self::send_video`] like the camera's) or
+    /// stops it, turning our video off. A group is told the video is a shared screen; a call
+    /// with one person just gets the pictures (WhatsApp marks a shared screen only in groups).
+    pub fn set_screen_share(self: &Arc<Self>, on: bool) {
+        self.set_video(on, true);
+    }
+
+    /// Our video on or off; `screen`: it's the shared screen.
+    fn set_video(self: &Arc<Self>, on: bool, screen: bool) {
+        let screen = on && screen && self.group;
         self.camera_on.store(on, Ordering::SeqCst);
+        self.screen_on.store(screen, Ordering::SeqCst);
         let call = self.clone();
         estuary_base::runtime::handle().spawn(async move {
             let _change = call.camera_change.lock().await;
             // Changed again meanwhile: that change follows.
-            if call.camera_on.load(Ordering::SeqCst) != on {
+            if call.camera_on.load(Ordering::SeqCst) != on
+                || call.screen_on.load(Ordering::SeqCst) != screen
+            {
                 return;
             }
             let call_id = call.handle.call_id().to_owned();
             if !on {
+                call.tell_screen(false).await;
                 if let Err(e) = call.handle.stop_video().await {
                     warn!("WhatsApp call {call_id}: cannot stop the camera: {e}");
                 }
                 return;
             }
-            // Already sending (the screen instead of the camera, or the camera again).
-            if call.handle.video_states().map(|(ours, _)| ours) == Some(VideoState::Enabled) {
+            // Already sending (the screen instead of the camera, or the camera again) or not.
+            if call.handle.video_states().map(|(ours, _)| ours) != Some(VideoState::Enabled)
+                && !call.video_on(&call_id).await
+            {
                 return;
             }
-            call.camera.drain();
-            let (source, sink) = call.camera.endpoints();
-            // Back on in a video call; else the call switches to video.
-            let upgrade = match call.handle.resume_video(source, sink).await {
-                Ok(()) => false,
-                Err(resume) => {
-                    let (source, sink) = call.camera.endpoints();
-                    match call.handle.start_video(source, sink).await {
-                        Ok(()) => true,
-                        Err(e) => {
-                            warn!("WhatsApp call {call_id}: cannot turn the camera on: {resume}; {e}");
-                            call.camera_on.store(false, Ordering::SeqCst);
-                            call.events.camera_refused();
-                            return;
-                        }
+            call.tell_screen(screen).await;
+        });
+    }
+
+    /// Turns our video direction on (under `camera_change`). `false` when it can't be: it's off
+    /// again, and the listener heard `camera_refused`.
+    async fn video_on(self: &Arc<Self>, call_id: &str) -> bool {
+        self.camera.drain();
+        let (source, sink) = self.camera.endpoints();
+        // Back on in a video call; else the call switches to video (a group call can't).
+        let upgrade = match self.handle.resume_video(source, sink).await {
+            Ok(()) => false,
+            Err(resume) => {
+                let (source, sink) = self.camera.endpoints();
+                match self.handle.start_video(source, sink).await {
+                    Ok(()) => !self.group,
+                    Err(e) => {
+                        warn!("WhatsApp call {call_id}: cannot turn the camera on: {resume}; {e}");
+                        self.camera_on.store(false, Ordering::SeqCst);
+                        self.screen_on.store(false, Ordering::SeqCst);
+                        self.events.camera_refused();
+                        return false;
                     }
                 }
-            };
-            info!("WhatsApp call {call_id}: camera on (switching to video: {upgrade})");
-            if upgrade {
-                // Unanswered, the library stops our video after its timeout, silently.
-                let call = call.clone();
-                estuary_base::runtime::handle().spawn(async move {
-                    tokio::time::sleep(VIDEO_UPGRADE_TIMEOUT + Duration::from_secs(1)).await;
-                    let ours = call.handle.video_states().map(|(ours, _)| ours);
-                    if call.camera_on.load(Ordering::SeqCst) && ours != Some(VideoState::Enabled) {
-                        info!("WhatsApp call {call_id}: switching to video not taken ({ours:?})");
-                        call.camera_on.store(false, Ordering::SeqCst);
-                        call.events.camera_refused();
-                    }
-                });
             }
-        });
+        };
+        self.video_attached.store(true, Ordering::SeqCst);
+        info!("WhatsApp call {call_id}: camera on (switching to video: {upgrade})");
+        if upgrade {
+            // Unanswered, the library stops our video after its timeout, silently.
+            let call = self.clone();
+            let call_id = call_id.to_owned();
+            estuary_base::runtime::handle().spawn(async move {
+                tokio::time::sleep(VIDEO_UPGRADE_TIMEOUT + Duration::from_secs(1)).await;
+                let ours = call.handle.video_states().map(|(ours, _)| ours);
+                if call.camera_on.load(Ordering::SeqCst) && ours != Some(VideoState::Enabled) {
+                    info!("WhatsApp call {call_id}: switching to video not taken ({ours:?})");
+                    call.camera_on.store(false, Ordering::SeqCst);
+                    call.events.camera_refused();
+                }
+            });
+        }
+        true
+    }
+
+    /// Tells a group whether our video is the shared screen (once per change; nothing for a call
+    /// with one person).
+    async fn tell_screen(&self, screen: bool) {
+        if !self.group || self.screen_told.load(Ordering::SeqCst) == screen {
+            return;
+        }
+        let told = if screen {
+            self.handle.start_screen_share(None).await
+        } else {
+            self.handle.stop_screen_share().await
+        };
+        match told {
+            Ok(()) => self.screen_told.store(screen, Ordering::SeqCst),
+            Err(e) => warn!(
+                "WhatsApp call {}: cannot tell the group about the shared screen: {e}",
+                self.handle.call_id()
+            ),
+        }
     }
 
     /// The other side asked to switch to video: their pictures come, our camera stays as it is.
@@ -798,7 +979,21 @@ impl NativeCall {
     /// Microphone audio: 16 kHz mono 16-bit PCM, any length (encoded once 60 ms are in). Dropped
     /// until the other side answers, and when the network can't keep up.
     pub fn send_audio(&self, pcm: &[i16]) {
-        let mut encoder = locked(&self.encoder);
+        let (send, encoder) = match &self.mic {
+            Mic::Opus { send, encoder } => (send, encoder),
+            Mic::Pcm { send, pending } => {
+                let mut pending = locked(pending);
+                pending.extend_from_slice(pcm);
+                while pending.len() >= WA_FRAME_SAMPLES {
+                    let frame: Vec<i16> = pending.drain(..WA_FRAME_SAMPLES).collect();
+                    if send.try_send(frame).is_ok() {
+                        self.sent.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                return;
+            }
+        };
+        let mut encoder = locked(encoder);
         let (opus, pending) = &mut *encoder;
         if !self.live.load(Ordering::Relaxed) {
             pending.clear();
@@ -816,7 +1011,7 @@ impl NativeCall {
                 }
             };
             let (len, toc) = (packet.len(), packet.first().copied().unwrap_or(0));
-            if self.send.try_send(Bytes::from(packet)).is_ok()
+            if send.try_send(Bytes::from(packet)).is_ok()
                 && self.sent.fetch_add(1, Ordering::Relaxed) < 3
             {
                 debug!("WhatsApp call: packet out: {len} bytes, TOC {toc:#04x}");
@@ -996,6 +1191,18 @@ impl NativeCall {
                 }
             }
         };
+        self.finish(reason, by_them, connected_at).await;
+    }
+
+    /// The call is over: tells the others unless they ended it, frees the line, tells the app,
+    /// and puts the call in its chat.
+    async fn finish(
+        &self,
+        reason: Option<CallEnd>,
+        by_them: bool,
+        connected_at: Option<std::time::Instant>,
+    ) {
+        let call_id = self.handle.call_id();
         self.live.store(false, Ordering::Relaxed);
         self.camera_on.store(false, Ordering::SeqCst);
         if by_them {
@@ -1006,7 +1213,7 @@ impl NativeCall {
         }
         self.busy.store(false, Ordering::SeqCst);
         info!("WhatsApp call {call_id} ended ({reason:?})");
-        events.state(CallStatus::Ended { reason });
+        self.events.state(CallStatus::Ended { reason });
         // In its chat.
         let outcome = match (connected_at, reason) {
             (Some(_), _) => CallOutcome::Answered,
@@ -1021,7 +1228,7 @@ impl NativeCall {
                 .log_call(CallEntry {
                     call_id: self.log.call_id.clone(),
                     chat: self.log.chat.clone(),
-                    is_group: false,
+                    is_group: self.log.is_group,
                     caller: self.log.caller.clone(),
                     video: self.log.video,
                     outcome,

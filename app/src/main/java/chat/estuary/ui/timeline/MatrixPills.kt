@@ -157,7 +157,7 @@ fun pillFor(source: PillSource, known: MatrixReference?, chat: ChatRef?, texts: 
             val label = if (excerpt != null) texts.withExcerpt.format(base, excerpt) else base
             val senderId = known?.senderId
             if (sameRoom && senderId != null) {
-                Pill(PillLink.Matrix(link), label, sender ?: label, senderId, known?.senderAvatarUrl)
+                Pill(PillLink.Matrix(link), label, sender ?: label, senderId, known.senderAvatarUrl)
             } else {
                 Pill(PillLink.Matrix(link), label, roomName ?: label, known?.roomId ?: link.room, known?.avatarUrl)
             }

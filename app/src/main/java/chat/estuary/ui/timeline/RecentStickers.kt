@@ -1,6 +1,26 @@
 package chat.estuary.ui.timeline
 
+import android.content.Context
+import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.ui.text.style.TextAlign
+import androidx.core.content.edit
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -46,10 +66,55 @@ import kotlinx.coroutines.withContext
 /** Sends one of WhatsApp's recent stickers (see [RecentStickerGrid]). */
 typealias SendRecentSticker = (RecentSticker) -> Unit
 
-/** WhatsApp: the stickers sent or received recently, newest first; tapping one sends it. */
+/**
+ * The user's favourite stickers (by account): kept on this phone, shown first in the sticker tab.
+ * Long-pressing a sticker there adds or removes it.
+ */
+object StickerFavorites {
+    private const val PREFS = "sticker_favorites"
+    private val all = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
+    private var loaded = false
+
+    fun flow(context: Context): StateFlow<Map<String, Set<String>>> {
+        load(context)
+        return all.asStateFlow()
+    }
+
+    @Synchronized
+    fun toggle(context: Context, accountId: String, source: String) {
+        load(context)
+        val mine = all.value[accountId].orEmpty()
+        val now = if (source in mine) mine - source else mine + source
+        all.value = all.value + (accountId to now)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { putStringSet(accountId, now) }
+    }
+
+    @Synchronized
+    private fun load(context: Context) {
+        if (loaded) return
+        loaded = true
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        all.value = prefs.all.mapNotNull { (k, v) ->
+            (v as? Set<*>)?.filterIsInstance<String>()?.toSet()?.let { k to it }
+        }.toMap()
+    }
+}
+
+/**
+ * WhatsApp: favourite stickers, then the ones sent or received recently, newest first; tapping
+ * one sends it, long-pressing makes it a favourite (or not). [onMake] turns a photo into a
+ * sticker and sends it.
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun RecentStickerGrid(accountId: String, onSend: SendRecentSticker) {
-    val app = LocalContext.current.applicationContext as EstuaryApplication
+fun RecentStickerGrid(accountId: String, onSend: SendRecentSticker, onMake: ((Uri) -> Unit)? = null) {
+    val context = LocalContext.current
+    val app = context.applicationContext as EstuaryApplication
+    val favorites by StickerFavorites.flow(context).collectAsStateWithLifecycle()
+    val mine = favorites[accountId].orEmpty()
+    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) onMake?.invoke(uri)
+    }
     var stickers by remember(accountId) { mutableStateOf<List<RecentSticker>?>(null) }
     var failed by remember(accountId) { mutableStateOf<String?>(null) }
     LaunchedEffect(accountId) {
@@ -60,10 +125,11 @@ fun RecentStickerGrid(accountId: String, onSend: SendRecentSticker) {
             emptyList()
         }
     }
-    val list = stickers
+    // Favourites first, then the rest as they were.
+    val list = stickers?.sortedByDescending { it.source in mine }
     when {
         list == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-        list.isEmpty() -> Text(
+        list.isEmpty() && onMake == null -> Text(
             failed ?: stringResource(R.string.stickers_recent_none),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(24.dp),
@@ -73,6 +139,39 @@ fun RecentStickerGrid(accountId: String, onSend: SendRecentSticker) {
             contentPadding = PaddingValues(8.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
+            if (onMake != null) {
+                item(key = "make") {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .padding(4.dp)
+                            .aspectRatio(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .clickable {
+                                pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            },
+                    ) {
+                        Icon(Icons.Default.Add, null, tint = MaterialTheme.colorScheme.primary)
+                        Text(
+                            stringResource(R.string.sticker_make),
+                            style = MaterialTheme.typography.labelSmall,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                        )
+                    }
+                }
+            }
+            if (list.isEmpty()) {
+                item(key = "none", span = { GridItemSpan(maxLineSpan) }) {
+                    Text(
+                        failed ?: stringResource(R.string.stickers_recent_none),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                }
+            }
             items(list, key = { it.source }) { sticker ->
                 val handle = rememberMedia(accountId, sticker.source)
                 Box(
@@ -81,7 +180,18 @@ fun RecentStickerGrid(accountId: String, onSend: SendRecentSticker) {
                         .padding(4.dp)
                         .aspectRatio(1f)
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable { onSend(sticker) },
+                        .combinedClickable(
+                            onClick = { onSend(sticker) },
+                            onLongClick = {
+                                val adding = sticker.source !in mine
+                                StickerFavorites.toggle(context, accountId, sticker.source)
+                                Toast.makeText(
+                                    context,
+                                    if (adding) R.string.sticker_favorite_added else R.string.sticker_favorite_removed,
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            },
+                        ),
                 ) {
                     val file = handle?.file
                     when {
@@ -97,6 +207,14 @@ fun RecentStickerGrid(accountId: String, onSend: SendRecentSticker) {
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         else -> CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    }
+                    if (sticker.source in mine) {
+                        Icon(
+                            Icons.Default.Star,
+                            contentDescription = stringResource(R.string.sticker_favorite),
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.align(Alignment.TopEnd).size(16.dp),
+                        )
                     }
                 }
             }

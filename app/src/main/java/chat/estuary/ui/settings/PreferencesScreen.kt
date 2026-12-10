@@ -1,7 +1,9 @@
 package chat.estuary.ui.settings
 
+import chat.estuary.ui.common.SheetDialog
 import chat.estuary.prefs.SwipeAction
-import chat.estuary.prefs.WhatsAppCallMode
+import chat.estuary.prefs.WhatsAppCallOption
+import chat.estuary.prefs.whatsAppCallsInEstuary
 import chat.estuary.ui.inbox.swipeActionLabel
 import chat.estuary.ui.timeline.EmojiPickerDialog
 import android.content.Intent
@@ -27,12 +29,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -226,6 +228,12 @@ private fun ChatRows(prefs: AppPrefs, store: AppPrefsStore) {
         onChange = { on -> store.update { it.copy(showRoomEvents = on) } },
     )
     SwitchRow(
+        title = stringResource(R.string.prefs_unsupported),
+        summary = stringResource(R.string.prefs_unsupported_summary),
+        checked = prefs.showUnsupported,
+        onChange = { on -> store.update { it.copy(showUnsupported = on) } },
+    )
+    SwitchRow(
         title = stringResource(R.string.prefs_large_emoji),
         summary = stringResource(R.string.prefs_large_emoji_summary),
         checked = prefs.largeEmoji,
@@ -318,38 +326,35 @@ private fun CallRows(prefs: AppPrefs, store: AppPrefsStore) {
         checked = prefs.matrixCalls,
         onChange = { on -> store.update { it.copy(matrixCalls = on) } },
     )
-    val inEstuary = prefs.whatsAppCalls == WhatsAppCallMode.Estuary
+    val inEstuary = prefs.whatsAppCallsInEstuary
     if (prefs.matrixCalls || inEstuary) FullScreenCallsRow()
     // Calls in Estuary are a risk WhatsApp may act on: said once, before they're turned on.
-    var confirmEstuary by remember { mutableStateOf(false) }
-    ChoiceRow(
-        title = stringResource(R.string.prefs_whatsapp_calls),
-        summary = stringResource(
-            when (prefs.whatsAppCalls) {
-                WhatsAppCallMode.WhatsApp -> R.string.prefs_whatsapp_calls_summary_whatsapp
-                WhatsAppCallMode.Phone -> R.string.prefs_whatsapp_calls_summary_phone
-                WhatsAppCallMode.Estuary -> R.string.prefs_whatsapp_calls_summary_estuary
-            },
-        ),
-        options = WhatsAppCallMode.entries,
-        selected = prefs.whatsAppCalls,
-        label = {
-            stringResource(
-                when (it) {
-                    WhatsAppCallMode.WhatsApp -> R.string.prefs_whatsapp_calls_whatsapp
-                    WhatsAppCallMode.Phone -> R.string.prefs_whatsapp_calls_phone
-                    WhatsAppCallMode.Estuary -> R.string.prefs_whatsapp_calls_estuary
-                },
-            )
-        },
-        onSelect = { mode ->
-            if (mode == WhatsAppCallMode.Estuary && !inEstuary) {
-                confirmEstuary = true
-            } else {
-                store.update { it.copy(whatsAppCalls = mode) }
-            }
-        },
+    var confirmEstuary by remember { mutableStateOf<WhatsAppCallOption?>(null) }
+    ListItem(
+        headlineContent = { Text(stringResource(R.string.prefs_whatsapp_call_button)) },
+        supportingContent = { Text(stringResource(R.string.prefs_whatsapp_call_button_summary)) },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     )
+    val options = prefs.whatsAppCallOptions
+    WhatsAppCallOption.entries.forEach { option ->
+        val on = option in options
+        // One at least: the button has to do something.
+        val canChange = !on || options.size > 1
+        ListItem(
+            headlineContent = { Text(stringResource(whatsAppCallOptionLabel(option))) },
+            supportingContent = whatsAppCallOptionSummary(option)?.let { { Text(stringResource(it)) } },
+            leadingContent = { Checkbox(checked = on, onCheckedChange = null, enabled = canChange) },
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            modifier = Modifier.toggleable(value = on, enabled = canChange, role = Role.Checkbox) { checked ->
+                val estuary = option == WhatsAppCallOption.Voice || option == WhatsAppCallOption.Video
+                if (checked && estuary && !inEstuary) {
+                    confirmEstuary = option
+                } else {
+                    store.update { it.copy(whatsAppCallOptions = if (checked) it.whatsAppCallOptions + option else it.whatsAppCallOptions - option) }
+                }
+            },
+        )
+    }
     if (inEstuary) {
         SwitchRow(
             title = stringResource(R.string.prefs_whatsapp_ring_with_app),
@@ -358,22 +363,36 @@ private fun CallRows(prefs: AppPrefs, store: AppPrefsStore) {
             onChange = { on -> store.update { it.copy(whatsAppRingWithApp = on) } },
         )
     }
-    if (confirmEstuary) {
-        AlertDialog(
-            onDismissRequest = { confirmEstuary = false },
+    confirmEstuary?.let { option ->
+        SheetDialog(
+            onDismissRequest = { confirmEstuary = null },
             title = { Text(stringResource(R.string.prefs_whatsapp_calls_estuary_title)) },
             text = { Text(stringResource(R.string.prefs_whatsapp_calls_estuary_warning)) },
             confirmButton = {
                 TextButton(onClick = {
-                    confirmEstuary = false
-                    store.update { it.copy(whatsAppCalls = WhatsAppCallMode.Estuary) }
+                    confirmEstuary = null
+                    store.update { it.copy(whatsAppCallOptions = it.whatsAppCallOptions + option) }
                 }) { Text(stringResource(R.string.prefs_whatsapp_calls_estuary_confirm)) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmEstuary = false }) { Text(stringResource(R.string.action_cancel)) }
+                TextButton(onClick = { confirmEstuary = null }) { Text(stringResource(R.string.action_cancel)) }
             },
         )
     }
+}
+
+/** The name of a WhatsApp call button option, in Preferences and the button's menu. */
+internal fun whatsAppCallOptionLabel(option: WhatsAppCallOption): Int = when (option) {
+    WhatsAppCallOption.Voice -> R.string.call_voice
+    WhatsAppCallOption.Video -> R.string.call_video
+    WhatsAppCallOption.WhatsApp -> R.string.prefs_whatsapp_calls_whatsapp
+    WhatsAppCallOption.Phone -> R.string.prefs_whatsapp_calls_phone
+}
+
+private fun whatsAppCallOptionSummary(option: WhatsAppCallOption): Int? = when (option) {
+    WhatsAppCallOption.Voice, WhatsAppCallOption.Video -> R.string.prefs_whatsapp_calls_summary_in_estuary
+    WhatsAppCallOption.WhatsApp -> R.string.prefs_whatsapp_calls_summary_whatsapp
+    WhatsAppCallOption.Phone -> R.string.prefs_whatsapp_calls_summary_phone
 }
 
 @Composable
@@ -491,7 +510,7 @@ private fun PrivacyRows(prefs: AppPrefs, store: AppPrefsStore) {
     }
 
     if (explainNoScreenLock) {
-        AlertDialog(
+        SheetDialog(
             onDismissRequest = { explainNoScreenLock = false },
             title = { Text(stringResource(R.string.app_lock_no_screen_lock_title)) },
             text = { Text(stringResource(R.string.app_lock_no_screen_lock_message)) },

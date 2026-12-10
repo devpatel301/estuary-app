@@ -203,6 +203,7 @@ impl NetworkTimeline for WhatsAppTimeline {
                             &names,
                         );
                         count_votes(&mut new_items, &votes, own.as_deref());
+                        mark_own_answers(&mut new_items, own.as_deref());
                         let diffs = if first {
                             vec![TimelineDiff::Reset {
                                 items: new_items.clone(),
@@ -319,8 +320,13 @@ impl NetworkTimeline for WhatsAppTimeline {
         self.network()?.retry_send(&self.chat, local_id).await
     }
 
+    /// Deletes our message that failed or is still being sent (see `outgoing`). `local_id` is
+    /// the message's id.
     async fn discard_send(&self, local_id: &str) -> Result<(), CoreError> {
-        self.store.delete_message(&self.chat, local_id).await
+        match self.network.upgrade() {
+            Some(network) => network.discard_send(&self.chat, local_id).await,
+            None => self.store.delete_message(&self.chat, local_id).await,
+        }
     }
 
     async fn pin(&self, event_id: &str, pinned: bool) -> Result<(), CoreError> {
@@ -360,9 +366,44 @@ impl NetworkTimeline for WhatsAppTimeline {
         answers: Vec<String>,
         max_selections: u32,
         _disclosed: bool,
+        allow_add_answers: bool,
+        ends_at_ms: Option<u64>,
+        anonymous: bool,
+        correct_answer: Option<String>,
     ) -> Result<(), CoreError> {
         self.network()?
-            .send_poll(&self.chat, question, answers, max_selections)
+            .send_poll(
+                &self.chat,
+                question,
+                answers,
+                max_selections,
+                super::PollExtras {
+                    allow_add: allow_add_answers,
+                    ends_at_ms,
+                    anonymous,
+                    correct: correct_answer,
+                },
+            )
+            .await
+    }
+
+    async fn add_poll_answer(&self, poll_id: &str, answer: String) -> Result<(), CoreError> {
+        self.network()?
+            .add_poll_answer(&self.chat, poll_id, answer)
+            .await
+    }
+
+    async fn send_event(&self, event: estuary_base::api::types::NewEvent) -> Result<(), CoreError> {
+        self.network()?.send_event(&self.chat, event).await
+    }
+
+    async fn respond_to_event(
+        &self,
+        event_id: &str,
+        response: estuary_base::api::types::EventResponse,
+    ) -> Result<(), CoreError> {
+        self.network()?
+            .respond_to_event(&self.chat, event_id, response)
             .await
     }
 
@@ -607,7 +648,8 @@ fn build_items(
     items
 }
 
-/// Fills in polls' vote counts (and the user's own choice).
+/// Fills in polls' vote counts, the user's own choice, and who voted for what (an anonymous
+/// poll's too: each vote comes from its voter; the app keeps them hidden unless asked).
 fn count_votes(items: &mut [TimelineItem], votes: &[PollVoteRow], own: Option<&str>) {
     if votes.is_empty() {
         return;
@@ -645,11 +687,49 @@ fn count_votes(items: &mut [TimelineItem], votes: &[PollVoteRow], own: Option<&s
                 if vote.options.contains(&answer.id) {
                     answer.votes += 1;
                     answer.is_own_vote |= Some(vote.voter.as_str()) == own;
+                    // Also in an anonymous poll: the app shows them only when asked.
                     answer.voters.push(reactor.clone());
                 }
             }
         }
         poll.voters = voters;
+    }
+}
+
+/// Marks the user's own answer to each event in `items`.
+fn mark_own_answers(items: &mut [TimelineItem], own: Option<&str>) {
+    let Some(own) = own else {
+        return;
+    };
+    for item in items {
+        let TimelineItemContent::Event { event } = &mut item.content else {
+            continue;
+        };
+        let EventContent::Message {
+            body: MessageBody::Event { event },
+        } = &mut event.content
+        else {
+            continue;
+        };
+        event.own_response = own_answer(event, own);
+    }
+}
+
+/// `own`'s answer to `event`, if they gave one.
+pub(crate) fn own_answer(
+    event: &estuary_base::api::types::EventInfo,
+    own: &str,
+) -> Option<estuary_base::api::types::EventResponse> {
+    use estuary_base::api::types::EventResponse;
+    let has = |list: &[Reactor]| list.iter().any(|r| r.user_id == own);
+    if has(&event.going) {
+        Some(EventResponse::Going)
+    } else if has(&event.maybe) {
+        Some(EventResponse::Maybe)
+    } else if has(&event.not_going) {
+        Some(EventResponse::NotGoing)
+    } else {
+        None
     }
 }
 

@@ -4,6 +4,11 @@ import chat.estuary.calls.CallNotifier
 import chat.estuary.updates.WhatsNew
 import chat.estuary.privacy.ChatLock
 import android.app.Application
+import chat.estuary.scheduled.ScheduledSender
+import coil3.ImageLoader
+import coil3.PlatformContext
+import coil3.SingletonImageLoader
+import coil3.gif.AnimatedImageDecoder
 import chat.estuary.contacts.PhonebookSync
 import chat.estuary.prefs.AppPrefsStore
 import chat.estuary.prefs.CorePrefsSync
@@ -31,7 +36,14 @@ import chat.estuary.core.MatrixVerification
 import chat.estuary.media.VoicePlayer
 import chat.estuary.ui.timeline.PrivateReply
 
-class EstuaryApplication : Application() {
+class EstuaryApplication : Application(), SingletonImageLoader.Factory {
+
+    /** Images for the whole app: animated GIF and WebP play (stickers, GIFs, emoji). */
+    override fun newImageLoader(context: PlatformContext): ImageLoader =
+        ImageLoader.Builder(context)
+            .components { add(AnimatedImageDecoder.Factory()) }
+            .build()
+
 
     /** Lives as long as the process. */
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -147,6 +159,9 @@ class EstuaryApplication : Application() {
         CorePrefsSync(core, prefs).start(appScope)
         // Matrix calls others start (rings only while Matrix calls are on).
         CallNotifier.start(this)
+        // Alarms don't survive a reboot (or an app update): set the next scheduled message's.
+        ScheduledSender.arm(this)
+        appScope.launch { ScheduledSender.sendDue(this@EstuaryApplication) }
         // Keep the connections open whenever there is an account (e.g. right after the first
         // sign-in). Starting it only works while the app is in the foreground; boot and the
         // system's restarts of the sticky service cover the rest.

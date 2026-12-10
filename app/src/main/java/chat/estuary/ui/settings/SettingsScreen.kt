@@ -1,5 +1,6 @@
 package chat.estuary.ui.settings
 
+import chat.estuary.ui.common.SheetDialog
 import android.Manifest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -33,12 +34,12 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -94,6 +95,7 @@ import chat.estuary.core.CoreState
 import chat.estuary.core.NetworkKind
 import chat.estuary.core.userMessage
 import chat.estuary.ui.common.InitialsAvatar
+import chat.estuary.ui.common.LocalAccountLooks
 import chat.estuary.ui.common.coreViewModel
 import chat.estuary.ui.common.networkName
 import chat.estuary.ui.theme.ColorSource
@@ -155,6 +157,8 @@ fun SettingsScreen(
     /** Matrix: the account's notification settings. */
     onOpenNotifications: (accountId: String) -> Unit = {},
     onOpenStarred: () -> Unit = {},
+    onOpenEvents: () -> Unit = {},
+    onOpenPacks: () -> Unit = {},
     onOpenAbout: () -> Unit = {},
     onOpenPreferences: () -> Unit = {},
 ) {
@@ -213,7 +217,7 @@ fun SettingsScreen(
                 )
             }
 
-            SectionTitle(stringResource(R.string.settings_appearance))
+            SectionTitle(stringResource(R.string.settings_section_app))
             SettingsCard {
                 ListItem(
                     headlineContent = { Text(stringResource(R.string.settings_appearance_open)) },
@@ -223,6 +227,17 @@ fun SettingsScreen(
                     modifier = Modifier.clickable(onClick = onOpenAppearance),
                 )
                 ListItem(
+                    headlineContent = { Text(stringResource(R.string.preferences_title)) },
+                    supportingContent = { Text(stringResource(R.string.preferences_summary)) },
+                    leadingContent = { Icon(Icons.Default.Settings, contentDescription = null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable(onClick = onOpenPreferences),
+                )
+            }
+
+            SectionTitle(stringResource(R.string.settings_section_messages))
+            SettingsCard {
+                ListItem(
                     headlineContent = { Text(stringResource(R.string.starred_title)) },
                     supportingContent = { Text(stringResource(R.string.starred_summary)) },
                     leadingContent = { Icon(Icons.Default.Star, contentDescription = null) },
@@ -230,18 +245,18 @@ fun SettingsScreen(
                     modifier = Modifier.clickable(onClick = onOpenStarred),
                 )
                 ListItem(
-                    headlineContent = { Text(stringResource(R.string.preferences_title)) },
-                    supportingContent = { Text(stringResource(R.string.preferences_summary)) },
-                    leadingContent = { Icon(Icons.Default.Settings, contentDescription = null) },
+                    headlineContent = { Text(stringResource(R.string.events_title)) },
+                    supportingContent = { Text(stringResource(R.string.events_summary)) },
+                    leadingContent = { Icon(painterResource(R.drawable.ic_schedule), contentDescription = null) },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    modifier = Modifier.clickable(onClick = onOpenPreferences),
+                    modifier = Modifier.clickable(onClick = onOpenEvents),
                 )
                 ListItem(
-                    headlineContent = { Text(stringResource(R.string.about_title)) },
-                    supportingContent = { Text(stringResource(R.string.about_summary)) },
-                    leadingContent = { Icon(Icons.Default.Info, contentDescription = null) },
+                    headlineContent = { Text(stringResource(R.string.packs_title)) },
+                    supportingContent = { Text(stringResource(R.string.packs_summary)) },
+                    leadingContent = { Icon(painterResource(R.drawable.ic_sticker), contentDescription = null) },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    modifier = Modifier.clickable(onClick = onOpenAbout),
+                    modifier = Modifier.clickable(onClick = onOpenPacks),
                 )
             }
 
@@ -251,9 +266,16 @@ fun SettingsScreen(
             SectionTitle(stringResource(R.string.settings_about))
             SettingsCard {
                 ListItem(
+                    headlineContent = { Text(stringResource(R.string.about_title)) },
+                    supportingContent = { Text(stringResource(R.string.about_summary)) },
+                    leadingContent = { Icon(Icons.Default.Info, contentDescription = null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable(onClick = onOpenAbout),
+                )
+                ListItem(
                     headlineContent = { Text(stringResource(R.string.settings_diagnostics)) },
                     supportingContent = { Text(stringResource(R.string.settings_diagnostics_summary)) },
-                    leadingContent = { Icon(Icons.Default.Info, contentDescription = null) },
+                    leadingContent = { Icon(Icons.Default.Build, contentDescription = null) },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     modifier = Modifier.clickable(onClick = onOpenDiagnostics),
                 )
@@ -264,7 +286,7 @@ fun SettingsScreen(
 
     val pending = confirmSignOut?.let { id -> accounts.firstOrNull { it.id == id } }
     if (pending != null) {
-        AlertDialog(
+        SheetDialog(
             onDismissRequest = { confirmSignOut = null },
             title = {
                 Text(
@@ -337,6 +359,9 @@ private fun AccountRow(
 ) {
     val chevron by animateFloatAsState(if (expanded) 180f else 0f, label = "chevron")
     val app = LocalContext.current.applicationContext as EstuaryApplication
+    var editingLook by remember { mutableStateOf(false) }
+    if (editingLook) AccountLookDialog(account, onDismiss = { editingLook = false })
+    val look = LocalAccountLooks.current.of(account.id)
     // The user's own picture on this account.
     val ownAvatar by produceState<String?>(null, account.id, account.displayName) {
         value = try {
@@ -372,8 +397,9 @@ private fun AccountRow(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     StatusDot(account.connection)
                     Spacer(Modifier.width(6.dp))
+                    val address = if (account.displayName != null) account.userId else networkName(account.network)
                     Text(
-                        if (account.displayName != null) account.userId else networkName(account.network),
+                        if (look?.hasOwnLabel == true) "${look.label} · $address" else address,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -407,6 +433,11 @@ private fun AccountRow(
                     itemVerticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(top = 4.dp),
                 ) {
+                    TextButton(onClick = { editingLook = true }) {
+                        Box(Modifier.size(14.dp).background(look?.color ?: MaterialTheme.colorScheme.primary, CircleShape))
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.account_look_action))
+                    }
                     if (account.connection !is ConnectionState.SignedOut) {
                         TextButton(onClick = onProfile) {
                             Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -489,7 +520,9 @@ internal fun SettingsCard(content: @Composable () -> Unit) {
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column { content() }
+        // Room above the first row and below the last, so their text stays clear of the
+        // rounded corners (with large text, it reached into them).
+        Column(Modifier.padding(vertical = 8.dp)) { content() }
     }
 }
 

@@ -505,6 +505,7 @@ pub(super) fn poll_body(
                 voters.extend(votes.iter().cloned());
             }
             PollAnswer {
+                added_by: None,
                 id: answer.id.clone(),
                 text: answer.text.clone(),
                 votes: votes.map_or(0, |v| u32::try_from(v.len()).unwrap_or(u32::MAX)),
@@ -533,6 +534,12 @@ pub(super) fn poll_body(
             voters: u32::try_from(voters.len()).unwrap_or(u32::MAX),
             ended,
             can_end: own_poll && !ended,
+            // Matrix polls have neither (undisclosed ones show voters once they end).
+            anonymous: false,
+            can_add_answer: false,
+            is_quiz: false,
+            correct_answer: None,
+            ends_at_ms: None,
         }),
     }
 }
@@ -564,6 +571,7 @@ fn media(kind: MediaKind, caption: &str) -> MessageBody {
         kind,
         caption: caption.to_owned(),
         media: None,
+        caption_html: None,
     }
 }
 
@@ -601,11 +609,18 @@ fn file_info(
     }
 }
 
-fn media_body(kind: MediaKind, caption: Option<&str>, info: MediaInfo) -> MessageBody {
+/// `formatted`: the caption's formatting (mentions, bold, …), if it was sent with any.
+fn media_body(
+    kind: MediaKind,
+    caption: Option<&str>,
+    formatted: Option<&matrix_sdk::ruma::events::room::message::FormattedBody>,
+    info: MediaInfo,
+) -> MessageBody {
     MessageBody::Media {
         kind,
         caption: caption.unwrap_or_default().to_owned(),
         media: Some(info),
+        caption_html: caption.and_then(|_| sanitized_html(formatted)),
     }
 }
 
@@ -648,7 +663,7 @@ pub(super) fn msgtype_body(msgtype: &MessageType) -> MessageBody {
             media.size = info.and_then(|i| i.size).map(u64::from);
             media.width = uint(info.and_then(|i| i.width));
             media.height = uint(info.and_then(|i| i.height));
-            media_body(MediaKind::Image, c.caption(), media)
+            media_body(MediaKind::Image, c.caption(), c.formatted_caption(), media)
         }
         MessageType::Video(c) => {
             let info = c.info.as_deref();
@@ -664,7 +679,7 @@ pub(super) fn msgtype_body(msgtype: &MessageType) -> MessageBody {
             media.duration_ms = info
                 .and_then(|i| i.duration)
                 .and_then(|d| u64::try_from(d.as_millis()).ok());
-            media_body(MediaKind::Video, c.caption(), media)
+            media_body(MediaKind::Video, c.caption(), c.formatted_caption(), media)
         }
         MessageType::Audio(c) => {
             let info = c.info.as_deref();
@@ -692,7 +707,7 @@ pub(super) fn msgtype_body(msgtype: &MessageType) -> MessageBody {
                         .collect()
                 })
                 .unwrap_or_default();
-            media_body(MediaKind::Audio, c.caption(), media)
+            media_body(MediaKind::Audio, c.caption(), c.formatted_caption(), media)
         }
         MessageType::File(c) => {
             let info = c.info.as_deref();
@@ -703,9 +718,27 @@ pub(super) fn msgtype_body(msgtype: &MessageType) -> MessageBody {
                 c.filename(),
             );
             media.size = info.and_then(|i| i.size).map(u64::from);
-            media_body(MediaKind::File, c.caption(), media)
+            media_body(MediaKind::File, c.caption(), c.formatted_caption(), media)
         }
         MessageType::Location(c) => location_body(&c.geo_uri, &c.body),
+        // FluffyChat's hugs and the like: an action, "Alice hugs you 🤗".
+        other if other.msgtype() == super::outgoing::CUTE_EVENT => {
+            let data = other.data();
+            match data
+                .get("cute_type")
+                .and_then(|kind| kind.as_str())
+                .and_then(super::outgoing::cute_event_text)
+            {
+                Some(text) => MessageBody::Emote {
+                    text: text.to_owned(),
+                    html: None,
+                },
+                None => MessageBody::Text {
+                    text: other.body().to_owned(),
+                    html: None,
+                },
+            }
+        }
         // Verification requests and custom msgtypes all carry a fallback body.
         other => MessageBody::Text {
             text: other.body().to_owned(),
@@ -723,7 +756,7 @@ fn message_body(kind: &MsgLikeKind) -> MessageBody {
             let mut media = file_info(&source, None, content.info.mimetype.as_ref(), "");
             media.width = uint(content.info.width);
             media.height = uint(content.info.height);
-            media_body(MediaKind::Sticker, None, media)
+            media_body(MediaKind::Sticker, None, None, media)
         }
         MsgLikeKind::Poll(poll) => poll_body(poll, None, false, None),
         MsgLikeKind::Redacted => MessageBody::Redacted,

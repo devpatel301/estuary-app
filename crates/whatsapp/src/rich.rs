@@ -1,8 +1,9 @@
-//! Business and interactive messages, events and channel invites, as formatted text: the header
-//! in bold, the body, the footer in italics, then the buttons or list entries as bullets. It is
-//! stored and shown like a text message (WhatsApp markup, which `markup::to_html` turns into the
-//! app's HTML), so it is searchable and the app needs nothing new. Answers to buttons and lists
-//! are the chosen option's text.
+//! Business and interactive messages, events and channel invites (also scheduled calls, a poll's
+//! final results, songs and Meta AI's answers), as formatted text: the header in bold, the body,
+//! the footer in italics, then the buttons or list entries as bullets. It is stored and shown
+//! like a text message (WhatsApp markup, which `markup::to_html` turns into the app's HTML), so
+//! it is searchable and the app needs nothing new. Answers to buttons and lists are the chosen
+//! option's text.
 //!
 //! Also: where a message's context (reply, mentions, timer) is.
 
@@ -55,11 +56,20 @@ pub(crate) fn context_info(base: &wa::Message) -> Option<&wa::ContextInfo> {
         poll_creation_message,
         poll_creation_message_v2,
         poll_creation_message_v3,
+        poll_creation_message_v5,
+        poll_creation_message_v6,
+        poll_result_snapshot_message,
+        poll_result_snapshot_message_v3,
         product_message,
         order_message,
         group_invite_message,
         event_message,
+        event_invite_message,
         newsletter_admin_invite_message,
+        newsletter_follower_invite_message_v2,
+        sticker_pack_message,
+        music_message,
+        payment_details_message,
     );
     None
 }
@@ -116,6 +126,46 @@ where
     }
     if let Some(m) = base.newsletter_follower_invite_message_v2.as_option() {
         return channel(m.newsletter_name.as_ref(), m.caption.as_ref());
+    }
+    // An older form of business template, with a ready-made copy.
+    if let Some(m) = base.highly_structured_message.as_option() {
+        return m.hydrated_hsm.as_option().and_then(template);
+    }
+    if let Some(m) = base.scheduled_call_creation_message.as_option() {
+        return scheduled_call(m, zone);
+    }
+    // WhatsApp marks the call itself cancelled; this says so where it happened.
+    if let Some(m) = base.scheduled_call_edit_message.as_option() {
+        use wa::message::scheduled_call_edit_message::EditType;
+        return matches!(m.edit_type, Some(EditType::CANCEL))
+            .then(|| "_Scheduled call cancelled_".to_owned());
+    }
+    if let Some(m) = base.event_invite_message.as_option() {
+        return event_invite(m, zone);
+    }
+    // The final results WhatsApp posts when a poll closes.
+    if let Some(m) = base
+        .poll_result_snapshot_message
+        .as_option()
+        .or(base.poll_result_snapshot_message_v3.as_option())
+    {
+        return poll_results(m);
+    }
+    if let Some(m) = base.music_message.as_option() {
+        return music(m);
+    }
+    // Meta AI's answers: their text parts.
+    if let Some(m) = base.rich_response_message.as_option() {
+        let parts: Vec<String> = m
+            .submessages
+            .iter()
+            .filter_map(|part| clean(part.message_text.as_ref()))
+            .collect();
+        return (!parts.is_empty()).then(|| parts.join("\n\n"));
+    }
+    // An answer to a question asked in the chat.
+    if let Some(m) = base.question_response_message.as_option() {
+        return clean(m.text.as_ref());
     }
     None
 }
@@ -380,25 +430,6 @@ where
     } else {
         format!("*{name}*")
     };
-    let time = |secs: Option<i64>| {
-        DateTime::from_timestamp(secs.filter(|s| *s > 0)?, 0).map(|t| t.with_timezone(zone))
-    };
-    let when = time(m.start_time).map(|start| {
-        let mut when = start.format("%a %-d %b %Y, %H:%M").to_string();
-        if let Some(end) = time(m.end_time).filter(|end| *end > start) {
-            let same_day = end.date_naive() == start.date_naive();
-            when.push_str(" – ");
-            when.push_str(
-                &end.format(if same_day {
-                    "%H:%M"
-                } else {
-                    "%a %-d %b %Y, %H:%M"
-                })
-                .to_string(),
-            );
-        }
-        format!("📅 {when}")
-    });
     let place = m.location.as_option().and_then(|l| {
         labelled(l.name.as_ref(), l.address.as_ref()).or_else(|| {
             let (lat, lon) = (l.degrees_latitude?, l.degrees_longitude?);
@@ -407,11 +438,113 @@ where
     });
     lines([
         Some(header),
-        when,
+        when(m.start_time, m.end_time, zone),
         place.map(|p| format!("📍 {p}")),
         clean(m.description.as_ref()),
         clean(m.join_link.as_ref()),
     ])
+}
+
+/// "📅 Mon 30 Nov 2026, 18:30 – 20:30" (the end's date only if it differs), from Unix seconds.
+fn when<Tz: TimeZone>(start: Option<i64>, end: Option<i64>, zone: &Tz) -> Option<String>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let time = |secs: Option<i64>| {
+        DateTime::from_timestamp(secs.filter(|s| *s > 0)?, 0).map(|t| t.with_timezone(zone))
+    };
+    let start = time(start)?;
+    let mut when = start.format("%a %-d %b %Y, %H:%M").to_string();
+    if let Some(end) = time(end).filter(|end| *end > start) {
+        let same_day = end.date_naive() == start.date_naive();
+        when.push_str(" – ");
+        when.push_str(
+            &end.format(if same_day {
+                "%H:%M"
+            } else {
+                "%a %-d %b %Y, %H:%M"
+            })
+            .to_string(),
+        );
+    }
+    Some(format!("📅 {when}"))
+}
+
+/// An invitation to an event (the event itself lives elsewhere, e.g. in a community).
+fn event_invite<Tz: TimeZone>(m: &wa::message::EventInviteMessage, zone: &Tz) -> Option<String>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let name = one_line(m.event_title.clone())?;
+    let header = if m.is_canceled.unwrap_or(false) {
+        format!("~{name}~")
+    } else {
+        format!("*{name}*")
+    };
+    lines([
+        Some(header),
+        when(m.start_time, m.end_time, zone),
+        clean(m.location_name.as_ref()).map(|p| format!("📍 {p}")),
+        clean(m.caption.as_ref()),
+        clean(m.call_link.as_ref()),
+    ])
+}
+
+/// A call planned for later: its title, when, and whether it is a video call.
+fn scheduled_call<Tz: TimeZone>(
+    m: &wa::message::ScheduledCallCreationMessage,
+    zone: &Tz,
+) -> Option<String>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    use wa::message::scheduled_call_creation_message::CallType;
+    let title = one_line(m.title.clone()).unwrap_or_else(|| "Scheduled call".to_owned());
+    let kind = if matches!(m.call_type, Some(CallType::VIDEO)) {
+        "_Scheduled video call_"
+    } else {
+        "_Scheduled voice call_"
+    };
+    lines([
+        Some(format!("📞 *{title}*")),
+        when(m.scheduled_timestamp_ms.map(|ms| ms / 1000), None, zone),
+        Some(kind.to_owned()),
+    ])
+}
+
+/// A poll's final results: the question, then each answer's votes.
+fn poll_results(m: &wa::message::PollResultSnapshotMessage) -> Option<String> {
+    let mut out = vec![format!(
+        "📊 *{}*",
+        one_line(m.name.clone()).unwrap_or_else(|| "Poll results".to_owned())
+    )];
+    for vote in &m.poll_votes {
+        let Some(answer) = one_line(vote.option_name.clone()) else {
+            continue;
+        };
+        let count = vote.option_vote_count.unwrap_or(0).max(0);
+        let unit = if count == 1 { "vote" } else { "votes" };
+        out.push(format!("{answer}: {count} {unit}"));
+    }
+    Some(out.join("\n"))
+}
+
+/// A song: its title and artist, and its link.
+fn music(m: &wa::message::MusicMessage) -> Option<String> {
+    let song = m.embedded_music.as_option();
+    let title = song.and_then(|s| one_line(s.title.clone()));
+    let artist = song.and_then(|s| one_line(s.author.clone()));
+    let header = match (title, artist) {
+        (Some(title), Some(artist)) => Some(format!("🎵 *{title}* — {artist}")),
+        (Some(title), None) => Some(format!("🎵 *{title}*")),
+        (None, Some(artist)) => Some(format!("🎵 {artist}")),
+        (None, None) => None,
+    };
+    let link = clean(m.song_uri.as_ref());
+    if header.is_none() && link.is_none() {
+        return None;
+    }
+    lines([header, link])
 }
 
 fn channel(name: Option<&String>, caption: Option<&String>) -> Option<String> {
@@ -672,5 +805,73 @@ mod tests {
 
         // Nothing else is one of these.
         assert_eq!(shown(&wa::Message::default()), None);
+    }
+
+    #[test]
+    fn scheduled_calls_invites_and_songs() {
+        use wa::message::{
+            scheduled_call_creation_message::CallType, scheduled_call_edit_message::EditType,
+        };
+        let call = whatsapp_rust::waproto::proto!(wa::Message {
+            scheduled_call_creation_message: MessageField::some(whatsapp_rust::waproto::proto!(
+                wa::message::ScheduledCallCreationMessage {
+                    // 2026-11-30 13:00 UTC = 18:30 at +05:30.
+                    scheduled_timestamp_ms: Some(1_796_043_600_000),
+                    call_type: Some(CallType::VIDEO),
+                    title: Some("Standup".into()),
+                }
+            )),
+            ..Default::default()
+        });
+        assert_eq!(
+            shown(&call).as_deref(),
+            Some("📞 *Standup*\n📅 Mon 30 Nov 2026, 18:30\n_Scheduled video call_")
+        );
+        let cancel = whatsapp_rust::waproto::proto!(wa::Message {
+            scheduled_call_edit_message: MessageField::some(whatsapp_rust::waproto::proto!(
+                wa::message::ScheduledCallEditMessage {
+                    edit_type: Some(EditType::CANCEL),
+                    ..Default::default()
+                }
+            )),
+            ..Default::default()
+        });
+        assert_eq!(
+            shown(&cancel).as_deref(),
+            Some("_Scheduled call cancelled_")
+        );
+
+        let invite = whatsapp_rust::waproto::proto!(wa::Message {
+            event_invite_message: MessageField::some(whatsapp_rust::waproto::proto!(
+                wa::message::EventInviteMessage {
+                    event_title: Some("Dinner".into()),
+                    start_time: Some(1_796_043_600),
+                    location_name: Some("Cafe".into()),
+                    ..Default::default()
+                }
+            )),
+            ..Default::default()
+        });
+        assert_eq!(
+            shown(&invite).as_deref(),
+            Some("*Dinner*\n📅 Mon 30 Nov 2026, 18:30\n📍 Cafe")
+        );
+
+        let song = whatsapp_rust::waproto::proto!(wa::Message {
+            music_message: MessageField::some(whatsapp_rust::waproto::proto!(
+                wa::message::MusicMessage {
+                    embedded_music: MessageField::some(whatsapp_rust::waproto::proto!(
+                        wa::EmbeddedMusic {
+                            title: Some("Song".into()),
+                            author: Some("Band".into()),
+                            ..Default::default()
+                        }
+                    )),
+                    ..Default::default()
+                }
+            )),
+            ..Default::default()
+        });
+        assert_eq!(shown(&song).as_deref(), Some("🎵 *Song* — Band"));
     }
 }

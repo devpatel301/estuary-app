@@ -1,6 +1,6 @@
 package chat.estuary.ui.security
 
-import androidx.compose.material3.AlertDialog
+import chat.estuary.ui.common.SheetDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -30,7 +30,7 @@ fun IncomingVerificationPrompt(onOpen: (accountId: String, otherUserId: String?)
     }
     val current = request ?: return
     val other = remember(current) { current.second.otherUserId() }
-    AlertDialog(
+    SheetDialog(
         onDismissRequest = {},
         title = { Text(stringResource(R.string.security_request_title)) },
         text = {

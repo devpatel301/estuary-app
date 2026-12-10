@@ -1,5 +1,7 @@
 package chat.estuary.ui.timeline
 
+import chat.estuary.ui.common.SheetDialog
+import chat.estuary.ui.common.AppPopup
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.widget.Toast
@@ -12,11 +14,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -102,7 +102,7 @@ fun UserProfileSheet(
         }
     }
     val toast = { text: String -> Toast.makeText(context, text, Toast.LENGTH_SHORT).show() }
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    AppPopup(onDismissRequest = onDismiss) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -222,7 +222,7 @@ fun UserProfileSheet(
         }
     }
     if (confirmBlock) {
-        AlertDialog(
+        SheetDialog(
             onDismissRequest = { confirmBlock = false },
             title = { Text(stringResource(R.string.profile_block_title, shownName)) },
             text = { Text(stringResource(R.string.ci_block_text)) },

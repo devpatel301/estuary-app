@@ -31,8 +31,8 @@ android {
         minSdk = 31
         targetSdk = 37
         // 5 was the 0.3.99 update test.
-        versionCode = 10
-        versionName = "0.4.1"
+        versionCode = 12
+        versionName = "0.5.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -81,6 +81,11 @@ android {
     buildFeatures {
         compose = true
     }
+}
+
+composeCompiler {
+    // The core's records and read-only collections are values: see the file.
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("compose-stability.conf"))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -184,6 +189,9 @@ dependencies {
     implementation(libs.zxing.core)
     implementation(libs.androidx.emoji2.emojipicker)
     implementation(libs.coil.compose)
+    implementation(libs.coil.gif)
+    implementation(libs.lottie.compose)
+    implementation(libs.richeditor.compose)
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.ui)
     implementation(libs.androidx.media3.session)

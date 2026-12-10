@@ -39,6 +39,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,7 +75,15 @@ import chat.estuary.ui.common.InitialsAvatar
 import chat.estuary.ui.common.LoadMoreEffect
 import chat.estuary.ui.common.coreViewModel
 import chat.estuary.ui.common.formatChatTimestamp
+import chat.estuary.ui.inbox.ChatOptionsSheet
 import chat.estuary.ui.inbox.ChatRow
+import chat.estuary.ui.inbox.SwipeActionsRow
+import chat.estuary.ui.inbox.availableFor
+import chat.estuary.ui.inbox.runSwipeAction
+import chat.estuary.core.EstuaryCore
+import android.widget.Toast
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import chat.estuary.ui.inbox.EmptyState
 import chat.estuary.ui.inbox.SectionHeader
 import chat.estuary.ui.inbox.rememberChatSpaces
@@ -285,6 +295,20 @@ private fun SearchResults(
     onLoadMore: () -> Unit,
     bottomClearance: Dp,
 ) {
+    var optionsFor by remember { mutableStateOf<ChatSummary?>(null) }
+    // A chat's long-press options, as in the Chats list (the row stays current as its
+    // tags change).
+    optionsFor?.let { held ->
+        val app = LocalContext.current.applicationContext as EstuaryApplication
+        val current = chats.firstOrNull { it.chat == held.chat } ?: held
+        ChatOptionsSheet(
+            chat = current,
+            onDismiss = { optionsFor = null },
+            onSetFavourite = { on -> changeChat(app) { setFavourite(current.chat, on) } },
+            onSetLowPriority = { on -> changeChat(app) { setLowPriority(current.chat, on) } },
+            space = spaceOf(current),
+        )
+    }
     val listState = rememberLazyListState()
     // A list keeps its first visible row in place when rows are added above it, so chats arriving
     // after the messages (or moving as new messages come in) would push the top out of sight. At
@@ -312,13 +336,31 @@ private fun SearchResults(
         if (chats.isNotEmpty()) {
             item(key = "header:chats") { SectionHeader(stringResource(R.string.inbox_title)) }
             items(chats, key = { "chat:${it.chat.accountId}:${it.chat.id}" }) { chat ->
-                ChatRow(
-                    chat,
-                    selected = chat.chat == selectedChat,
-                    onClick = { onOpenChat(chat) },
-                    space = spaceOf(chat),
-                    onAvatarClick = onOpenChatInfo?.let { open -> { open(chat.chat) } },
-                )
+                // The same swipe actions as in the Chats list.
+                val app = LocalContext.current.applicationContext as EstuaryApplication
+                val prefs by app.prefs.prefs.collectAsStateWithLifecycle()
+                SwipeActionsRow(
+                    prefs.swipeLeft.availableFor(app, chat),
+                    prefs.swipeRight.availableFor(app, chat),
+                    { action ->
+                        runSwipeAction(
+                            app,
+                            chat,
+                            action,
+                            onSetFavourite = { c, on -> changeChat(app) { setFavourite(c.chat, on) } },
+                            onSetLowPriority = { c, on -> changeChat(app) { setLowPriority(c.chat, on) } },
+                        )
+                    },
+                ) {
+                    ChatRow(
+                        chat,
+                        selected = chat.chat == selectedChat,
+                        onClick = { onOpenChat(chat) },
+                        onLongClick = { optionsFor = chat },
+                        space = spaceOf(chat),
+                        onAvatarClick = onOpenChatInfo?.let { open -> { open(chat.chat) } },
+                    )
+                }
             }
         }
         item(key = "header:messages") { SectionHeader(stringResource(R.string.search_messages)) }
@@ -425,5 +467,16 @@ internal fun snippetText(hit: MessageSearchHit): AnnotatedString {
             if (span.highlighted) withStyle(highlight) { append(span.text) } else append(span.text)
         }
         append(after)
+    }
+}
+
+/** Changes a chat through the core (a swipe on a search result); a failure shows as a toast. */
+private fun changeChat(app: EstuaryApplication, change: suspend EstuaryCore.() -> Unit) {
+    app.appScope.launch {
+        try {
+            app.core.get().change()
+        } catch (e: CoreException) {
+            withContext(Dispatchers.Main) { Toast.makeText(app, e.userMessage(), Toast.LENGTH_LONG).show() }
+        }
     }
 }

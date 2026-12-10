@@ -1,5 +1,6 @@
 package chat.estuary.ui.settings
 
+import chat.estuary.ui.common.SheetDialog
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,7 +16,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -163,7 +163,7 @@ fun LicensesScreen(onBack: () -> Unit) {
             }
         }
         open?.let { library ->
-            AlertDialog(
+            SheetDialog(
                 onDismissRequest = { open = null },
                 title = { Text(library.name) },
                 text = {

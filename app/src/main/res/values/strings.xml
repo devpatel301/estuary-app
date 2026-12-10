@@ -615,6 +615,9 @@
     <string name="media_saved">Saved</string>
     <string name="media_save_failed">Couldn\'t save it</string>
     <string name="media_no_app">No app can open this file</string>
+    <!-- Media viewer, bottom bar for the photo or video on screen: react to it, and its other message options. -->
+    <string name="viewer_react">React</string>
+    <string name="viewer_more">More</string>
     <string name="composer_attach">Attach</string>
     <string name="composer_record">Hold to record a voice message</string>
     <string name="recording_slide_cancel">◀ Slide to cancel</string>
@@ -672,6 +675,8 @@
     <string name="message_source">View source</string>
     <string name="message_retry">Send again</string>
     <string name="message_discard">Remove (not sent)</string>
+    <!-- On the user's message still being sent: removes it now, and deletes it for everyone if it still goes out. -->
+    <string name="message_discard_sending">Delete (stop sending)</string>
     <string name="pinned_one">Pinned message</string>
     <string name="pinned_count">Pinned message %1$d of %2$d</string>
     <string name="pinned_all">Pinned messages</string>

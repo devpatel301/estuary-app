@@ -1,5 +1,6 @@
 package chat.estuary.ui.matrix
 
+import chat.estuary.ui.common.SheetDialog
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -13,7 +14,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -85,7 +85,7 @@ fun LeaveSpaceDialog(space: ChatRef, name: String, onDismiss: () -> Unit, onLeft
         Unit
     }
 
-    AlertDialog(
+    SheetDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         title = { Text(stringResource(R.string.matrix_leave_space_title, name)) },
         text = {

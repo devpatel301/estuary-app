@@ -22,7 +22,11 @@ LICENSE_FILE = re.compile(r'^(licen[cs]e|copying|notice|copyright)', re.I)
 ANDROID = [
     ('AndroidX (Activity, Annotation, Biometric, Browser, CameraX, Compose, Core, Emoji2, Fragment, Lifecycle, Media3, Navigation 3)', 'Apache-2.0', 'https://developer.android.com/jetpack/androidx', ['apache']),
     ('Kotlin standard library, kotlinx.coroutines and kotlinx.serialization', 'Apache-2.0', 'https://github.com/Kotlin/kotlinx.coroutines', ['apache']),
-    ('Coil', 'Apache-2.0', 'https://github.com/coil-kt/coil', ['apache']),
+    ('Coil (with coil-gif)', 'Apache-2.0', 'https://github.com/coil-kt/coil', ['apache']),
+    ('Lottie for Android (lottie, lottie-compose)', 'Apache-2.0', 'https://github.com/airbnb/lottie-android', ['apache']),
+    ('Compose Rich Editor (richeditor-compose)', 'Apache-2.0', 'https://github.com/MohamedRejeb/compose-rich-editor', ['apache']),
+    ('Ksoup (ksoup-html, ksoup-entities; for Compose Rich Editor)', 'Apache-2.0', 'https://github.com/MohamedRejeb/Ksoup', ['apache']),
+    ('JetBrains Markdown (for Compose Rich Editor)', 'Apache-2.0', 'https://github.com/JetBrains/markdown', ['apache']),
     ('ZXing', 'Apache-2.0', 'https://github.com/zxing/zxing', ['apache']),
     ('JNA (Java Native Access)', 'Apache-2.0 OR LGPL-2.1-or-later (used under Apache-2.0)', 'https://github.com/java-native-access/jna', ['apache']),
     ('rustls-platform-verifier (Android part)', 'MIT OR Apache-2.0', 'https://github.com/rustls/rustls-platform-verifier', ['apache']),

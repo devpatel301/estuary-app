@@ -2,7 +2,6 @@ package chat.estuary.ui.timeline
 
 import chat.estuary.ui.emoji.EmojiSearchField
 import androidx.compose.runtime.mutableStateOf
-import android.icu.text.BreakIterator
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,7 +11,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.contextmenu.builder.item
 import androidx.compose.foundation.text.contextmenu.modifier.appendTextContextMenuComponents
-import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -28,13 +26,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import chat.estuary.R
 import chat.estuary.core.ImagePack
 import chat.estuary.core.PackImage
 import chat.estuary.ui.emoji.EmojiGrid
+import com.mohamedrejeb.richeditor.model.RichTextState
 
 /**
  * The emoji panel that takes the keyboard's place under the composer, like WhatsApp's: emoji
@@ -52,6 +50,8 @@ fun ComposerEmojiPanel(
     onSticker: (PackImage) -> Unit,
     /** WhatsApp: sends one of the recent stickers (shown in the Stickers tab). */
     recentStickers: SendRecentSticker? = null,
+    /** WhatsApp: makes a sticker of a photo and sends it. */
+    makeSticker: ((android.net.Uri) -> Unit)? = null,
     /** Matrix: adds a custom emoji of the packs to the message (the Custom tab; CustomEmoji.kt). */
     onCustomEmoji: ((PackImage) -> Unit)? = null,
     /** The search box has focus (the keyboard is up for it): the panel shrinks above it. */
@@ -68,11 +68,11 @@ fun ComposerEmojiPanel(
         if (emojiTab || custom) EmojiSearchField(query, { query = it }, onFocusChange = onSearching)
         Box(Modifier.weight(1f)) {
             if (custom) {
-                CustomEmojiGrid(accountId, stickers!!, onCustomEmoji!!, query = query)
+                CustomEmojiGrid(accountId, stickers, onCustomEmoji, query = query)
             } else if (tab == 1 && stickers != null) {
                 StickerGrid(accountId, stickers, onSticker)
             } else if (tab == 1 && recentStickers != null) {
-                RecentStickerGrid(accountId, recentStickers)
+                RecentStickerGrid(accountId, recentStickers, makeSticker)
             } else {
                 // While searching, the results get the room the category icons took.
                 EmojiGrid(onPick = onEmoji, query = query, showSections = !searching)
@@ -104,29 +104,6 @@ fun ComposerEmojiPanel(
     }
 }
 
-/** Inserts [text] at the cursor (replacing a selection) and puts the cursor after it. */
-fun TextFieldState.insertAtCursor(text: String) = edit {
-    val start = selection.min
-    replace(start, selection.max, text)
-    selection = TextRange(start + text.length)
-}
-
-/** Deletes the selection, or the character (a whole emoji, with its modifiers) before the cursor. */
-fun TextFieldState.deleteBeforeCursor() = edit {
-    if (!selection.collapsed) {
-        val start = selection.min
-        replace(start, selection.max, "")
-        selection = TextRange(start)
-        return@edit
-    }
-    val end = selection.start
-    if (end == 0) return@edit
-    val characters = BreakIterator.getCharacterInstance().apply { setText(asCharSequence().toString()) }
-    val start = characters.preceding(end).takeIf { it != BreakIterator.DONE } ?: (end - 1)
-    replace(start, end, "")
-    selection = TextRange(start)
-}
-
 /** Labels of the formatting items in the text selection menu. */
 class FormatLabels(val bold: String, val italic: String, val strikethrough: String, val monospace: String)
 
@@ -143,28 +120,25 @@ private data object ItalicItem
 private data object StrikethroughItem
 private data object MonospaceItem
 
-/**
- * Adds Bold, Italic, Strikethrough and Monospace to the menu that appears over selected text,
- * written the way the network formats (WhatsApp's markers, else Markdown).
- */
-fun Modifier.formattingMenu(state: TextFieldState, whatsApp: Boolean, labels: FormatLabels): Modifier =
+/** Adds Bold, Italic, Strikethrough and Monospace to the menu that appears over selected text. */
+fun Modifier.formattingMenu(state: RichTextState, labels: FormatLabels): Modifier =
     appendTextContextMenuComponents {
         if (state.selection.collapsed) return@appendTextContextMenuComponents
         separator()
         item(BoldItem, labels.bold) {
-            state.wrapSelection(if (whatsApp) "*" else "**")
+            state.toggle(TextFormat.Bold)
             close()
         }
         item(ItalicItem, labels.italic) {
-            state.wrapSelection(if (whatsApp) "_" else "*")
+            state.toggle(TextFormat.Italic)
             close()
         }
         item(StrikethroughItem, labels.strikethrough) {
-            state.wrapSelection(if (whatsApp) "~" else "~~")
+            state.toggle(TextFormat.Strikethrough)
             close()
         }
         item(MonospaceItem, labels.monospace) {
-            state.wrapSelection("`")
+            state.toggle(TextFormat.Code)
             close()
         }
         separator()

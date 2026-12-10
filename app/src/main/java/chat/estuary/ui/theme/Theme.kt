@@ -23,6 +23,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import chat.estuary.EstuaryApplication
+import chat.estuary.ui.common.ProvideAccountLooks
 import kotlinx.coroutines.flow.MutableStateFlow
 
 /** Rounder than Material's defaults, for a softer look that suits Quicksand. */
@@ -82,8 +83,9 @@ fun EstuaryTheme(content: @Composable () -> Unit) {
             colorScheme = colorScheme,
             typography = typography,
             shapes = EstuaryShapes,
-            content = content,
-        )
+        ) {
+            ProvideAccountLooks(content)
+        }
     }
 }
 

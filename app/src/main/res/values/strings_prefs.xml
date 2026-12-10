@@ -15,6 +15,8 @@
     <string name="prefs_swipe_reply">Swipe to reply</string>
     <string name="prefs_swipe_reply_summary">Swipe a message to the left to reply to it</string>
     <string name="prefs_room_events">Show room events</string>
+    <string name="prefs_unsupported">Show unsupported messages</string>
+    <string name="prefs_unsupported_summary">Messages Estuary can\'t show yet appear as a note in the chat, so you know something was sent</string>
     <string name="prefs_room_events_summary">Show who joins, leaves or is added, name changes and other group events in chats</string>
     <string name="prefs_large_emoji">Large emoji</string>
     <string name="prefs_large_emoji_summary">A message of only a few emoji shows them big, without a bubble</string>

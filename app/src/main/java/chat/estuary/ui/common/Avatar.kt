@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
@@ -151,6 +152,8 @@ fun InitialsAvatar(
             NetworkBadge(
                 network = network,
                 ring = true,
+                // With two accounts on the network, the badge is ringed in the chat's account's colour.
+                accountColor = LocalAccountLooks.current.shown(accountId)?.color,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .size(size * 0.4f),
@@ -171,16 +174,22 @@ fun networkName(network: NetworkKind): String = when (network) {
  * strongest contrast. [ring] separates it from an avatar it overlaps.
  */
 @Composable
-fun NetworkBadge(network: NetworkKind, modifier: Modifier = Modifier, ring: Boolean = false) {
+fun NetworkBadge(network: NetworkKind, modifier: Modifier = Modifier, ring: Boolean = false, accountColor: Color? = null) {
     val colors = MaterialTheme.colorScheme
     val (background, glyph, tint, inset) = when (network) {
         NetworkKind.MATRIX -> BadgeStyle(colors.onSurface, R.drawable.ic_network_matrix, colors.surface, 0.24f)
         NetworkKind.WHATS_APP -> BadgeStyle(WhatsAppGreen, R.drawable.ic_network_whatsapp, Color.White, 0.18f)
     }
+    val border = when {
+        // The account's colour, then the separating ring, so it reads against avatar and background.
+        accountColor != null -> Modifier.border(1.dp, colors.surface, CircleShape).padding(1.dp).border(2.dp, accountColor, CircleShape)
+        ring -> Modifier.border(1.5.dp, colors.surface, CircleShape)
+        else -> Modifier
+    }
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .then(if (ring) Modifier.border(1.5.dp, colors.surface, CircleShape) else Modifier)
+            .then(border)
             .background(background, CircleShape),
     ) {
         Icon(

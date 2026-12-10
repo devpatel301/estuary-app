@@ -22,6 +22,26 @@
     <string name="call_wa_video_refused">%1$s\'s WhatsApp didn\'t switch to video</string>
     <string name="call_no_camera">There\'s no camera to use</string>
 
+    <!-- WhatsApp group calls in Estuary (calls/GroupCallUi.kt, ActiveCall.kt, CallNotifier.kt). -->
+    <string name="call_incoming_group_voice">Group voice call from %1$s</string>
+    <string name="call_incoming_group_video">Group video call from %1$s</string>
+    <string name="call_wa_open_group">Open the group in WhatsApp and tap its call button</string>
+    <string name="call_participants">Participants</string>
+    <string name="call_react">React</string>
+    <string name="call_raise_hand">Raise hand</string>
+    <string name="call_lower_hand">Lower hand</string>
+    <string name="call_ring">Ring</string>
+    <string name="call_add">Add</string>
+    <string name="call_add_from_group">Others in the group</string>
+    <string name="call_wa_ringing_person">Ringing %1$s…</string>
+    <string name="call_participant_in_call">In the call</string>
+    <string name="call_participant_video">In the call, camera on</string>
+    <string name="call_participant_sharing">Sharing their screen</string>
+    <string name="call_participant_ringing">Ringing…</string>
+    <string name="call_participant_away">Not in the call</string>
+    <!-- A tile of someone being rung: "Akshat · Ringing…". -->
+    <string name="call_participant_ringing_tile">%1$s · Ringing…</string>
+
     <!-- Matrix calls (calls/CallActivity.kt, CallNotifier.kt, CallService.kt). -->
     <string name="call_connecting">Connecting…</string>
     <string name="call_ringing">Ringing…</string>
@@ -85,14 +105,18 @@
     <string name="prefs_calls_full_screen">Allow full-screen incoming calls</string>
     <string name="prefs_calls_full_screen_summary">Android asks for this so a call can ring over the lock screen like a phone call</string>
     <string name="prefs_whatsapp_calls">WhatsApp calls</string>
+    <!-- What a direct WhatsApp chat's call button offers (ui/settings/PreferencesScreen.kt). -->
+    <string name="prefs_whatsapp_call_button">WhatsApp call button</string>
+    <string name="prefs_whatsapp_call_button_summary">What it offers in a chat (a group never offers a phone call). With one choice it calls straight away; with more, it asks which.</string>
+    <string name="prefs_whatsapp_calls_summary_in_estuary">Made and answered in Estuary (experimental)</string>
     <string name="prefs_whatsapp_calls_summary_whatsapp">The call button opens WhatsApp to call them</string>
     <string name="prefs_whatsapp_calls_summary_phone">A normal phone call to their number</string>
     <string name="prefs_whatsapp_calls_whatsapp">WhatsApp app</string>
     <string name="prefs_whatsapp_calls_phone">Phone call</string>
     <string name="prefs_whatsapp_calls_estuary">In Estuary</string>
-    <string name="prefs_whatsapp_calls_summary_estuary">Experimental: voice and video calls with one person, made and answered in Estuary</string>
+    <string name="prefs_whatsapp_calls_summary_estuary">Experimental: voice and video calls with people and groups, made and answered in Estuary</string>
     <string name="prefs_whatsapp_calls_estuary_title">WhatsApp calls in Estuary?</string>
-    <string name="prefs_whatsapp_calls_estuary_warning">This is experimental. Voice and video calls with one person work; group calls don\'t yet.\n\nEstuary\'s calls don\'t look exactly like the official apps\' (they send the sound differently), so WhatsApp could notice them. Using unofficial apps is against WhatsApp\'s terms and can get a number banned. Use it at your own risk.</string>
+    <string name="prefs_whatsapp_calls_estuary_warning">This is experimental. Voice and video calls with one person work; group calls are new and less tested.\n\nEstuary\'s calls don\'t look exactly like the official apps\' (they send the sound differently), so WhatsApp could notice them. Using unofficial apps is against WhatsApp\'s terms and can get a number banned. Use it at your own risk.</string>
     <string name="prefs_whatsapp_calls_estuary_confirm">Turn on</string>
     <string name="prefs_whatsapp_ring_with_app">Ring here too when WhatsApp is installed</string>
     <string name="prefs_whatsapp_ring_with_app_summary">Off: WhatsApp calls ring in Estuary only when the WhatsApp app isn\'t on this phone</string>

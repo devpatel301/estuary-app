@@ -15,14 +15,14 @@ import androidx.core.content.ContextCompat
 import chat.estuary.EstuaryApplication
 import chat.estuary.R
 import chat.estuary.core.ChatRef
-import chat.estuary.prefs.WhatsAppCallMode
+import chat.estuary.prefs.whatsAppCallsInEstuary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Calls with WhatsApp people handed to another app: the WhatsApp app or the phone app, as
- * [chat.estuary.prefs.AppPrefs.whatsAppCalls] says (unless calls are made in Estuary, see
- * [ActiveCall]).
+ * Calls with WhatsApp people handed to another app: the WhatsApp app or the phone app, from the
+ * call button's options ([chat.estuary.prefs.AppPrefs.whatsAppCallOptions]; calls made in Estuary
+ * are [ActiveCall]'s).
  *
  * WhatsApp has no public way to start a call. When the user let Estuary read the phone's
  * contacts (Settings, for names) and the person is in them, WhatsApp's own "Voice call" entry in
@@ -35,15 +35,17 @@ object WhatsAppCalls {
     /** WhatsApp, then WhatsApp Business. */
     private val PACKAGES = listOf("com.whatsapp", "com.whatsapp.w4b")
 
-    /** Calls the person of the direct WhatsApp chat [chat]; [video] for a video call. */
-    suspend fun call(app: EstuaryApplication, context: Context, chat: ChatRef, video: Boolean = false) {
+    /**
+     * Calls the person of the direct WhatsApp chat [chat] in the WhatsApp app ([video] for a
+     * video call), or with [phone] a phone call to their number.
+     */
+    suspend fun call(app: EstuaryApplication, context: Context, chat: ChatRef, video: Boolean = false, phone: Boolean = false) {
         val number = runCatching { app.core.get().whatsappPhoneNumber(chat.accountId, chat.id) }.getOrNull()
         val digits = number?.filter { it.isDigit() }?.takeIf { it.isNotEmpty() }
         withContext(Dispatchers.Main) {
-            when (app.prefs.current.whatsAppCalls) {
-                WhatsAppCallMode.Phone -> if (digits != null) dial(context, digits) else toast(context, R.string.call_wa_no_number)
-                // Made in Estuary: Calls.start doesn't come here then.
-                WhatsAppCallMode.WhatsApp, WhatsAppCallMode.Estuary -> inWhatsApp(context, digits, video)
+            when {
+                phone -> if (digits != null) dial(context, digits) else toast(context, R.string.call_wa_no_number)
+                else -> inWhatsApp(context, digits, video)
             }
         }
     }
@@ -115,12 +117,23 @@ object WhatsAppCalls {
     }
 
     /**
+     * Calls the WhatsApp group [chat] in the WhatsApp app: as far as it goes, its chat list (it
+     * has no link to a group), with a hint to call from the group there.
+     */
+    suspend fun callGroup(app: EstuaryApplication, context: Context, chat: ChatRef) {
+        openChat(app, context, chat, isGroup = true)
+        withContext(Dispatchers.Main) {
+            if (PACKAGES.any { installed(context, it) }) toast(context, R.string.call_wa_open_group)
+        }
+    }
+
+    /**
      * Whether WhatsApp calls ring in Estuary: when they're made here, and either the WhatsApp app
      * isn't on the phone (else it rings itself) or the user wants both to ring.
      */
     fun ringsHere(app: EstuaryApplication): Boolean {
         val prefs = app.prefs.current
-        if (prefs.whatsAppCalls != WhatsAppCallMode.Estuary) return false
+        if (!prefs.whatsAppCallsInEstuary) return false
         return prefs.whatsAppRingWithApp || PACKAGES.none { installed(app, it) }
     }
 

@@ -1,5 +1,7 @@
 package chat.estuary.ui.timeline
 
+import chat.estuary.ui.common.SheetDialog
+import chat.estuary.ui.common.AppPopup
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -21,10 +23,6 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.foundation.content.consume
-import androidx.compose.foundation.content.contentReceiver
-import androidx.compose.foundation.content.hasMediaType
-import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.ui.graphics.Color
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.AnimatedVisibility
@@ -40,6 +38,9 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.graphicsLayer
@@ -48,7 +49,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import chat.estuary.core.ReadReceipt
 import chat.estuary.core.ReplyPreview
 import chat.estuary.ui.common.SendingClock
@@ -87,8 +90,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.KeyboardActionHandler
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material.icons.Icons
@@ -137,11 +140,17 @@ import chat.estuary.calls.WhatsAppCalls
 import chat.estuary.R
 import chat.estuary.core.ChatRef
 import chat.estuary.core.EventContent
+import chat.estuary.core.FormattedText
+import chat.estuary.core.EventResponse
+import chat.estuary.scheduled.ScheduledMessage
+import chat.estuary.scheduled.ScheduledMessages
+import android.widget.Toast
 import chat.estuary.core.MessageBody
 import chat.estuary.core.SendState
 import chat.estuary.core.TimelineEvent
 import chat.estuary.notifications.ChatTarget
 import chat.estuary.ui.common.InitialsAvatar
+import chat.estuary.ui.common.LocalAccountLooks
 import chat.estuary.privacy.LockedChatGate
 import chat.estuary.ui.common.chatTitleStyle
 import chat.estuary.ui.common.coreViewModel
@@ -150,6 +159,7 @@ import chat.estuary.ui.common.formatTime
 import chat.estuary.ui.common.identityColor
 import chat.estuary.ui.common.messageBodyText
 import chat.estuary.ui.common.stateChangeText
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -164,11 +174,15 @@ import chat.estuary.ui.media.MediaContent
 import chat.estuary.ui.media.MediaViewer
 import chat.estuary.ui.media.CaptionMentions
 import chat.estuary.ui.media.SendMediaDialog
+import chat.estuary.ui.media.ViewerActions
 import chat.estuary.ui.media.ViewerItem
 import chat.estuary.ui.media.formatDuration
 import chat.estuary.ui.media.sendDrafts
 import chat.estuary.ui.media.sendKeyboardContent
 import chat.estuary.ui.media.sendVoice
+import com.mohamedrejeb.richeditor.annotation.ExperimentalRichTextApi
+import com.mohamedrejeb.richeditor.model.RichTextState
+import com.mohamedrejeb.richeditor.ui.BasicRichTextEditor
 
 /**
  * One chat. [onBack] is null where there is nowhere to go back to (inside a bubble).
@@ -230,7 +244,7 @@ private fun TimelineContent(
 ) {
     val prefsStore = (LocalContext.current.applicationContext as EstuaryApplication).prefs
     val viewModel = coreViewModel(key = "timeline:${chat.accountId}:${chat.id}:${threadRoot.orEmpty()}") {
-        TimelineViewModel(it, chat, isDirect, threadRoot, showRoomEvents = prefsStore.prefs.map { p -> p.showRoomEvents })
+        TimelineViewModel(it, chat, isDirect, threadRoot, showRoomEvents = prefsStore.prefs.map { p -> p.showRoomEvents }, showUnsupported = prefsStore.prefs.map { p -> p.showUnsupported })
     }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
@@ -240,19 +254,31 @@ private fun TimelineContent(
 
     var forwarding by remember { mutableStateOf<List<TimelineEvent>?>(null) }
     var showPins by remember { mutableStateOf(false) }
+    var showScheduled by remember { mutableStateOf(false) }
+    if (showScheduled) ScheduledSheet(chat) { showScheduled = false }
 
     // Attachments: pick, preview (captions, editing, HD), then send in the background.
     var attaching by remember { mutableStateOf(false) }
     var creatingPoll by remember { mutableStateOf(false) }
+    var creatingEvent by remember { mutableStateOf(false) }
+    if (creatingEvent) {
+        CreateEventDialog(
+            onDismiss = { creatingEvent = false },
+            onCreate = { event ->
+                creatingEvent = false
+                viewModel.sendEvent(event)
+            },
+        )
+    }
     if (creatingPoll) {
         CreatePollDialog(
-            canHideResults = chat.network == NetworkKind.MATRIX,
+            whatsApp = chat.network == NetworkKind.WHATS_APP,
             onDismiss = { creatingPoll = false },
-            onCreate = { question, answers, maxSelections, disclosed ->
+            onCreate = { poll ->
                 creatingPoll = false
-                viewModel.sendPoll(question, answers, maxSelections, disclosed)
+                viewModel.sendPoll(poll)
             },
-            draftKey = "${chat.accountId}/${chat.id}",
+            draftKey = Drafts.key(chat),
         )
     }
     var picked by remember { mutableStateOf<List<android.net.Uri>?>(null) }
@@ -379,6 +405,9 @@ private fun TimelineContent(
             onVideo = { startCamera(true) },
             onFile = { pickFiles.launch(arrayOf("*/*")) },
             onPoll = { creatingPoll = true },
+            // WhatsApp's phones now keep events outside the chat (they send invites to them), and
+            // don't show the kind of event Estuary can send: so none is offered until that works.
+            onEvent = null,
             onLocation = {
                 val permissions = arrayOf(
                     android.Manifest.permission.ACCESS_FINE_LOCATION,
@@ -420,6 +449,16 @@ private fun TimelineContent(
         )
     }
     val target = remember(chat, name, isDirect) { ChatTarget(chat, name, isDirect) }
+    // Slash commands that do something in the chat (SlashActions.kt).
+    val slashActions = rememberSlashActions(
+        chat = chat,
+        viewModel = viewModel,
+        replyTo = state.replyTo,
+        onProfile = { id -> profile = Triple(id, null, null) },
+        onLeft = { onBack?.invoke() },
+    )
+    // WhatsApp groups: "@" suggests contacts who aren't in the group too.
+    val outsiders = rememberOutsiderMentions(chat, isDirect, viewModel)
 
     // While on screen, the chat gets no notifications and its current one goes away.
     LifecycleResumeEffect(target) {
@@ -523,7 +562,24 @@ private fun TimelineContent(
                                 )
                             }
                         } else {
-                            Text(name, style = chatTitleStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            // With two accounts on the network: which one this chat is on.
+                            val accountLook = LocalAccountLooks.current.shown(chat.accountId)
+                            Column {
+                                Text(name, style = chatTitleStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (accountLook != null) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Box(Modifier.size(8.dp).background(accountLook.color, CircleShape))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(
+                                            accountLook.label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 },
@@ -552,8 +608,41 @@ private fun TimelineContent(
         },
         bottomBar = {
             val typing by viewModel.typing.collectAsStateWithLifecycle()
+            Column {
+            if (threadRoot == null) {
+                ScheduledBar(
+                    chat,
+                    onOpen = { showScheduled = true },
+                    modifier = Modifier.background(MaterialTheme.colorScheme.background),
+                )
+            }
             Composer(
-                onSend = { text, mentions -> viewModel.send(text, mentions) },
+                onSend = viewModel::send,
+                onSchedule = if (threadRoot == null) {
+                    { message, at ->
+                        ScheduledMessages.put(
+                            app,
+                            ScheduledMessage(
+                                chat = chat,
+                                atMs = at,
+                                text = FormattedText(message.body, message.html, message.markdown, message.emote),
+                                mentions = message.mentions,
+                                replyTo = state.replyTo?.eventId,
+                            ),
+                        )
+                        viewModel.cancelReply()
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.scheduled_for, scheduledTime(context, at)),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                } else {
+                    null
+                },
+                onCommand = slashActions,
+                onNotice = viewModel::notice,
+                outsiders = outsiders,
                 draftKey = Drafts.key(chat, threadRoot),
                 accountId = chat.accountId,
                 searchMembers = viewModel::members,
@@ -577,12 +666,22 @@ private fun TimelineContent(
                 },
                 onAttach = { attaching = true },
                 formatting = formatting,
+                onToggleFormatting = { formatting = !formatting },
                 stickers = if (chat.network == NetworkKind.MATRIX) {
                     { viewModel.imagePacks() }
                 } else {
                     null
                 },
                 onSticker = { viewModel.sendSticker(it) },
+                makeSticker = if (chat.network == NetworkKind.WHATS_APP) {
+                    { uri ->
+                        // As a sticker from the keyboard: made 512×512 WebP and sent.
+                        sendKeyboardContent(app, chat, uri, state.replyTo?.eventId)
+                        viewModel.cancelReply()
+                    }
+                } else {
+                    null
+                },
                 recentStickers = if (chat.network == NetworkKind.WHATS_APP) {
                     { sticker ->
                         sendRecentSticker(app, chat, sticker, state.replyTo?.eventId)
@@ -596,6 +695,7 @@ private fun TimelineContent(
                     viewModel.cancelReply()
                 },
             )
+            }
         },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
@@ -729,13 +829,43 @@ private fun TimelineList(
     var viewer by remember { mutableStateOf<ViewerItem?>(null) }
     // The message it's from, so the viewer can page through the chat's other photos and videos.
     var viewerFrom by remember { mutableStateOf<TimelineEvent?>(null) }
-    viewer?.let { MediaViewer(it, onDismiss = { viewer = null }, chat = chat, from = viewerFrom) }
+    viewer?.let {
+        // The viewer acts on the message on screen as the timeline has it now (reactions update).
+        val loaded = remember(rows) {
+            rows.flatMap { row -> row.messages }.mapNotNull { e -> e.eventId?.let { id -> id to e } }.toMap()
+        }
+        MediaViewer(
+            it,
+            onDismiss = { viewer = null },
+            chat = chat,
+            from = viewerFrom,
+            actions = ViewerActions(
+                eventOf = { id -> loaded[id] },
+                onReply = { event ->
+                    viewer = null
+                    viewModel.startReply(event)
+                },
+                onReact = viewModel::toggleReaction,
+                onForward = { event -> onForward(listOf(event)) },
+                onMore = { event ->
+                    viewer = null
+                    actionsFor = event
+                },
+            ),
+        )
+    }
     val sheetApp = LocalContext.current.applicationContext as EstuaryApplication
     actionsFor?.let { event ->
         MessageActionsSheet(
             event = event,
             onDismiss = { actionsFor = null },
             onReact = { viewModel.toggleReaction(event, it) },
+            imagePacks = if (chat.network == NetworkKind.MATRIX) {
+                { viewModel.imagePacks() }
+            } else {
+                null
+            },
+            accountId = chat.accountId,
             onReply = { viewModel.startReply(event) },
             onEdit = { viewModel.startEdit(event) },
             onDelete = { viewModel.delete(event) },
@@ -755,7 +885,12 @@ private fun TimelineList(
                 null
             },
             onRetry = if (event.sendState is SendState.Failed) { { viewModel.retry(event) } } else null,
-            onDiscard = if (event.sendState is SendState.Failed) { { viewModel.discard(event) } } else null,
+            // A failed message, or the user's own one still sending ("Delete": see TimelineViewModel.discard).
+            onDiscard = if (event.sendState is SendState.Failed || (event.isOwn && event.sendState == SendState.Sending)) {
+                { viewModel.discard(event) }
+            } else {
+                null
+            },
             isStarred = event.eventId in state.starred,
             onStar = { viewModel.star(event, chatName) },
             onDeleteForMe = { viewModel.deleteForMe(event) },
@@ -784,7 +919,8 @@ private fun TimelineList(
 
     var highlighted by remember { mutableStateOf<String?>(null) }
     val scrollToEvent: (String) -> Unit = { eventId ->
-        val index = newestFirst.indexOfFirst { it is TimelineRow.Bubble && it.event.eventId == eventId }
+        // A photo of a gallery: the gallery.
+        val index = newestFirst.indexOfFirst { it.shows(eventId) }
         if (index >= 0) {
             scope.launch {
                 listState.animateScrollToItem(index, -listState.layoutInfo.viewportSize.height / 3)
@@ -802,7 +938,7 @@ private fun TimelineList(
     LaunchedEffect(focus, rows.size, state.reachedStart, state.paginating) {
         val (focusChat, eventId) = focus ?: return@LaunchedEffect
         if (focusChat != chat) return@LaunchedEffect
-        val found = newestFirst.any { it is TimelineRow.Bubble && it.event.eventId == eventId }
+        val found = newestFirst.any { it.shows(eventId) }
         when {
             found -> {
                 app.pendingFocus.value = null
@@ -853,12 +989,7 @@ private fun TimelineList(
         LazyColumn(
             state = listState,
             reverseLayout = true,
-            contentPadding = PaddingValues(
-                start = 12.dp,
-                end = 12.dp,
-                top = padding.calculateTopPadding() + 8.dp,
-                bottom = padding.calculateBottomPadding() + 8.dp,
-            ),
+            contentPadding = remember(padding) { ScaffoldPadding(padding, start = 12.dp, end = 12.dp, top = 8.dp, bottom = 8.dp) },
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(revealWidth) {
@@ -903,6 +1034,8 @@ private fun TimelineList(
                             },
                             onVote = viewModel::vote,
                             onEndPoll = viewModel::endPoll,
+                            onAddPollAnswer = viewModel::addPollAnswer,
+                            onRespondToEvent = viewModel::respondToEvent,
                             selecting = state.selected.isNotEmpty(),
                             onToggleSelect = viewModel::toggleSelected,
                             onOpenThread = if (threadRoot == null && onOpenThread != null) {
@@ -913,15 +1046,33 @@ private fun TimelineList(
                             looks = looks,
                         )
                     }
-                    is TimelineRow.Gallery -> GalleryRow(
-                        row = row,
-                        accountId = chat.accountId,
-                        onOpen = { event, item ->
-                            viewerFrom = event
-                            viewer = item
-                        },
-                        onLongPress = { actionsFor = it },
-                    )
+                    // Selected (or jumped to) as one message, like a bubble.
+                    is TimelineRow.Gallery -> Box(
+                        Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                animateColorAsState(
+                                    if (row.events.any { it.eventId != null && (it.eventId == highlighted || it.eventId in state.selected) }) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                    } else {
+                                        Color.Transparent
+                                    },
+                                    label = "highlight",
+                                ).value,
+                            ),
+                    ) {
+                        GalleryRow(
+                            row = row,
+                            accountId = chat.accountId,
+                            onOpen = { event, item ->
+                                viewerFrom = event
+                                viewer = item
+                            },
+                            selecting = state.selected.isNotEmpty(),
+                            onToggleSelect = { viewModel.toggleSelectedAll(row.events) },
+                            onToggleReaction = viewModel::toggleReaction,
+                        )
+                    }
                     is TimelineRow.Notice -> CenteredNote(stateChangeText(row.change), chip = looks.onWallpaper)
                     is TimelineRow.CallLog -> CallLogRow(
                         row,
@@ -950,7 +1101,7 @@ private fun TimelineList(
             exit = fadeOut() + scaleOut(),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = padding.calculateBottomPadding() + 12.dp),
+                .padding(remember(padding) { ScaffoldPadding(padding, end = 16.dp, bottom = 12.dp, withTop = false) }),
         ) {
             JumpToLatestButton(newWhileAway) {
                 listScope.launch {
@@ -1011,6 +1162,8 @@ private fun MessageBubble(
     onOpenMedia: (ViewerItem) -> Unit,
     onVote: (TimelineEvent, List<String>) -> Unit,
     onEndPoll: (TimelineEvent) -> Unit,
+    onAddPollAnswer: (TimelineEvent, String) -> Unit,
+    onRespondToEvent: (TimelineEvent, EventResponse) -> Unit,
     selecting: Boolean,
     onToggleSelect: (TimelineEvent) -> Unit,
     onOpenThread: ((TimelineEvent) -> Unit)?,
@@ -1224,6 +1377,8 @@ private fun MessageBubble(
                                     onOpenMedia,
                                     onVote = { onVote(event, it) },
                                     onEndPoll = { onEndPoll(event) },
+                                    onAddPollAnswer = { onAddPollAnswer(event, it) },
+                                    onRespondToEvent = { onRespondToEvent(event, it) },
                                     received = !event.isOwn,
                                 )
                             }
@@ -1384,6 +1539,8 @@ private fun BubbleBody(
     onOpenMedia: (ViewerItem) -> Unit,
     onVote: (List<String>) -> Unit,
     onEndPoll: () -> Unit,
+    onAddPollAnswer: (String) -> Unit = {},
+    onRespondToEvent: (EventResponse) -> Unit = {},
     /** Someone else's message (its photos and videos may be saved to the gallery). */
     received: Boolean = false,
 ) {
@@ -1403,16 +1560,22 @@ private fun BubbleBody(
         is MessageBody.UnableToDecrypt,
         is MessageBody.Unsupported,
         -> {
-            // A WhatsApp view-once message that opens on the phone only: tapping opens WhatsApp.
+            // A WhatsApp message Estuary can't show, or a view-once one that opens on the phone
+            // only: tapping opens the chat in WhatsApp. (The other view-once placeholders are the
+            // user's own or already opened.)
             val chat = LocalBubbleExtras.current?.chat
-            val inWhatsApp = chat != null && (body as? MessageBody.Unsupported)?.eventType == "view_once_unavailable"
+            val eventType = (body as? MessageBody.Unsupported)?.eventType
+            val inWhatsApp = chat != null && chat.network == NetworkKind.WHATS_APP && eventType != null &&
+                (eventType == "view_once_unavailable" || !eventType.startsWith("view_once"))
             val context = LocalContext.current
+            val text = messageBodyText(body)
             Text(
-                messageBodyText(body),
+                // "Unsupported message: Group invite · Open in WhatsApp" (the view-once text says so itself).
+                if (inWhatsApp && eventType != "view_once_unavailable") stringResource(R.string.wa_unsupported_open, text) else text,
                 style = MaterialTheme.typography.bodyMedium,
                 fontStyle = FontStyle.Italic,
                 color = if (inWhatsApp) MaterialTheme.colorScheme.primary else muted,
-                modifier = if (inWhatsApp && chat != null) {
+                modifier = if (inWhatsApp) {
                     Modifier.clickable {
                         val app = context.applicationContext as EstuaryApplication
                         app.appScope.launch {
@@ -1427,7 +1590,8 @@ private fun BubbleBody(
         is MessageBody.Media -> MediaContent(body, accountId, onOpenMedia, received)
         is MessageBody.Location -> LocationContent(body)
         is MessageBody.Contact -> ContactContent(body, accountId)
-        is MessageBody.Poll -> PollContent(body, onVote, onEndPoll)
+        is MessageBody.Poll -> PollContent(body, onVote, onEndPoll, onAddPollAnswer)
+        is MessageBody.Event -> EventCard(body.event, accountId, onRespondToEvent)
     }
 }
 
@@ -1593,11 +1757,19 @@ private fun ReadMarker() {
  * Message input: a rounded, outlined field on the screen's own background, with a send button that
  * appears once there is something to send, and the message being replied to above it. Sits above
  * the navigation bar (not in a bubble, which has none) and moves up with the keyboard.
+ *
+ * The field is a rich-text editor (RichComposer.kt): bold, lists, quotes and so on show as they are
+ * typed, from the formatting bar, the selection menu or typed Markdown, and are sent as HTML
+ * (Matrix) or WhatsApp's markers. A message starting with "/" may be a command (SlashCommands.kt).
  */
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@OptIn(ExperimentalRichTextApi::class)
 @Composable
 private fun Composer(
-    onSend: (String, List<Mention>) -> Unit,
+    onSend: (ComposedMessage) -> Unit,
+    /** A slash command that does something instead of sending; `true` once it's been done. */
+    onCommand: suspend (SlashAction) -> Boolean,
+    /** Says something under the chat (a command's wrong use). */
+    onNotice: (String) -> Unit,
     draftKey: String,
     accountId: String,
     searchMembers: suspend (String) -> List<Member>,
@@ -1616,25 +1788,44 @@ private fun Composer(
     onIncomingUsed: () -> Unit = {},
     /** A GIF or sticker picked in the keyboard (e.g. Gboard). */
     onKeyboardImage: (android.net.Uri) -> Unit = {},
-    /** Formatting is written WhatsApp's way (else Markdown). */
+    /** Formatting is written WhatsApp's way (else Matrix HTML). */
     whatsApp: Boolean = false,
     /** Show the formatting bar under the field. */
     formatting: Boolean = false,
+    /** Shows or hides the formatting bar (while editing, in the attach button's place). */
+    onToggleFormatting: () -> Unit = {},
     /** The network's sticker packs, if it has them (for the emoji panel). */
     stickers: (suspend () -> List<ImagePack>)? = null,
     onSticker: (PackImage) -> Unit = {},
     /** WhatsApp: sends one of the recent stickers (the emoji panel's Stickers tab). */
     recentStickers: SendRecentSticker? = null,
+    /** WhatsApp groups: contacts not in the group, suggested for "@" too. */
+    outsiders: OutsiderMentions? = null,
+    /** Holding Send schedules the message for a time (Unix ms); `null`: it can't be. */
+    onSchedule: ((ComposedMessage, Long) -> Unit)? = null,
+    /** WhatsApp: makes a sticker of a photo and sends it. */
+    makeSticker: ((android.net.Uri) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     // Settings › Chats › Enter sends.
     val enterSends = (context.applicationContext as EstuaryApplication).prefs.prefs
         .collectAsStateWithLifecycle().value.enterSends
-    // The chat's draft, kept as it's typed.
-    val input = rememberSaveable(draftKey, saver = androidx.compose.foundation.text.input.TextFieldState.Saver) {
-        androidx.compose.foundation.text.input.TextFieldState(Drafts.get(context, draftKey))
+    // The chat's draft, kept as it's typed (with its formatting).
+    val editor = rememberSaveable(draftKey, saver = RichComposerSaver) {
+        RichTextState().apply { loadDraft(context, draftKey) }
     }
-    val text = input.text.toString()
+    val colors = MaterialTheme.colorScheme
+    LaunchedEffect(editor, colors) {
+        // Each change rebuilds the editor's text, so only what differs is set.
+        val config = editor.config
+        if (config.linkColor != colors.primary) config.linkColor = colors.primary
+        if (config.codeSpanBackgroundColor != colors.surfaceContainerHighest) config.codeSpanBackgroundColor = colors.surfaceContainerHighest
+        if (config.codeSpanStrokeColor != Color.Transparent) config.codeSpanStrokeColor = Color.Transparent
+    }
+    // The text as typed (lines as lines) and the part before the cursor, which suggestions follow.
+    val fieldText = editor.annotatedString.text
+    val text = remember(fieldText) { editor.toText() }
+    val beforeCursor = text.substring(0, editor.selection.min.coerceIn(0, text.length))
     // The emoji panel, in the keyboard's place.
     var emojiOpen by rememberSaveable { mutableStateOf(false) }
     // Opened while the keyboard was up: ignore the keyboard until it has gone.
@@ -1642,52 +1833,92 @@ private fun Composer(
     val formatLabels = rememberFormatLabels()
     val currentEditing by androidx.compose.runtime.rememberUpdatedState(editing)
     val currentOnTextChange by androidx.compose.runtime.rememberUpdatedState(onTextChange)
-    val currentOnKeyboardImage by androidx.compose.runtime.rememberUpdatedState(onKeyboardImage)
-    // Text set here rather than typed (it isn't typing).
-    val programmatic = remember { arrayOfNulls<String>(1) }
-    fun setText(value: String) {
-        if (value == input.text.toString()) return
-        programmatic[0] = value
-        input.setTextAndPlaceCursorAtEnd(value)
+    // Content set here rather than typed (it isn't typing).
+    val programmatic = remember { booleanArrayOf(false) }
+    fun load(block: RichTextState.() -> Unit) {
+        val before = editor.annotatedString.text
+        programmatic[0] = true
+        editor.block()
+        // Nothing changed: no change will come to clear the mark.
+        if (editor.annotatedString.text == before) programmatic[0] = false
     }
-    LaunchedEffect(input) {
-        androidx.compose.runtime.snapshotFlow { input.text.toString() }
-            .collect { value ->
-                val typed = programmatic[0] == null && value != Drafts.get(context, draftKey)
-                programmatic[0] = null
-                if (typed) currentOnTextChange(value)
-                if (currentEditing == null) Drafts.set(context, draftKey, value)
+    LaunchedEffect(editor) {
+        var last = editor.toText()
+        snapshotFlow { editor.annotatedString.text }
+            .collect {
+                var now = editor.toText()
+                val typed = !programmatic[0] && now != last
+                // Typed Markdown becomes formatting; Enter on an empty quote line leaves the quote.
+                if (typed && now.length > last.length) {
+                    val changed = editor.applyTypingShortcut(whatsApp) ||
+                        (now.getOrNull(editor.selection.min - 1) == '\n' && editor.leaveEmptyBlock())
+                    if (changed) now = editor.toText()
+                }
+                programmatic[0] = false
+                last = now
+                if (typed) currentOnTextChange(now)
+                if (currentEditing == null) saveDraft(context, draftKey, editor)
             }
     }
     LaunchedEffect(incoming) {
         val shared = incoming ?: return@LaunchedEffect
-        val current = input.text.toString()
-        if (!current.contains(shared)) setText(if (current.isBlank()) shared else "$current\n$shared")
-        onIncomingUsed()
-    }
-    // GIFs and stickers from the keyboard are sent right away, like WhatsApp does.
-    val receiver = remember {
-        androidx.compose.foundation.content.ReceiveContentListener { content ->
-            if (!content.hasMediaType(androidx.compose.foundation.content.MediaType.Image)) {
-                content
-            } else {
-                content.consume { item -> item.uri?.also { currentOnKeyboardImage(it) } != null }
-            }
+        if (!text.contains(shared)) {
+            load { if (text.isBlank()) loadPlain(shared) else addTextAtIndex(annotatedString.text.length, "\n$shared") }
         }
+        onIncomingUsed()
     }
     val mentions = remember { androidx.compose.runtime.mutableStateListOf<Mention>() }
     var suggestions by remember { mutableStateOf<List<Member>>(emptyList()) }
-    val mentionQuery = mentionQuery(text)
+    var outsiderSuggestions by remember { mutableStateOf<List<Member>>(emptyList()) }
+    val mentionQuery = mentionQuery(beforeCursor)
     LaunchedEffect(mentionQuery) {
         if (mentionQuery == null) {
             suggestions = emptyList()
+            outsiderSuggestions = emptyList()
         } else {
             kotlinx.coroutines.delay(150)
-            suggestions = searchMembers(mentionQuery)
+            val members = searchMembers(mentionQuery)
+            suggestions = members
+            outsiderSuggestions = outsiders?.takeIf { mentionQuery.isNotBlank() }?.search(mentionQuery, members).orEmpty()
         }
     }
+    // The "@…" being typed (before the cursor) becomes [label], standing for [mention].
+    fun insertMention(label: String, mention: Mention) {
+        val before = editor.toText().take(editor.selection.min)
+        val at = before.lastIndexOf('@')
+        if (at < 0) return
+        editor.replaceTextRange(TextRange(at, before.length), "$label ")
+        mentions += mention
+        suggestions = emptyList()
+        outsiderSuggestions = emptyList()
+    }
+    // Someone not in the group, picked: added first (the user is an admin), then mentioned.
+    var adding by remember { mutableStateOf<Member?>(null) }
+    val addScope = rememberCoroutineScope()
+    adding?.let { person ->
+        SheetDialog(
+            onDismissRequest = { adding = null },
+            title = { Text(stringResource(R.string.mention_add_title, person.name)) },
+            text = { Text(stringResource(R.string.mention_add_text)) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    adding = null
+                    addScope.launch {
+                        if (outsiders?.add(person) == true) insertMention("@" + person.name, Mention(person.userId, "@" + person.name))
+                    }
+                }) { Text(stringResource(R.string.mention_add_confirm)) }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { adding = null }) { Text(stringResource(R.string.action_cancel)) }
+            },
+        )
+    }
     // Matrix: "#" suggests the account's rooms and spaces, ":" custom emoji (ComposerReferences.kt).
-    val references = rememberReferenceSuggestions(text, accountId, enabled = !whatsApp, packs = stickers)
+    val references = rememberReferenceSuggestions(beforeCursor, accountId, enabled = !whatsApp, packs = stickers)
+    // "/…" at the start: the commands it may be.
+    val commandQuery = beforeCursor.takeIf { it.startsWith("/") && it.none(Char::isWhitespace) }?.substring(1)
+    var showHelp by remember { mutableStateOf(false) }
+    if (showHelp) CommandHelpDialog(whatsApp, onDismiss = { showHelp = false })
     val recorder = remember { VoiceRecorder(context) }
     var recording by remember { mutableStateOf(false) }
     var cancelling by remember { mutableStateOf(false) }
@@ -1704,19 +1935,28 @@ private fun Composer(
         }
     }
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { recorder.cancel() } }
-    // Editing starts with the message's text; afterwards the draft comes back.
+    // Editing starts with the message's text and formatting; afterwards the draft comes back.
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(editing?.eventId) {
         val id = editing?.eventId
         if (id == editingId) return@LaunchedEffect
         editingId = id
-        setText(editing?.plainText() ?: Drafts.get(context, draftKey))
+        load {
+            val html = editing?.formattedText()
+            when {
+                editing == null -> loadDraft(context, draftKey)
+                html != null -> loadHtml(html)
+                else -> loadPlain(editing.plainText().orEmpty())
+            }
+        }
     }
-    val colors = MaterialTheme.colorScheme
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val density = LocalDensity.current
-    val imeBottom = WindowInsets.ime.getBottom(density)
+    // The keyboard's height, read where it's needed rather than here: read here, the whole
+    // composer would recompose on every frame of the keyboard's animation.
+    val ime = WindowInsets.ime
+    val imeBottom = { ime.getBottom(density) }
     val navigationBottom = if (inBubble) 0 else WindowInsets.navigationBars.getBottom(density)
     // The keyboard's height once it has settled, so the panel takes exactly its place.
     var keyboardHeight by remember { mutableIntStateOf(EmojiPanelPrefs.keyboardHeight(context)) }
@@ -1726,34 +1966,40 @@ private fun Composer(
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     LaunchedEffect(emojiSearching) {
         // Left the search box for the message field: the keyboard is for typing now.
-        if (!emojiSearching && emojiOpen && imeBottom > 0) emojiOpen = false
+        if (!emojiSearching && emojiOpen && imeBottom() > 0) emojiOpen = false
     }
-    LaunchedEffect(imeBottom) {
-        val wasUp = lastImeBottom > 0
-        lastImeBottom = imeBottom
-        if (emojiSearching) {
-            // The keyboard went away (back, or its hide key): the search ends, the panel stays.
-            if (wasUp && imeBottom == 0) focusManager.clearFocus()
-            return@LaunchedEffect
+    LaunchedEffect(ime, density) {
+        snapshotFlow { ime.getBottom(density) }.collectLatest { bottom ->
+            val wasUp = lastImeBottom > 0
+            lastImeBottom = bottom
+            if (emojiSearching) {
+                // The keyboard went away (back, or its hide key): the search ends, the panel stays.
+                if (wasUp && bottom == 0) focusManager.clearFocus()
+                return@collectLatest
+            }
+            if (keyboardLeaving) {
+                if (bottom == 0) keyboardLeaving = false
+                return@collectLatest
+            }
+            if (bottom == 0) return@collectLatest
+            // Settled (a newer height cancels this).
+            kotlinx.coroutines.delay(150)
+            keyboardHeight = bottom
+            EmojiPanelPrefs.setKeyboardHeight(context, bottom)
+            // The keyboard came back (its button, or a tap in the field): the panel gives way.
+            emojiOpen = false
         }
-        if (keyboardLeaving) {
-            if (imeBottom == 0) keyboardLeaving = false
-            return@LaunchedEffect
-        }
-        if (imeBottom == 0) return@LaunchedEffect
-        kotlinx.coroutines.delay(150)
-        keyboardHeight = imeBottom
-        EmojiPanelPrefs.setKeyboardHeight(context, imeBottom)
-        // The keyboard came back (its button, or a tap in the field): the panel gives way.
-        emojiOpen = false
     }
     val panelHeight = with(density) {
         if (keyboardHeight > 0) (keyboardHeight - navigationBottom).toDp().coerceAtLeast(240.dp) else 300.dp
     }
     // While searching: the panel gives up to the keyboard only the room it takes, so the composer
     // glides (rather than dropping and jumping back) as the keyboard comes and goes.
-    val searchPanelHeight = with(density) {
-        (panelHeight - (imeBottom - navigationBottom).coerceAtLeast(0).toDp()).coerceAtLeast(196.dp)
+    // Read in composition only while searching, which follows the keyboard frame by frame.
+    val searchPanelHeight = if (!emojiSearching) {
+        panelHeight
+    } else {
+        with(density) { (panelHeight - (imeBottom() - navigationBottom).coerceAtLeast(0).toDp()).coerceAtLeast(196.dp) }
     }
     // The emoji lists load once per process: start now, so the panel opens without waiting.
     LaunchedEffect(Unit) { EmojiData.load(context) }
@@ -1771,14 +2017,66 @@ private fun Composer(
             keyboard?.show()
         }
     }
-    val send = {
-        if (text.isNotBlank()) {
-            val trimmed = text.trim()
-            onSend(trimmed, mentions.filter { trimmed.contains(it.text) })
-            mentions.clear()
-            if (editing == null) Drafts.set(context, draftKey, "")
-            setText("")
+    val commandScope = rememberCoroutineScope()
+    fun clear() {
+        mentions.clear()
+        if (editing == null) Drafts.set(context, draftKey, "")
+        load { loadPlain("") }
+    }
+    val send: () -> Unit = send@{
+        if (text.isBlank()) return@send
+        when (val slash = parseSlash(text.trim(), whatsApp, mentions)) {
+            is Slash.Usage -> onNotice(context.getString(R.string.command_usage, commandUsage(context, slash.spec)))
+            is Slash.Run -> when (slash.action) {
+                SlashAction.Help -> {
+                    showHelp = true
+                    clear()
+                }
+                else -> commandScope.launch { if (onCommand(slash.action)) clear() }
+            }
+            is Slash.Send -> {
+                // The command goes; what follows is the message.
+                load { removeTextRange(TextRange(0, slash.length.coerceAtMost(annotatedString.text.length))) }
+                slash.prefix?.let { prefix ->
+                    load { addTextAtIndex(0, if (toText().isBlank()) prefix else "$prefix ") }
+                }
+                onSend(composeMessage(editor, whatsApp, mentions, slash.spec))
+                clear()
+            }
+            Slash.None -> {
+                onSend(composeMessage(editor, whatsApp, mentions, null))
+                clear()
+            }
         }
+    }
+    // "Send later" (hold Send): the message as it would be sent, at the time picked.
+    var scheduling by remember { mutableStateOf(false) }
+    val schedule: (Long) -> Unit = schedule@{ at ->
+        if (text.isBlank() || onSchedule == null) return@schedule
+        when (val slash = parseSlash(text.trim(), whatsApp, mentions)) {
+            is Slash.Send -> {
+                load { removeTextRange(TextRange(0, slash.length.coerceAtMost(annotatedString.text.length))) }
+                slash.prefix?.let { prefix ->
+                    load { addTextAtIndex(0, if (toText().isBlank()) prefix else "$prefix ") }
+                }
+                onSchedule(composeMessage(editor, whatsApp, mentions, slash.spec), at)
+                clear()
+            }
+            Slash.None -> {
+                onSchedule(composeMessage(editor, whatsApp, mentions, null), at)
+                clear()
+            }
+            else -> onNotice(context.getString(R.string.schedule_command))
+        }
+    }
+    if (scheduling) {
+        ScheduleSendDialog(
+            onPick = { at ->
+                scheduling = false
+                schedule(at)
+            },
+            onDismiss = { scheduling = false },
+        )
     }
     Column(
         Modifier
@@ -1798,26 +2096,26 @@ private fun Composer(
                 modifier = Modifier.padding(start = 12.dp, bottom = 4.dp),
             )
         }
+        if (commandQuery != null) {
+            CommandSuggestions(commandQuery, whatsApp) { spec ->
+                editor.replaceTextRange(TextRange(0, beforeCursor.length), "/${spec.command} ")
+            }
+        }
         if (mentionQuery != null) {
+            // The "@…" being typed is replaced by the person picked.
             MentionSuggestions(
                 members = suggestions,
                 accountId = accountId,
-                onPick = { member ->
-                    val label = "@" + member.name
-                    setText(text.substring(0, text.lastIndexOf('@')) + label + " ")
-                    mentions += Mention(member.userId, label)
-                    suggestions = emptyList()
-                },
+                onPick = { member -> insertMention("@" + member.name, Mention(member.userId, "@" + member.name)) },
                 everyone = everyoneMention(mentionQuery, whatsApp, isDirect),
-                onPickEveryone = { everyone ->
-                    setText(text.substring(0, text.lastIndexOf('@')) + everyone.text + " ")
-                    mentions += everyone
-                    suggestions = emptyList()
-                },
+                onPickEveryone = { everyone -> insertMention(everyone.text, everyone) },
+                outsiders = outsiderSuggestions,
+                canAddOutsiders = outsiders?.canAdd == true,
+                onPickOutsider = { adding = it },
             )
         }
-        ReferenceSuggestionList(references, text, accountId) { newText, reference ->
-            setText(newText)
+        ReferenceSuggestionList(references, beforeCursor, accountId) { start, label, reference ->
+            editor.replaceTextRange(TextRange(start, beforeCursor.length), label)
             mentions += reference
         }
         AnimatedVisibility(visible = replyTo != null) {
@@ -1831,6 +2129,15 @@ private fun Composer(
                 IconButton(onClick = onAttach, modifier = Modifier.size(44.dp)) {
                     Icon(painterResource(R.drawable.ic_attach), stringResource(R.string.composer_attach), tint = colors.onSurfaceVariant)
                 }
+            } else {
+                // Nothing to attach to an edit, but its formatting can change: the bar's switch.
+                IconButton(onClick = onToggleFormatting, modifier = Modifier.size(44.dp)) {
+                    Icon(
+                        painterResource(R.drawable.ic_text_format),
+                        stringResource(if (formatting) R.string.attach_formatting_hide else R.string.attach_formatting_show),
+                        tint = if (formatting) colors.primary else colors.onSurfaceVariant,
+                    )
+                }
             }
             if (!recording) {
                 IconButton(
@@ -1839,7 +2146,7 @@ private fun Composer(
                             focus.requestFocus()
                             keyboard?.show()
                         } else {
-                            keyboardLeaving = imeBottom > 0
+                            keyboardLeaving = imeBottom() > 0
                             emojiOpen = true
                             keyboard?.hide()
                         }
@@ -1855,48 +2162,81 @@ private fun Composer(
             }
             if (recording) {
                 RecordingBar(elapsed, cancelling, Modifier.weight(1f))
-            } else BasicTextField(
-                state = input,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
-                cursorBrush = SolidColor(colors.primary),
-                lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
-                // Enter sends: the keyboard shows a Send key instead of a new line.
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.Sentences,
-                    imeAction = if (enterSends) ImeAction.Send else ImeAction.Default,
-                ),
-                onKeyboardAction = if (enterSends) KeyboardActionHandler { send() } else null,
-                modifier = Modifier
-                    .weight(1f)
-                    .focusRequester(focus)
-                    .sendOnEnter(enterSends, input, send)
-                    .contentReceiver(receiver)
-                    // Bold, italic, … over selected text.
-                    .formattingMenu(input, whatsApp, formatLabels),
-                decorator = { field ->
-                    Box(
-                        contentAlignment = Alignment.CenterStart,
+            } else {
+                // The editor's text field refuses keyboard content, so it's taken here (GIFs and
+                // stickers from the keyboard are sent right away, like WhatsApp does).
+                AcceptKeyboardImages(onImage = onKeyboardImage, modifier = Modifier.weight(1f)) {
+                    var layout by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+                    val quoteBar = colors.outline
+                    BasicRichTextEditor(
+                        state = editor,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
+                        cursorBrush = SolidColor(colors.primary),
+                        maxLines = 6,
+                        // Enter sends: the keyboard shows a Send key instead of a new line.
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Sentences,
+                            imeAction = if (enterSends) ImeAction.Send else ImeAction.Default,
+                        ),
+                        keyboardActions = KeyboardActions(onSend = { send() }),
+                        onTextLayout = { layout = it },
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                         modifier = Modifier
-                            .heightIn(min = 44.dp)
-                            .border(1.dp, colors.outlineVariant, RoundedCornerShape(22.dp))
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                    ) {
-                        if (text.isEmpty()) {
-                            Text(
-                                stringResource(R.string.composer_placeholder),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = colors.onSurfaceVariant,
-                            )
-                        }
-                        field()
-                    }
-                },
-            )
+                            .fillMaxWidth()
+                            .focusRequester(focus)
+                            .sendOnEnter(enterSends, onNewLine = { editor.insertAtCursor("\n") }, onSend = send)
+                            // Bold, italic, … over selected text.
+                            .formattingMenu(editor, formatLabels),
+                        decorationBox = { field ->
+                            Box(
+                                contentAlignment = Alignment.CenterStart,
+                                modifier = Modifier
+                                    .heightIn(min = 44.dp)
+                                    .border(1.dp, colors.outlineVariant, RoundedCornerShape(22.dp))
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                            ) {
+                                if (text.isEmpty()) {
+                                    Text(
+                                        stringResource(R.string.composer_placeholder),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                }
+                                Box(Modifier.clipToBounds().drawBehind { drawQuoteBars(editor, layout, quoteBar) }) { field() }
+                            }
+                        },
+                    )
+                }
+            }
             if (text.isNotBlank() || editing != null) {
-                FilledIconButton(onClick = send, modifier = Modifier.padding(start = 8.dp).size(44.dp)) {
+                // Tap sends; hold to send later.
+                val haptics = LocalHapticFeedback.current
+                val canSchedule = onSchedule != null && editing == null
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .padding(start = 8.dp)
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(colors.primary)
+                        .combinedClickable(
+                            onClickLabel = stringResource(R.string.composer_send),
+                            onLongClickLabel = if (canSchedule) stringResource(R.string.schedule_title) else null,
+                            onLongClick = if (canSchedule) {
+                                {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    scheduling = true
+                                }
+                            } else {
+                                null
+                            },
+                            onClick = send,
+                        ),
+                ) {
                     Icon(
                         Icons.AutoMirrored.Filled.Send,
                         stringResource(R.string.composer_send),
+                        tint = colors.onPrimary,
                         modifier = Modifier.size(20.dp),
                     )
                 }
@@ -1941,7 +2281,7 @@ private fun Composer(
         }
         // Under the field: the selection menu appears above it.
         AnimatedVisibility(visible = formatting && !recording) {
-            FormattingBar(input, whatsApp)
+            FormattingBar(editor, whatsApp)
         }
         if (emojiOpen && !recording) {
             ComposerEmojiPanel(
@@ -1950,8 +2290,8 @@ private fun Composer(
                 height = if (emojiSearching) searchPanelHeight else panelHeight,
                 searching = emojiSearching,
                 onSearching = { emojiSearching = it },
-                onEmoji = { input.insertAtCursor(it) },
-                onBackspace = { input.deleteBeforeCursor() },
+                onEmoji = { editor.insertAtCursor(it) },
+                onBackspace = { editor.deleteBeforeCursor() },
                 stickers = stickers,
                 onSticker = {
                     emojiOpen = false
@@ -1959,14 +2299,36 @@ private fun Composer(
                 },
                 // Stays open after sending one, as on WhatsApp.
                 recentStickers = recentStickers,
+                makeSticker = makeSticker,
                 // Matrix: custom emoji go in the text as ":shortcode:" and are sent as pictures.
                 onCustomEmoji = { image ->
                     val code = shortcodeText(image)
-                    input.insertAtCursor(code)
+                    editor.insertAtCursor(code)
                     mentions += Mention(image.url, code)
                 },
             )
         }
+    }
+}
+
+/** A quote's bar beside its lines in the composer. */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawQuoteBars(
+    editor: RichTextState,
+    layout: androidx.compose.ui.text.TextLayoutResult?,
+    color: Color,
+) {
+    layout ?: return
+    val length = layout.layoutInput.text.length
+    if (length != editor.annotatedString.length) return
+    for (range in editor.annotatedString.paragraphStyles) {
+        if (range.item.textIndent != QuoteIndent || range.start >= length) continue
+        val first = layout.getLineForOffset(range.start)
+        val last = layout.getLineForOffset((range.end - 1).coerceIn(range.start, length - 1))
+        drawRect(
+            color,
+            topLeft = androidx.compose.ui.geometry.Offset(0f, layout.getLineTop(first)),
+            size = androidx.compose.ui.geometry.Size(3.dp.toPx(), layout.getLineBottom(last) - layout.getLineTop(first)),
+        )
     }
 }
 
@@ -2019,15 +2381,18 @@ private fun AttachSheet(
     onContact: () -> Unit,
     formattingShown: Boolean,
     onFormatting: () -> Unit,
+    /** Sets up an event (WhatsApp); `null`: the chat can't have them. */
+    onEvent: (() -> Unit)? = null,
 ) {
-    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss) {
+    AppPopup(onDismissRequest = onDismiss) {
         Column(Modifier.padding(bottom = 24.dp)) {
-            listOf(
+            listOfNotNull(
                 Triple(R.drawable.ic_image, R.string.attach_gallery, onGallery),
                 Triple(R.drawable.ic_camera, R.string.attach_camera, onCamera),
                 Triple(R.drawable.ic_videocam, R.string.attach_video, onVideo),
                 Triple(R.drawable.ic_file, R.string.attach_file, onFile),
                 Triple(R.drawable.ic_poll, R.string.attach_poll, onPoll),
+                onEvent?.let { Triple(R.drawable.ic_schedule, R.string.attach_event, it) },
                 Triple(R.drawable.ic_location, R.string.attach_location, onLocation),
                 Triple(R.drawable.ic_contact, R.string.attach_contact, onContact),
                 Triple(
@@ -2127,3 +2492,28 @@ private const val HIGHLIGHT_MS = 1600L
 
 /** At most this many pages of older messages load to reach the first unread one. */
 private const val MAX_UNREAD_PAGES = 8
+
+/**
+ * [start], [end], and [top] and [bottom] more than [base]'s top and bottom (its sides are left
+ * out; [withTop] false leaves out its top too). [base] is the scaffold's padding, read here when
+ * laid out rather than in composition: it follows the composer as the keyboard comes and goes,
+ * and read in composition it would recompose the whole list on every frame of that.
+ */
+private class ScaffoldPadding(
+    private val base: PaddingValues,
+    private val start: Dp = 0.dp,
+    private val end: Dp = 0.dp,
+    private val top: Dp = 0.dp,
+    private val bottom: Dp = 0.dp,
+    private val withTop: Boolean = true,
+) : PaddingValues {
+    override fun calculateLeftPadding(layoutDirection: LayoutDirection): Dp =
+        if (layoutDirection == LayoutDirection.Ltr) start else end
+
+    override fun calculateRightPadding(layoutDirection: LayoutDirection): Dp =
+        if (layoutDirection == LayoutDirection.Ltr) end else start
+
+    override fun calculateTopPadding(): Dp = (if (withTop) base.calculateTopPadding() else 0.dp) + top
+
+    override fun calculateBottomPadding(): Dp = base.calculateBottomPadding() + bottom
+}

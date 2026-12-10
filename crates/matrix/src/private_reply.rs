@@ -370,6 +370,7 @@ mod tests {
             kind: MediaKind::Image,
             caption: String::new(),
             media: None,
+            caption_html: None,
         };
         assert_eq!(excerpt(&image), "sent an image.");
     }

@@ -59,6 +59,7 @@ import chat.estuary.ui.theme.ListDensity
 import chat.estuary.ui.theme.LocalAppearance
 import chat.estuary.ui.media.rememberMedia
 import chat.estuary.ui.timeline.Drafts
+import chat.estuary.ui.timeline.PollDrafts
 import chat.estuary.ui.timeline.previewText
 import chat.estuary.ui.timeline.typingText
 
@@ -168,7 +169,12 @@ fun ChatRow(
                     val drafts by Drafts
                         .flow(androidx.compose.ui.platform.LocalContext.current)
                         .collectAsStateWithLifecycle()
+                    val pollDrafts by PollDrafts
+                        .flow(androidx.compose.ui.platform.LocalContext.current)
+                        .collectAsStateWithLifecycle()
+                    // A text draft, else an unsent poll ("📊 question").
                     val draft = drafts[Drafts.key(chat.chat)]
+                        ?: pollDrafts[Drafts.key(chat.chat)]?.let { "📊 " + it.question.ifBlank { "…" } }
                     if (draft == null) chat.preview?.let { PreviewThumbnail(it, chat.chat.accountId) }
                     // The user's last message is still on its way.
                     if (draft == null && chat.preview?.isSending == true) SendingClock(colors.onSurfaceVariant, Modifier.padding(end = 6.dp))

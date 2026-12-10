@@ -1,5 +1,6 @@
 package chat.estuary.ui.links
 
+import chat.estuary.ui.common.AppPopup
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -16,7 +17,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -45,7 +45,9 @@ import chat.estuary.links.DeepLinks
 import chat.estuary.links.ExternalLinks
 import chat.estuary.links.LinkPrompt
 import chat.estuary.notifications.ChatTarget
+import chat.estuary.ui.common.AccountAvatar
 import chat.estuary.ui.common.InitialsAvatar
+import chat.estuary.ui.common.accountName
 import kotlinx.coroutines.launch
 
 /** The questions WhatsApp links ask ([DeepLinks.prompt]): which account, and whether to join a group. */
@@ -63,17 +65,34 @@ fun LinkPrompts() {
 @Composable
 private fun AccountSheet(prompt: LinkPrompt.PickAccount) {
     val app = LocalContext.current.applicationContext as EstuaryApplication
-    ModalBottomSheet(onDismissRequest = { DeepLinks.dismissPrompt(prompt) }) {
+    AppPopup(onDismissRequest = { DeepLinks.dismissPrompt(prompt) }) {
         Column(Modifier.padding(bottom = 16.dp).navigationBarsPadding()) {
             Text(
-                stringResource(R.string.wa_link_pick_account),
+                stringResource(
+                    if (prompt.network == NetworkKind.MATRIX) R.string.link_pick_matrix_account else R.string.wa_link_pick_account,
+                ),
                 style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+            )
+            Text(
+                prompt.raw,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp),
             )
             prompt.accounts.forEach { account ->
                 AccountRow(account) {
                     DeepLinks.dismissPrompt(prompt)
-                    app.appScope.launch { DeepLinks.openWhatsApp(app, prompt.link, prompt.raw, account.id) }
+                    app.appScope.launch {
+                        val whatsApp = prompt.whatsApp
+                        if (whatsApp != null) {
+                            DeepLinks.openWhatsApp(app, whatsApp, prompt.raw, account.id)
+                        } else {
+                            DeepLinks.openMatrix(app, prompt.raw, account.id)
+                        }
+                    }
                 }
             }
         }
@@ -89,12 +108,12 @@ private fun AccountRow(account: Account, onClick: () -> Unit) {
             .clickable(onClick = onClick)
             .padding(horizontal = 24.dp, vertical = 12.dp),
     ) {
-        val name = account.displayName ?: account.userId
-        InitialsAvatar(name = name, id = account.userId, size = 40.dp, network = NetworkKind.WHATS_APP)
+        val name = accountName(account)
+        AccountAvatar(account, size = 40.dp)
         Spacer(Modifier.width(16.dp))
         Column {
             Text(name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (account.displayName != null) {
+            if (name != account.userId) {
                 Text(account.userId, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -124,7 +143,7 @@ private fun InviteSheet(prompt: LinkPrompt.Invite) {
         }
     }
     val dismiss = { DeepLinks.dismissPrompt(prompt) }
-    ModalBottomSheet(onDismissRequest = dismiss) {
+    AppPopup(onDismissRequest = dismiss) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier

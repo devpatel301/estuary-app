@@ -1,5 +1,6 @@
 package chat.estuary.ui.matrix
 
+import chat.estuary.ui.common.SheetDialog
 import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -10,7 +11,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -239,7 +239,7 @@ private fun PassphraseDialog(
     var second by remember { mutableStateOf("") }
     val mismatch = twice && second.isNotEmpty() && first != second
     val ready = first.isNotEmpty() && (!twice || first == second)
-    AlertDialog(
+    SheetDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {

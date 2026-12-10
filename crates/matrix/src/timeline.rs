@@ -28,7 +28,7 @@ use super::{
     private_reply,
 };
 use estuary_base::{
-    api::types::{ForwardSource, NetworkKind, TimelineDiff},
+    api::types::{CuteEvent, FormattedText, ForwardSource, NetworkKind, TimelineDiff},
     error::CoreError,
     networks::NetworkTimeline,
     runtime,
@@ -68,6 +68,68 @@ fn name_reply_chat(client: &matrix_sdk::Client, item: &mut estuary_base::api::ty
 }
 
 impl MatrixTimeline {
+    /// Sends `answer` here as a private reply to message `event_id` of `from_chat` (see
+    /// [`NetworkTimeline::send_private_reply`]).
+    async fn private_reply(
+        &self,
+        answer: matrix_sdk::ruma::events::room::message::RoomMessageEventContentWithoutRelation,
+        from_chat: String,
+        event_id: String,
+    ) -> Result<(), CoreError> {
+        use matrix_sdk::ruma::events::room::message::{MessageFormat, MessageType};
+
+        let room_id = matrix_sdk::ruma::RoomId::parse(&from_chat)
+            .map_err(|e| CoreError::invalid_argument(format!("bad room id: {e}")))?;
+        let target = EventId::parse(&event_id)
+            .map_err(|e| CoreError::invalid_argument(format!("bad event id: {e}")))?;
+        let from = self
+            .timeline
+            .room()
+            .client()
+            .get_room(&room_id)
+            .ok_or_else(|| CoreError::not_found("that chat"))?;
+        let original = from
+            .load_or_fetch_event(&target, None)
+            .await
+            .map_err(|e| CoreError::network(format!("cannot load the message: {e}")))?;
+        let sender: Option<OwnedUserId> = original.raw().get_field("sender").ok().flatten();
+        let excerpt = super::notify::message_of(&original).map_or_else(
+            || "a message".to_owned(),
+            |message| private_reply::excerpt(&message.body),
+        );
+        let original = private_reply::Original {
+            room_id: room_id.to_string(),
+            event_id: target.to_string(),
+            sender: sender.as_ref().map(ToString::to_string),
+        };
+        let (text, html) = match &answer.msgtype {
+            MessageType::Text(text) => (
+                text.body.clone(),
+                text.formatted
+                    .as_ref()
+                    .filter(|f| f.format == MessageFormat::Html)
+                    .map(|f| f.body.clone()),
+            ),
+            other => (other.body().to_owned(), None),
+        };
+        let via = self.via(None);
+        let mut via: Vec<&str> = via.iter().map(String::as_str).collect();
+        if let Some(sender) = &sender
+            && !via.contains(&sender.server_name().as_str())
+        {
+            via.push(sender.server_name().as_str());
+        }
+        let (plain, html) =
+            private_reply::compose(&text, html.as_deref(), &original, &excerpt, &via);
+        let mut content = RoomMessageEventContent::text_html(plain, html);
+        content.mentions = answer.mentions.clone();
+        self.timeline
+            .send_with_extra_content(content.into(), Some(private_reply::extra(&original)))
+            .await
+            .map(drop)
+            .map_err(|e| CoreError::network(format!("cannot send message: {e}")))
+    }
+
     /// The MSC4553 object for forwarding `source` (a message of a room this account is in), and
     /// its sender's name there (for an emote); `None` if it can't be read.
     async fn forward_object(
@@ -640,16 +702,28 @@ impl NetworkTimeline for MatrixTimeline {
             .map_err(|e| CoreError::network(format!("cannot send it again: {e}")))
     }
 
+    /// Removes the user's message that failed or is still being sent. Still queued (or failed),
+    /// it's dropped; being sent right now, matrix-sdk deletes it on the server as soon as the
+    /// server has it; just sent (its echo is on the way back), it's deleted like any sent
+    /// message. The item disappears from the timeline at once in each case.
     async fn discard_send(&self, local_id: &str) -> Result<(), CoreError> {
-        let handle = self
-            .local_echo(local_id)
-            .await?
-            .ok_or_else(|| CoreError::not_found("that message"))?;
-        handle
-            .abort()
-            .await
-            .map(drop)
-            .map_err(|e| CoreError::storage(format!("cannot remove it: {e}")))
+        use matrix_sdk_ui::timeline::{Error, RedactError, TimelineEventItemId};
+        let id = TimelineEventItemId::TransactionId(local_id.into());
+        let mut attempts = 0;
+        loop {
+            match self.timeline.redact(&id, None).await {
+                Ok(()) => return Ok(()),
+                // Sent between looking it up and aborting it: next time it's a sent message.
+                Err(Error::RedactError(RedactError::InvalidLocalEchoState)) if attempts < 3 => {
+                    attempts += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                }
+                Err(Error::RedactError(RedactError::ItemNotFound(_))) => {
+                    return Err(CoreError::not_found("that message"));
+                }
+                Err(e) => return Err(CoreError::network(format!("cannot delete it: {e}"))),
+            }
+        }
     }
 
     async fn pin(&self, event_id: &str, pinned: bool) -> Result<(), CoreError> {
@@ -806,6 +880,11 @@ impl NetworkTimeline for MatrixTimeline {
         answers: Vec<String>,
         max_selections: u32,
         disclosed: bool,
+        // Matrix polls have neither option.
+        _allow_add_answers: bool,
+        _ends_at_ms: Option<u64>,
+        _anonymous: bool,
+        _correct_answer: Option<String>,
     ) -> Result<(), CoreError> {
         use matrix_sdk::ruma::{
             UInt,
@@ -1072,65 +1151,103 @@ impl NetworkTimeline for MatrixTimeline {
         from_chat: String,
         event_id: String,
     ) -> Result<(), CoreError> {
-        use matrix_sdk::ruma::events::room::message::{MessageFormat, MessageType};
-
-        let room_id = matrix_sdk::ruma::RoomId::parse(&from_chat)
-            .map_err(|e| CoreError::invalid_argument(format!("bad room id: {e}")))?;
-        let target = EventId::parse(&event_id)
-            .map_err(|e| CoreError::invalid_argument(format!("bad event id: {e}")))?;
-        let from = self
-            .timeline
-            .room()
-            .client()
-            .get_room(&room_id)
-            .ok_or_else(|| CoreError::not_found("that chat"))?;
-        let original = from
-            .load_or_fetch_event(&target, None)
-            .await
-            .map_err(|e| CoreError::network(format!("cannot load the message: {e}")))?;
-        let sender: Option<OwnedUserId> = original.raw().get_field("sender").ok().flatten();
-        let excerpt = super::notify::message_of(&original).map_or_else(
-            || "a message".to_owned(),
-            |message| private_reply::excerpt(&message.body),
-        );
-        let original = private_reply::Original {
-            room_id: room_id.to_string(),
-            event_id: target.to_string(),
-            sender: sender.as_ref().map(ToString::to_string),
-        };
         let answer = super::outgoing::content(self.timeline.room(), &body, &mentions).await;
-        let (text, html) = match &answer.msgtype {
-            MessageType::Text(text) => (
-                text.body.clone(),
-                text.formatted
-                    .as_ref()
-                    .filter(|f| f.format == MessageFormat::Html)
-                    .map(|f| f.body.clone()),
-            ),
-            other => (other.body().to_owned(), None),
-        };
-        let via = self.via(None);
-        let mut via: Vec<&str> = via.iter().map(String::as_str).collect();
-        if let Some(sender) = &sender
-            && !via.contains(&sender.server_name().as_str())
-        {
-            via.push(sender.server_name().as_str());
+        self.private_reply(answer, from_chat, event_id).await
+    }
+
+    async fn send_private_reply_formatted(
+        &self,
+        text: FormattedText,
+        mentions: Vec<estuary_base::api::types::Mention>,
+        from_chat: String,
+        event_id: String,
+    ) -> Result<(), CoreError> {
+        let answer = super::outgoing::formatted(self.timeline.room(), &text, &mentions).await;
+        self.private_reply(answer, from_chat, event_id).await
+    }
+
+    async fn send_formatted(
+        &self,
+        text: FormattedText,
+        in_reply_to: Option<&str>,
+        mentions: Vec<estuary_base::api::types::Mention>,
+    ) -> Result<(), CoreError> {
+        let content = super::outgoing::formatted(self.timeline.room(), &text, &mentions).await;
+        match in_reply_to {
+            Some(event_id) => {
+                let target = EventId::parse(event_id)
+                    .map_err(|e| CoreError::invalid_argument(format!("bad event id: {e}")))?;
+                self.timeline
+                    .send_reply(content, target)
+                    .await
+                    .map(drop)
+                    .map_err(|e| CoreError::network(format!("cannot send reply: {e}")))
+            }
+            None => {
+                let content: RoomMessageEventContent = content.into();
+                self.timeline
+                    .send(content.into())
+                    .await
+                    .map(drop)
+                    .map_err(|e| CoreError::network(format!("cannot send message: {e}")))
+            }
         }
-        let (plain, html) =
-            private_reply::compose(&text, html.as_deref(), &original, &excerpt, &via);
-        let mut content = RoomMessageEventContent::text_html(plain, html);
-        content.mentions = answer.mentions.clone();
+    }
+
+    async fn edit_formatted(
+        &self,
+        event_id: &str,
+        text: FormattedText,
+        mentions: Vec<estuary_base::api::types::Mention>,
+    ) -> Result<(), CoreError> {
+        let item = self.item(event_id).await?;
+        // The edit keeps the mentions, room links and custom emoji still in the text.
+        let mut mentions = mentions;
+        if let Some(message) = item.content().as_message() {
+            super::outgoing::keep_references(message.msgtype(), &text.body, &mut mentions);
+        }
+        let content = super::outgoing::formatted(self.timeline.room(), &text, &mentions).await;
         self.timeline
-            .send_with_extra_content(content.into(), Some(private_reply::extra(&original)))
+            .edit(
+                &item.identifier(),
+                matrix_sdk::room::edit::EditedContent::RoomMessage(content),
+            )
+            .await
+            .map_err(|e| CoreError::network(format!("cannot edit the message: {e}")))
+    }
+
+    async fn send_cute_event(&self, event: CuteEvent) -> Result<(), CoreError> {
+        let content: RoomMessageEventContent = super::outgoing::cute_event(event).into();
+        self.timeline
+            .send(content.into())
             .await
             .map(drop)
-            .map_err(|e| CoreError::network(format!("cannot send message: {e}")))
+            .map_err(|e| CoreError::network(format!("cannot send it: {e}")))
     }
 
     async fn toggle_reaction(&self, event_id: &str, key: &str) -> Result<(), CoreError> {
         let item = self.item(event_id).await?;
+        // A custom emoji (MSC4027): the picture is the key; its shortcode goes along, for
+        // clients that show it as text.
+        let extra = if key.starts_with("mxc://") {
+            super::extras::image_packs(self.timeline.room())
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .flat_map(|pack| pack.images)
+                .find(|image| image.url == key)
+                .map(|image| {
+                    let shortcode = serde_json::Value::String(format!(":{}:", image.shortcode));
+                    serde_json::Map::from_iter([
+                        ("shortcode".to_owned(), shortcode.clone()),
+                        ("com.beeper.reaction.shortcode".to_owned(), shortcode),
+                    ])
+                })
+        } else {
+            None
+        };
         self.timeline
-            .toggle_reaction(&item.identifier(), key)
+            .toggle_reaction_with_extra_content(&item.identifier(), key, extra)
             .await
             .map(drop)
             .map_err(|e| CoreError::network(format!("cannot react: {e}")))

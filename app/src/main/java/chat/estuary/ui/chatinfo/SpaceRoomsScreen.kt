@@ -1,5 +1,6 @@
 package chat.estuary.ui.chatinfo
 
+import chat.estuary.ui.common.SheetDialog
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,7 +19,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -186,7 +186,7 @@ fun SpaceRoomsScreen(space: ChatRef, onBack: () -> Unit, onCreateRoom: () -> Uni
     }
 
     removing?.let { child ->
-        AlertDialog(
+        SheetDialog(
             onDismissRequest = { removing = null },
             title = { Text(stringResource(R.string.space_remove_title, child.name)) },
             text = { Text(stringResource(if (whatsApp) R.string.space_remove_body_wa else R.string.space_remove_body)) },
@@ -299,7 +299,7 @@ private fun AddRoomsDialog(space: ChatRef, exclude: Set<String>, onDismiss: () -
     val options = (
         page?.chats.orEmpty().filter { it.invite == null }.map { it.chat.id to it.name } + spaces
         ).filter { it.first !in exclude }.distinctBy { it.first }
-    AlertDialog(
+    SheetDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(if (space.network == NetworkKind.WHATS_APP) R.string.space_add_groups else R.string.space_add_rooms)) },
         text = {

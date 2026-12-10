@@ -10,6 +10,7 @@ use whatsapp_rust::{
 
 use super::messages::{
     StoredBody, StoredContact, StoredLinkPreview, StoredMedia, StoredMediaInfo, StoredMentions,
+    StoredResponse, StoredRsvp,
 };
 use estuary_base::api::types::{MediaInfo, MediaKind, MessageBody, PollAnswer, PollInfo};
 
@@ -85,7 +86,14 @@ pub(crate) fn media_info(message: &wa::Message) -> Option<StoredMediaInfo> {
     }
     if let Some(m) = base.sticker_message.as_option() {
         return Some(StoredMediaInfo {
-            mimetype: m.mimetype.clone(),
+            // An animated (Lottie) sticker: its file is the animation ("application/was"), and
+            // its still picture (see `lottie_still`) is the preview.
+            mimetype: if is_lottie(m) {
+                Some(LOTTIE_TYPE.to_owned())
+            } else {
+                m.mimetype.clone()
+            },
+            thumbnail: lottie_still(m).is_some(),
             size: m.file_length,
             width: m.width,
             height: m.height,
@@ -93,6 +101,140 @@ pub(crate) fn media_info(message: &wa::Message) -> Option<StoredMediaInfo> {
         });
     }
     None
+}
+
+/// The type of an animated (Lottie) sticker's file: a zip holding the animation.
+pub(crate) const LOTTIE_TYPE: &str = "application/was";
+
+/// An animated (Lottie) sticker's still picture (a PNG), which comes with the message: shown
+/// while the animation loads, or if it can't be. `None` for other stickers.
+pub(crate) fn lottie_still(m: &wa::message::StickerMessage) -> Option<&[u8]> {
+    is_lottie(m)
+        .then_some(m.png_thumbnail.as_deref())
+        .flatten()
+        .filter(|png| !png.is_empty())
+}
+
+fn is_lottie(m: &wa::message::StickerMessage) -> bool {
+    m.is_lottie.unwrap_or(false)
+        || m.mimetype
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case("application/was"))
+}
+
+/// The message inside wrapper `message` (view once, disappearing, sent from another of our
+/// devices, …), if it is one: the wrappers `get_base_message` takes off, in the same order.
+fn wrapped(message: &wa::Message) -> Option<&wa::Message> {
+    macro_rules! first {
+        ($($field:ident),+ $(,)?) => {
+            $(
+                if let Some(inner) = message.$field.as_option().and_then(|w| w.message.as_option()) {
+                    return Some(inner);
+                }
+            )+
+        };
+    }
+    first!(
+        device_sent_message,
+        ephemeral_message,
+        view_once_message,
+        view_once_message_v2,
+        view_once_message_v2_extension,
+        document_with_caption_message,
+        group_mentioned_message,
+        bot_invoke_message,
+        associated_child_message,
+        poll_creation_option_image_message,
+        event_cover_image,
+        group_status_message,
+        group_status_message_v2,
+        group_status_mention_message,
+        status_add_yours,
+        status_mention_message,
+        question_message,
+        question_reply_message,
+        spoiler_message,
+        lottie_sticker_message,
+        audio_sticker_message,
+        limit_sharing_message,
+        newsletter_admin_profile_message,
+        newsletter_admin_profile_message_v2,
+        poll_creation_message_v4,
+        bot_forwarded_message,
+        edited_message,
+    );
+    None
+}
+
+/// `message` and the messages wrapped in it, outermost first; the last is its base message.
+fn layers(message: &wa::Message) -> impl Iterator<Item = &wa::Message> {
+    // Protobuf decoding limits nesting anyway; this only guards against a cycle in our walk.
+    std::iter::successors(Some(message), |m| wrapped(m)).take(64)
+}
+
+/// The secret that add-ons to `message` (poll votes) are encrypted with. It can sit on any layer
+/// (the outer message, a wrapper, the poll itself); the outermost one wins.
+pub(crate) fn message_secret(message: &wa::Message) -> Option<Vec<u8>> {
+    layers(message).find_map(|m| {
+        m.message_context_info
+            .as_option()?
+            .message_secret
+            .clone()
+            .filter(|secret| !secret.is_empty())
+    })
+}
+
+/// What a wrapper or a link to another message says about the content inside.
+#[derive(Debug, PartialEq)]
+enum Wrapping {
+    /// It belongs to another message, which shows it (an event's cover photo, a photo's HD copy).
+    Part,
+    /// It is a kind of message we don't show (a status mention: its content is a status).
+    Unsupported(&'static str),
+}
+
+fn wrapping(message: &wa::Message) -> Option<Wrapping> {
+    use wa::message_association::AssociationType as Link;
+    for layer in layers(message) {
+        // An event's cover photo; a picture of a poll's answer (the poll lists answers by name).
+        if layer.event_cover_image.is_set() || layer.poll_creation_option_image_message.is_set() {
+            return Some(Wrapping::Part);
+        }
+        if layer.status_mention_message.is_set() || layer.group_status_mention_message.is_set() {
+            return Some(Wrapping::Unsupported("status_mention"));
+        }
+        if layer.group_status_message.is_set() || layer.group_status_message_v2.is_set() {
+            return Some(Wrapping::Unsupported("group_status"));
+        }
+        if layer.status_add_yours.is_set() {
+            return Some(Wrapping::Unsupported("status"));
+        }
+    }
+    // Copies and add-ons of another message, which shows them: the HD (or original quality)
+    // copy WhatsApp sends after a photo or video, a motion photo's video, …. An album's photos
+    // are messages of their own and stay.
+    let link = layers(message).find_map(|m| {
+        m.message_context_info
+            .as_option()?
+            .message_association
+            .as_option()?
+            .association_type
+    })?;
+    matches!(
+        link,
+        Link::HD_IMAGE_DUAL_UPLOAD
+            | Link::HD_VIDEO_DUAL_UPLOAD
+            | Link::HEVC_VIDEO_DUAL_UPLOAD
+            | Link::AV1_VIDEO_DUAL_UPLOAD
+            | Link::STREAMED_HD_VIDEO_DUAL_UPLOAD
+            | Link::ORIGINAL_IMAGE_DUAL_UPLOAD
+            | Link::ORIGINAL_VIDEO_DUAL_UPLOAD
+            | Link::MOTION_PHOTO
+            | Link::STICKER_ANNOTATION
+            | Link::EVENT_COVER_IMAGE
+            | Link::MEDIA_POLL
+    )
+    .then_some(Wrapping::Part)
 }
 
 /// What an incoming message means for our store.
@@ -109,6 +251,14 @@ pub(crate) enum Incoming {
     /// The sender voted in poll `poll` (encrypted with the poll's secret).
     PollVote {
         poll: String,
+        enc_payload: Vec<u8>,
+        enc_iv: Vec<u8>,
+    },
+    /// The sender added answer `option` to poll `poll` (polls can let voters add answers).
+    PollOption { poll: String, option: String },
+    /// The sender answered event `event` (encrypted with the event's secret).
+    EventResponse {
+        event: String,
         enc_payload: Vec<u8>,
         enc_iv: Vec<u8>,
     },
@@ -133,10 +283,13 @@ pub(crate) fn incoming(message: &wa::Message) -> Incoming {
             .filter(|id| !id.is_empty());
         return match (protocol.r#type, target) {
             (Some(Type::REVOKE), Some(target)) => Incoming::Revoke { target },
+            // An edit we couldn't show must not replace what is shown.
             (Some(Type::MESSAGE_EDIT), Some(target)) => match protocol.edited_message.as_option() {
                 Some(edited) => match body(edited) {
-                    Some(body) => Incoming::Edit { target, body },
-                    None => Incoming::Ignore,
+                    Some(body) if !matches!(body, StoredBody::Unsupported { .. }) => {
+                        Incoming::Edit { target, body }
+                    }
+                    _ => Incoming::Ignore,
                 },
                 None => Incoming::Ignore,
             },
@@ -170,6 +323,37 @@ pub(crate) fn incoming(message: &wa::Message) -> Incoming {
             poll,
             enc_payload: vote.enc_payload.clone().unwrap_or_default(),
             enc_iv: vote.enc_iv.clone().unwrap_or_default(),
+        };
+    }
+    if let Some(response) = base.enc_event_response_message.as_option()
+        && let Some(event) = response
+            .event_creation_message_key
+            .as_option()
+            .and_then(|key| key.id.clone())
+            .filter(|id| !id.is_empty())
+    {
+        return Incoming::EventResponse {
+            event,
+            enc_payload: response.enc_payload.clone().unwrap_or_default(),
+            enc_iv: response.enc_iv.clone().unwrap_or_default(),
+        };
+    }
+    // whatsapp-rust decrypts an added answer (it comes encrypted with the poll's secret) before
+    // it gets here. Without the poll it refers to there is nothing to add it to.
+    if let Some(added) = base.poll_add_option_message.as_option() {
+        let poll = added
+            .poll_creation_message_key
+            .as_option()
+            .and_then(|key| key.id.clone())
+            .filter(|id| !id.is_empty());
+        let option = added
+            .add_option
+            .as_option()
+            .and_then(|option| option.option_name.clone())
+            .filter(|name| !name.trim().is_empty());
+        return match (poll, option) {
+            (Some(poll), Some(option)) => Incoming::PollOption { poll, option },
+            _ => Incoming::Ignore,
         };
     }
     if let Some(reaction) = base.reaction_message.as_option()
@@ -229,6 +413,7 @@ pub(crate) fn quote_text(body: &StoredBody) -> String {
             .to_owned()
         }),
         StoredBody::Poll { question, .. } => question.clone(),
+        StoredBody::Event { name, .. } => format!("📅 {name}"),
         StoredBody::Location { name, address, .. } => name
             .clone()
             .or_else(|| address.clone())
@@ -263,6 +448,11 @@ fn link_preview(base: &wa::Message) -> Option<StoredLinkPreview> {
 /// The displayable content of a message, or `None` for messages that are not shown on their own
 /// (reactions, poll votes, key shares, …).
 pub(crate) fn body(message: &wa::Message) -> Option<StoredBody> {
+    match wrapping(message) {
+        Some(Wrapping::Part) => return None,
+        Some(Wrapping::Unsupported(kind)) => return Some(unsupported(kind)),
+        None => {}
+    }
     let base = message.get_base_message();
     // A message mentioning a group comes wrapped (for clients that can't show that).
     if let Some(inner) = base
@@ -314,7 +504,7 @@ pub(crate) fn body(message: &wa::Message) -> Option<StoredBody> {
     if let Some(m) = base.document_message.as_option() {
         return media(StoredMedia::Document, m.caption.as_ref());
     }
-    if base.sticker_message.is_set() || base.lottie_sticker_message.is_set() {
+    if base.sticker_message.is_set() {
         return media(StoredMedia::Sticker, None);
     }
     if let Some(m) = base.location_message.as_option() {
@@ -371,23 +561,15 @@ pub(crate) fn body(message: &wa::Message) -> Option<StoredBody> {
         }
         return media(StoredMedia::Contact, m.display_name.as_ref());
     }
-    for poll in [
-        &base.poll_creation_message,
-        &base.poll_creation_message_v2,
-        &base.poll_creation_message_v3,
-        &base.poll_creation_message_v5,
-    ] {
-        if let Some(poll) = poll.as_option() {
-            return Some(StoredBody::Poll {
-                question: poll.name.clone().unwrap_or_default(),
-                options: poll
-                    .options
-                    .iter()
-                    .filter_map(|o| o.option_name.clone())
-                    .collect(),
-                max_selections: poll.selectable_options_count.unwrap_or(0),
-            });
-        }
+    if let Some(poll) = poll(base) {
+        return Some(poll);
+    }
+    if let Some(event) = base.event_message.as_option().and_then(event) {
+        return Some(event);
+    }
+    // How phones send an event in a direct chat.
+    if let Some(event) = base.event_invite_message.as_option().and_then(event_invite) {
+        return Some(event);
     }
     // Payments (UPI): requests, sent payments and split bills, as formatted text.
     if let Some(text) = super::payments::text(base) {
@@ -397,7 +579,7 @@ pub(crate) fn body(message: &wa::Message) -> Option<StoredBody> {
             mentions,
         });
     }
-    // Business, interactive and event messages, as formatted text.
+    // Business, interactive and event messages, poll results, …, as formatted text.
     if let Some(text) = super::rich::text(base) {
         return Some(StoredBody::Text {
             text,
@@ -405,27 +587,177 @@ pub(crate) fn body(message: &wa::Message) -> Option<StoredBody> {
             mentions,
         });
     }
-    // Known kinds we can't show yet get a placeholder. Everything else (reactions, poll votes,
-    // key shares, pins, bare metadata, kinds newer than this code) is not a message of its own.
-    unsupported_kind(base).map(|kind| StoredBody::Unsupported {
-        kind: kind.to_owned(),
+    // Anything else with content of its own is marked, so nothing the sender meant to be seen
+    // goes missing; the rest (reactions, poll votes, keys, …) is not a message of its own.
+    unsupported_kind(base).map(unsupported)
+}
+
+/// An event, to answer (one without a name is shown as text).
+fn event(m: &wa::message::EventMessage) -> Option<StoredBody> {
+    let text = |t: &Option<String>| t.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(ToOwned::to_owned);
+    // WhatsApp gives times in seconds.
+    let ms = |secs: Option<i64>| secs.filter(|s| *s > 0).map(|s| s.saturating_mul(1000));
+    let location = m.location.as_option();
+    Some(StoredBody::Event {
+        name: text(&m.name)?,
+        description: text(&m.description),
+        starts_at_ms: ms(m.start_time),
+        ends_at_ms: ms(m.end_time),
+        place: location.and_then(|l| text(&l.name).or_else(|| text(&l.address))),
+        latitude: location.and_then(|l| l.degrees_latitude).filter(|v| *v != 0.0),
+        longitude: location.and_then(|l| l.degrees_longitude).filter(|v| *v != 0.0),
+        join_link: text(&m.join_link),
+        call: m.is_schedule_call.unwrap_or(false),
+        canceled: m.is_canceled.unwrap_or(false),
+        responses: Default::default(),
+        invite: false,
     })
 }
 
-fn unsupported_kind(message: &wa::Message) -> Option<&'static str> {
-    // Albums aren't here: WhatsApp sends an album's photos as messages of their own, after a
-    // header that has nothing to show.
-    let checks: [(&str, bool); 8] = [
-        ("call", message.call.is_set()),
-        ("group_invite", message.group_invite_message.is_set()),
-        ("event", message.event_message.is_set()),
-        ("buttons", message.buttons_message.is_set()),
-        ("list", message.list_message.is_set()),
-        ("template", message.template_message.is_set()),
-        ("product", message.product_message.is_set()),
-        ("order", message.order_message.is_set()),
+/// An event as an invite to it: how phones send events now (2026-12), in groups and direct
+/// chats alike. The event itself, and its answers, WhatsApp keeps outside the chat.
+fn event_invite(m: &wa::message::EventInviteMessage) -> Option<StoredBody> {
+    let text = |t: &Option<String>| t.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(ToOwned::to_owned);
+    let ms = |secs: Option<i64>| secs.filter(|s| *s > 0).map(|s| s.saturating_mul(1000));
+    Some(StoredBody::Event {
+        name: text(&m.event_title)?,
+        description: text(&m.caption),
+        starts_at_ms: ms(m.start_time),
+        ends_at_ms: ms(m.end_time),
+        place: text(&m.location_name),
+        latitude: None,
+        longitude: None,
+        join_link: text(&m.call_link),
+        call: false,
+        canceled: m.is_canceled.unwrap_or(false),
+        responses: Default::default(),
+        invite: true,
+    })
+}
+
+fn unsupported(kind: &str) -> StoredBody {
+    StoredBody::Unsupported {
+        kind: kind.to_owned(),
+    }
+}
+
+/// The most answers a WhatsApp poll has (also once people added some).
+pub(crate) const MAX_POLL_ANSWERS: usize = 12;
+
+/// A poll (or quiz), from whichever of WhatsApp's poll messages `base` is. (The newest ones come
+/// wrapped, and `get_base_message` unwraps them.)
+fn poll(base: &wa::Message) -> Option<StoredBody> {
+    let (_version, poll) = [
+        (1, &base.poll_creation_message),
+        (2, &base.poll_creation_message_v2),
+        (3, &base.poll_creation_message_v3),
+        (5, &base.poll_creation_message_v5),
+        (6, &base.poll_creation_message_v6),
+    ]
+    .into_iter()
+    .find_map(|(version, poll)| poll.as_option().map(|poll| (version, poll)))?;
+    let quiz = poll.poll_type == Some(wa::message::PollType::QUIZ);
+    Some(StoredBody::Poll {
+        question: poll.name.clone().unwrap_or_default(),
+        options: poll
+            .options
+            .iter()
+            .filter_map(|o| o.option_name.clone())
+            .collect(),
+        max_selections: poll.selectable_options_count.unwrap_or(0),
+        anonymous: poll.hide_participant_name.unwrap_or(false),
+        allow_add: poll.allow_add_option.unwrap_or(false),
+        added_by: Default::default(),
+        quiz,
+        correct: poll
+            .correct_answer
+            .as_option()
+            .and_then(|answer| answer.option_name.clone())
+            .filter(|_| quiz),
+        // Milliseconds, as WhatsApp sends it; a small value can only be seconds.
+        ends_at_ms: poll
+            .end_time
+            .filter(|at| *at > 0)
+            .map(|at| if at > 100_000_000_000 { at } else { at * 1000 }),
+    })
+}
+
+/// What kind of message `base` (unwrapped) is if it has content of its own that we don't show;
+/// `None` if it has none. Every field of WhatsApp's `Message` is one of:
+///
+/// - shown (text, media, places, contacts, polls, payments, business messages, events, …);
+/// - marked with a kind here, for the app to name ("Unsupported message: Group invite");
+/// - not a message of its own, so ignored: the protocol (`protocolMessage`: deletions and edits,
+///   applied in `incoming`), keys (`senderKeyDistributionMessage` and its fast-ratchet twin,
+///   `groupRootKeyShare`, `rootSecretDistributeMessage`) and metadata (`messageContextInfo`,
+///   `statusLinkPreviewMetadata`); changes to other messages (reactions, also encrypted ones;
+///   poll votes and added answers; pins; keep-in-chat; event responses; encrypted edits
+///   whatsapp-rust couldn't open; cancelled location requests; split bill updates); comments on
+///   channel and announcement posts; an album's header (its photos are messages of their own);
+///   sticker and history syncs (`stickerSyncRmrMessage`, `messageHistoryBundle`,
+///   `messageHistoryNotice`); call log entries (`callLogMesssage`: calls come from WhatsApp's own
+///   call history, see `call_log`); chat privacy settings (`limitSharingMessage`,
+///   `acp2SettingMessage`); Meta AI's machinery (`botTaskMessage`, bot registration and group
+///   participation, `vpcRequestMessage`); channel-only messages (channels aren't shown); and
+///   wrappers with nothing inside;
+/// - newer than this code: ignored too, as nothing of them can be read.
+fn unsupported_kind(base: &wa::Message) -> Option<&'static str> {
+    let kinds = [
+        ("call", base.call.is_set() || base.bcall_message.is_set()),
+        ("chat", base.chat.is_set()),
+        ("group_invite", base.group_invite_message.is_set()),
+        // Shown as text when they have any (see `rich`); these are the empty ones.
+        ("event", base.event_message.is_set() || base.event_invite_message.is_set()),
+        ("buttons", base.buttons_message.is_set()),
+        ("list", base.list_message.is_set()),
+        (
+            "template",
+            base.template_message.is_set() || base.highly_structured_message.is_set(),
+        ),
+        ("interactive", base.interactive_message.is_set()),
+        ("product", base.product_message.is_set()),
+        ("order", base.order_message.is_set()),
+        ("invoice", base.invoice_message.is_set()),
+        (
+            "channel_invite",
+            base.newsletter_admin_invite_message.is_set()
+                || base.newsletter_follower_invite_message_v2.is_set(),
+        ),
+        ("scheduled_call", base.scheduled_call_creation_message.is_set()),
+        ("request_phone_number", base.request_phone_number_message.is_set()),
+        ("request_location", base.request_location_message.is_set()),
+        ("sticker_pack", base.sticker_pack_message.is_set()),
+        // An animated sticker without its animation.
+        ("lottie_sticker", base.lottie_sticker_message.is_set()),
+        ("music", base.music_message.is_set()),
+        ("ai_message", base.rich_response_message.is_set()),
+        (
+            "poll",
+            base.poll_creation_message_v4.is_set()
+                || base.poll_result_snapshot_message.is_set()
+                || base.poll_result_snapshot_message_v3.is_set(),
+        ),
+        (
+            "question",
+            base.question_message.is_set() || base.question_response_message.is_set(),
+        ),
+        ("status_mention", base.status_mention_message.is_set()),
+        (
+            "status_reply",
+            base.status_question_answer_message.is_set() || base.status_quoted_message.is_set(),
+        ),
+        ("status", base.status_notification_message.is_set()),
+        // Revealed later (a scheduled message), encrypted until then.
+        ("scheduled_message", base.conditional_reveal_message.is_set()),
+        ("instant_photo", base.instant_image_message.is_set()),
+        ("instant_video", base.instant_video_message.is_set()),
+        // WhatsApp keeps it from linked devices.
+        ("unavailable", base.placeholder_message.is_set()),
     ];
-    checks.iter().find(|(_, set)| *set).map(|(name, _)| *name)
+    kinds
+        .into_iter()
+        .find(|(_, set)| *set)
+        .map(|(kind, _)| kind)
 }
 
 /// The unified view of a stored body; `at` (chat, message id) makes its file downloadable.
@@ -474,36 +806,118 @@ pub(crate) fn message_body(body: &StoredBody, at: Option<(&str, &str)>) -> Messa
                 StoredMedia::Location => MediaKind::Location,
             },
             caption: caption.clone().unwrap_or_default(),
+            // WhatsApp's own markup (*bold*, _italic_, …), like a text message's.
+            caption_html: caption.as_deref().and_then(super::markup::to_html),
         },
         StoredBody::Poll {
             question,
             options,
             max_selections,
-        } => MessageBody::Poll {
-            question: question.clone(),
-            poll: (!options.is_empty()).then(|| PollInfo {
-                answers: options
-                    .iter()
-                    .map(|o| PollAnswer {
-                        id: o.clone(),
-                        text: o.clone(),
-                        votes: 0,
-                        is_own_vote: false,
-                        voters: Vec::new(),
+            anonymous,
+            allow_add,
+            added_by,
+            quiz,
+            correct,
+            ends_at_ms,
+        } => {
+            let ends_at_ms = ends_at_ms.and_then(|at| u64::try_from(at).ok());
+            let now_ms = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0);
+            let ended = ends_at_ms.is_some_and(|at| at <= now_ms);
+            MessageBody::Poll {
+                question: question.clone(),
+                poll: (!options.is_empty()).then(|| PollInfo {
+                    answers: options
+                        .iter()
+                        .map(|o| PollAnswer {
+                            id: o.clone(),
+                            text: o.clone(),
+                            votes: 0,
+                            is_own_vote: false,
+                            voters: Vec::new(),
+                            // Named in `mentions::shown_body`, which knows people's names.
+                            added_by: added_by.get(o).map(|jid| estuary_base::api::types::Reactor {
+                                user_id: jid.clone(),
+                                name: jid.split('@').next().unwrap_or(jid).to_owned(),
+                                avatar_url: Some(jid.clone()),
+                            }),
+                        })
+                        .collect(),
+                    // A quiz has one right answer; 0 means "any number" on WhatsApp.
+                    max_selections: if *quiz {
+                        1
+                    } else if *max_selections == 0 {
+                        u32::try_from(options.len()).unwrap_or(1)
+                    } else {
+                        *max_selections
+                    },
+                    disclosed: true,
+                    voters: 0,
+                    ended,
+                    can_end: false,
+                    anonymous: *anonymous,
+                    // WhatsApp allows at most 12 answers.
+                    can_add_answer: *allow_add && !ended && options.len() < MAX_POLL_ANSWERS,
+                    is_quiz: *quiz,
+                    correct_answer: correct.clone().filter(|c| options.contains(c)),
+                    ends_at_ms,
+                }),
+            }
+        }
+        StoredBody::Event {
+            name,
+            description,
+            starts_at_ms,
+            ends_at_ms,
+            place,
+            latitude,
+            longitude,
+            join_link,
+            call,
+            canceled,
+            responses,
+            invite,
+        } => {
+            let ms = |at: &Option<i64>| at.and_then(|at| u64::try_from(at).ok());
+            let now_ms = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0);
+            // Over: past its end, or a day past its start when it has no end.
+            let over = ms(ends_at_ms)
+                .or_else(|| ms(starts_at_ms).map(|s| s.saturating_add(24 * 60 * 60 * 1000)))
+                .is_some_and(|end| end < now_ms);
+            // Named in `mentions::shown_body`, which knows people's names.
+            let who = |wanted: StoredResponse| {
+                let mut list: Vec<(&String, &StoredRsvp)> =
+                    responses.iter().filter(|(_, r)| r.response == wanted).collect();
+                list.sort_by_key(|(_, r)| r.at_ms);
+                list.into_iter()
+                    .map(|(jid, _)| estuary_base::api::types::Reactor {
+                        user_id: jid.clone(),
+                        name: jid.split('@').next().unwrap_or(jid).to_owned(),
+                        avatar_url: Some(jid.clone()),
                     })
-                    .collect(),
-                // 0 means "any number" on WhatsApp.
-                max_selections: if *max_selections == 0 {
-                    u32::try_from(options.len()).unwrap_or(1)
-                } else {
-                    *max_selections
+                    .collect()
+            };
+            MessageBody::Event {
+                event: estuary_base::api::types::EventInfo {
+                    name: name.clone(),
+                    description: description.clone(),
+                    starts_at_ms: ms(starts_at_ms),
+                    ends_at_ms: ms(ends_at_ms),
+                    place: place.clone(),
+                    latitude: *latitude,
+                    longitude: *longitude,
+                    join_link: join_link.clone(),
+                    is_call: *call,
+                    canceled: *canceled,
+                    going: who(StoredResponse::Going),
+                    maybe: who(StoredResponse::Maybe),
+                    not_going: who(StoredResponse::NotGoing),
+                    // Set where the user's own id is known (the timeline).
+                    own_response: None,
+                    can_respond: !*invite && !*canceled && !over,
+                    is_invite: *invite,
                 },
-                disclosed: true,
-                voters: 0,
-                ended: false,
-                can_end: false,
-            }),
-        },
+            }
+        }
         StoredBody::Pending => MessageBody::UnableToDecrypt,
         StoredBody::Location {
             latitude,
@@ -556,8 +970,9 @@ pub(crate) fn media_reference(message: &wa::Message, body: &StoredBody) -> Optio
         StoredBody::ViewOnce { kind: Some(_), .. } => {
             Some(message.get_base_message().encode_to_vec())
         }
-        // Polls: the whole message, for the secret that votes are encrypted with.
-        StoredBody::Poll { .. } => Some(message.encode_to_vec()),
+        // Polls and events: the whole message, for the secret that votes and answers are
+        // encrypted with.
+        StoredBody::Poll { .. } | StoredBody::Event { .. } => Some(message.encode_to_vec()),
         _ => None,
     }
 }
@@ -707,5 +1122,312 @@ mod tests {
         let media = media.unwrap();
         assert!(media.is_round && !media.is_gif);
         assert_eq!(media.source, source);
+    }
+
+    fn option(name: &str) -> wa::message::poll_creation_message::Option {
+        whatsapp_rust::waproto::proto!(wa::message::poll_creation_message::Option {
+            option_name: Some(name.into()),
+            ..Default::default()
+        })
+    }
+
+    fn secret(bytes: &[u8]) -> MessageField<wa::MessageContextInfo> {
+        MessageField::some(whatsapp_rust::waproto::proto!(wa::MessageContextInfo {
+            message_secret: Some(bytes.to_vec()),
+            ..Default::default()
+        }))
+    }
+
+    #[test]
+    fn reads_newer_polls() {
+        // An anonymous quiz in the newest poll message, closing at a set time (seconds).
+        let quiz = whatsapp_rust::waproto::proto!(wa::message::PollCreationMessage {
+            name: Some("Capital of France?".into()),
+            options: vec![option("Lyon"), option("Paris")],
+            selectable_options_count: Some(0),
+            poll_type: Some(wa::message::PollType::QUIZ),
+            correct_answer: MessageField::some(option("Paris")),
+            end_time: Some(1_900_000_000),
+            hide_participant_name: Some(true),
+            ..Default::default()
+        });
+        let v6 = whatsapp_rust::waproto::proto!(wa::Message {
+            poll_creation_message_v6: MessageField::some(quiz.clone()),
+            ..Default::default()
+        });
+        let expected = StoredBody::Poll {
+            question: "Capital of France?".into(),
+            options: vec!["Lyon".into(), "Paris".into()],
+            max_selections: 0,
+            anonymous: true,
+            allow_add: false,
+            added_by: Default::default(),
+            quiz: true,
+            correct: Some("Paris".into()),
+            ends_at_ms: Some(1_900_000_000_000),
+        };
+        assert_eq!(incoming(&v6), Incoming::New(expected.clone()));
+
+        // The same poll wrapped (v4), its secret on the wrapper: found for its votes.
+        let inner = whatsapp_rust::waproto::proto!(wa::Message {
+            poll_creation_message: MessageField::some(quiz),
+            ..Default::default()
+        });
+        let v4 = whatsapp_rust::waproto::proto!(wa::Message {
+            poll_creation_message_v4: MessageField::some(whatsapp_rust::waproto::proto!(
+                wa::message::FutureProofMessage {
+                    message: MessageField::some(inner),
+                }
+            )),
+            message_context_info: secret(b"key"),
+            ..Default::default()
+        });
+        assert_eq!(body(&v4), Some(expected.clone()));
+        assert_eq!(message_secret(&v4).as_deref(), Some(&b"key"[..]));
+        assert!(media_reference(&v4, &expected).is_some());
+
+        // Shown with its kind; only counts, and closed after its end.
+        let MessageBody::Poll {
+            poll: Some(poll), ..
+        } = message_body(&expected, None)
+        else {
+            panic!("not a poll");
+        };
+        assert!(poll.anonymous && poll.is_quiz && !poll.ended);
+        assert_eq!(poll.max_selections, 1);
+        assert_eq!(poll.correct_answer.as_deref(), Some("Paris"));
+        let StoredBody::Poll {
+            question,
+            options,
+            max_selections,
+            anonymous,
+            quiz,
+            correct,
+            ..
+        } = expected
+        else {
+            unreachable!()
+        };
+        let closed = StoredBody::Poll {
+            question,
+            options,
+            max_selections,
+            anonymous,
+            allow_add: false,
+            added_by: Default::default(),
+            quiz,
+            correct,
+            ends_at_ms: Some(1000),
+        };
+        let MessageBody::Poll {
+            poll: Some(poll), ..
+        } = message_body(&closed, None)
+        else {
+            panic!("not a poll");
+        };
+        assert!(poll.ended);
+
+        // An answer someone added.
+        let added = whatsapp_rust::waproto::proto!(wa::Message {
+            poll_add_option_message: MessageField::some(whatsapp_rust::waproto::proto!(
+                wa::message::PollAddOptionMessage {
+                    poll_creation_message_key: MessageField::some(whatsapp_rust::waproto::proto!(
+                        wa::MessageKey {
+                            id: Some("P".into()),
+                            ..Default::default()
+                        }
+                    )),
+                    add_option: MessageField::some(option("Marseille")),
+                    ..Default::default()
+                }
+            )),
+            ..Default::default()
+        });
+        assert_eq!(
+            incoming(&added),
+            Incoming::PollOption {
+                poll: "P".into(),
+                option: "Marseille".into()
+            }
+        );
+    }
+
+    #[test]
+    fn marks_what_it_cannot_show() {
+        let invite = whatsapp_rust::waproto::proto!(wa::Message {
+            group_invite_message: MessageField::some(Default::default()),
+            ..Default::default()
+        });
+        assert_eq!(
+            incoming(&invite),
+            Incoming::New(unsupported("group_invite"))
+        );
+        let pack = whatsapp_rust::waproto::proto!(wa::Message {
+            sticker_pack_message: MessageField::some(Default::default()),
+            ..Default::default()
+        });
+        assert_eq!(incoming(&pack), Incoming::New(unsupported("sticker_pack")));
+
+        // A status mention, whatever the status holds.
+        let photo = whatsapp_rust::waproto::proto!(wa::Message {
+            image_message: MessageField::some(Default::default()),
+            ..Default::default()
+        });
+        let mention = whatsapp_rust::waproto::proto!(wa::Message {
+            status_mention_message: MessageField::some(whatsapp_rust::waproto::proto!(
+                wa::message::FutureProofMessage {
+                    message: MessageField::some(photo.clone()),
+                }
+            )),
+            ..Default::default()
+        });
+        assert_eq!(
+            incoming(&mention),
+            Incoming::New(unsupported("status_mention"))
+        );
+
+        // A spoiler is shown as what it hides.
+        let spoiler = whatsapp_rust::waproto::proto!(wa::Message {
+            spoiler_message: MessageField::some(whatsapp_rust::waproto::proto!(
+                wa::message::FutureProofMessage {
+                    message: MessageField::some(whatsapp_rust::waproto::proto!(wa::Message {
+                        conversation: Some("boo".into()),
+                        ..Default::default()
+                    })),
+                }
+            )),
+            ..Default::default()
+        });
+        assert!(matches!(
+            incoming(&spoiler),
+            Incoming::New(StoredBody::Text { .. })
+        ));
+
+        // A poll's final results, as text.
+        let results = whatsapp_rust::waproto::proto!(wa::Message {
+            poll_result_snapshot_message: MessageField::some(whatsapp_rust::waproto::proto!(
+                wa::message::PollResultSnapshotMessage {
+                    name: Some("Lunch?".into()),
+                    poll_votes: vec![
+                        whatsapp_rust::waproto::proto!(
+                            wa::message::poll_result_snapshot_message::PollVote {
+                                option_name: Some("Pizza".into()),
+                                option_vote_count: Some(3),
+                            }
+                        ),
+                        whatsapp_rust::waproto::proto!(
+                            wa::message::poll_result_snapshot_message::PollVote {
+                                option_name: Some("Salad".into()),
+                                option_vote_count: Some(1),
+                            }
+                        ),
+                    ],
+                    ..Default::default()
+                }
+            )),
+            ..Default::default()
+        });
+        let Incoming::New(StoredBody::Text { text, .. }) = incoming(&results) else {
+            panic!("not text");
+        };
+        assert_eq!(text, "📊 *Lunch?*\nPizza: 3 votes\nSalad: 1 vote");
+
+        // Not messages of their own: keys, bare metadata, an event's cover photo, the HD copy
+        // of a photo. An album's photo is one.
+        let keys = whatsapp_rust::waproto::proto!(wa::Message {
+            sender_key_distribution_message: MessageField::some(Default::default()),
+            message_context_info: secret(b"x"),
+            ..Default::default()
+        });
+        assert_eq!(incoming(&keys), Incoming::Ignore);
+        let cover = whatsapp_rust::waproto::proto!(wa::Message {
+            event_cover_image: MessageField::some(whatsapp_rust::waproto::proto!(
+                wa::message::FutureProofMessage {
+                    message: MessageField::some(photo.clone()),
+                }
+            )),
+            ..Default::default()
+        });
+        assert_eq!(incoming(&cover), Incoming::Ignore);
+        let child = |link| {
+            whatsapp_rust::waproto::proto!(wa::Message {
+                associated_child_message: MessageField::some(whatsapp_rust::waproto::proto!(
+                    wa::message::FutureProofMessage {
+                        message: MessageField::some(photo.clone()),
+                    }
+                )),
+                message_context_info: MessageField::some(whatsapp_rust::waproto::proto!(
+                    wa::MessageContextInfo {
+                        message_association: MessageField::some(whatsapp_rust::waproto::proto!(
+                            wa::MessageAssociation {
+                                association_type: Some(link),
+                                ..Default::default()
+                            }
+                        )),
+                        ..Default::default()
+                    }
+                )),
+                ..Default::default()
+            })
+        };
+        use wa::message_association::AssociationType;
+        assert_eq!(
+            incoming(&child(AssociationType::HD_IMAGE_DUAL_UPLOAD)),
+            Incoming::Ignore
+        );
+        assert!(matches!(
+            incoming(&child(AssociationType::MEDIA_ALBUM)),
+            Incoming::New(StoredBody::Media {
+                kind: StoredMedia::Image,
+                ..
+            })
+        ));
+
+        // An edit to something we can't show leaves the message as it was.
+        let edit = whatsapp_rust::waproto::proto!(wa::Message {
+            protocol_message: MessageField::some(whatsapp_rust::waproto::proto!(
+                wa::message::ProtocolMessage {
+                    r#type: Some(wa::message::protocol_message::Type::MESSAGE_EDIT),
+                    key: MessageField::some(whatsapp_rust::waproto::proto!(wa::MessageKey {
+                        id: Some("X".into()),
+                        ..Default::default()
+                    })),
+                    edited_message: MessageField::some(invite),
+                    ..Default::default()
+                }
+            )),
+            ..Default::default()
+        });
+        assert_eq!(incoming(&edit), Incoming::Ignore);
+    }
+
+    #[test]
+    fn plays_lottie_stickers_with_a_still_preview() {
+        let sticker = |png: Option<Vec<u8>>| {
+            whatsapp_rust::waproto::proto!(wa::Message {
+                sticker_message: MessageField::some(whatsapp_rust::waproto::proto!(
+                    wa::message::StickerMessage {
+                        mimetype: Some("application/was".into()),
+                        is_lottie: Some(true),
+                        png_thumbnail: png,
+                        ..Default::default()
+                    }
+                )),
+                ..Default::default()
+            })
+        };
+        let with_still = sticker(Some(vec![1, 2, 3]));
+        let Some(StoredBody::Media { kind, info, .. }) = body(&with_still) else {
+            panic!("not media");
+        };
+        assert_eq!(kind, StoredMedia::Sticker);
+        let info = info.unwrap();
+        assert_eq!(info.mimetype.as_deref(), Some(LOTTIE_TYPE));
+        assert!(info.thumbnail);
+        // Without a still picture: the animation alone.
+        let Some(StoredBody::Media { info, .. }) = body(&sticker(None)) else {
+            panic!("not media");
+        };
+        assert!(!info.unwrap().thumbnail);
     }
 }

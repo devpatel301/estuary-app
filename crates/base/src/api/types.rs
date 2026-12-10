@@ -62,6 +62,13 @@ pub struct SpaceSummary {
     pub joined_chat_count: u32,
     /// `false` for a space inside another space.
     pub is_top_level: bool,
+    /// The latest activity in any joined chat in the space, sub-spaces included (Unix ms).
+    pub last_activity_ms: Option<u64>,
+    /// Joined chats in the space (sub-spaces included) with unread messages, muted ones not
+    /// counted.
+    pub unread_chat_count: u32,
+    /// Joined chats in the space (sub-spaces included) where the user is mentioned.
+    pub mention_chat_count: u32,
 }
 
 /// Who invited the user to a chat.
@@ -266,6 +273,32 @@ pub struct ThreadInfo {
 pub struct Mention {
     pub user_id: String,
     pub text: String,
+}
+
+/// A text message as the composer wrote it.
+#[derive(Debug, Clone, PartialEq, estuary_ffi::Record)]
+pub struct FormattedText {
+    /// The text: Matrix's plain `body`; on WhatsApp, the text with WhatsApp's markers.
+    pub body: String,
+    /// Matrix: the formatting as HTML (`formatted_body`), sent as it is (people and rooms in
+    /// it are linked as in Markdown messages).
+    #[uniffi(default = None)]
+    pub html: Option<String>,
+    /// Matrix, without `html`: `body` is Markdown, made into HTML; else it's plain text.
+    #[uniffi(default = false)]
+    pub markdown: bool,
+    /// Matrix: an action ("/me waves", `m.emote`) rather than a message.
+    #[uniffi(default = false)]
+    pub emote: bool,
+}
+
+/// FluffyChat's "cute events" (`/hug`, `/googly`, `/cuddle`): a message of their own kind that
+/// FluffyChat animates (MSC3935).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, estuary_ffi::Enum)]
+pub enum CuteEvent {
+    Hug,
+    GooglyEyes,
+    Cuddle,
 }
 
 /// A member of a chat.
@@ -523,6 +556,17 @@ pub enum ChatChange {
         chat_id: String,
         suggested: bool,
     },
+    /// Matrix: the user's own name in this room only (`/myroomnick`).
+    OwnName {
+        name: String,
+    },
+    /// Matrix: a direct chat with `user_id` (a member), or (`None`) not a direct chat any more.
+    MarkDirect {
+        user_id: Option<String>,
+    },
+    /// Matrix: the next message starts a new encryption session (`/discardsession`), as if
+    /// someone had joined or left.
+    DiscardRoomKey,
 }
 
 #[derive(Debug, Clone, PartialEq, estuary_ffi::Enum)]
@@ -644,12 +688,15 @@ pub enum MessageBody {
         #[serde(default)]
         html: Option<String>,
     },
-    /// A file. `caption` is the text sent with it (may be empty); `media` says how to fetch it.
+    /// A file. `caption` is the text sent with it (may be empty), `caption_html` the same with its
+    /// formatting and mentions (sanitized), if it has any; `media` says how to fetch it.
     Media {
         kind: MediaKind,
         caption: String,
         #[serde(default)]
         media: Option<MediaInfo>,
+        #[serde(default)]
+        caption_html: Option<String>,
     },
     Poll {
         question: String,
@@ -674,6 +721,10 @@ pub enum MessageBody {
     UnableToDecrypt,
     Unsupported {
         event_type: String,
+    },
+    /// An event set up in the chat (WhatsApp), to answer.
+    Event {
+        event: EventInfo,
     },
 }
 
@@ -776,7 +827,8 @@ pub struct IncomingCall {
     pub caller_name: Option<String>,
     /// The notification's event, to decline it.
     pub event_id: String,
-    /// Ring (direct chats); else just a notification that a call started.
+    /// Ring (direct chats, and WhatsApp group calls the user is rung into); else just a
+    /// notification that a call started.
     pub ring: bool,
     pub video: bool,
     /// When ringing should stop (Unix ms).
@@ -937,6 +989,17 @@ pub struct ThreadPage {
     pub next: Option<String>,
 }
 
+/// A Matrix image pack to manage: the user's own, or a room's.
+#[derive(Debug, Clone, PartialEq, estuary_ffi::Record)]
+pub struct EditablePack {
+    /// Its pictures (empty while there are none).
+    pub pack: ImagePack,
+    /// The user may change it (their own; a room's if they may change its settings).
+    pub can_edit: bool,
+    /// A room's pack the user uses in every chat.
+    pub used_everywhere: bool,
+}
+
 /// A picture to add to the user's own Matrix sticker pack ("Save as sticker", or one picked).
 #[derive(Debug, Clone, PartialEq, estuary_ffi::Enum)]
 pub enum StickerSource {
@@ -1037,6 +1100,73 @@ pub struct MediaUpload {
     pub view_once: bool,
 }
 
+/// An event someone set up in a chat (a WhatsApp group's party, meeting, call): when and where,
+/// and who is coming.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, estuary_ffi::Record)]
+pub struct EventInfo {
+    pub name: String,
+    pub description: Option<String>,
+    /// When it starts and ends (Unix ms), if set.
+    pub starts_at_ms: Option<u64>,
+    pub ends_at_ms: Option<u64>,
+    /// Where: a place's name or address, and its coordinates if known.
+    pub place: Option<String>,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    /// A link to join it (a call, a meeting).
+    pub join_link: Option<String>,
+    /// It is a call (WhatsApp's "scheduled call" events).
+    pub is_call: bool,
+    pub canceled: bool,
+    /// Who said they're going, might go, or can't.
+    pub going: Vec<Reactor>,
+    pub maybe: Vec<Reactor>,
+    pub not_going: Vec<Reactor>,
+    /// The user's own answer.
+    pub own_response: Option<EventResponse>,
+    /// The user may answer (`ChatTimeline::respond_to_event`).
+    pub can_respond: bool,
+    /// An invite to an event kept outside the chat (WhatsApp's events now): answered in
+    /// WhatsApp, and its answers can't be seen here.
+    #[serde(default)]
+    #[uniffi(default = false)]
+    pub is_invite: bool,
+}
+
+/// An answer to an event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, estuary_ffi::Enum)]
+pub enum EventResponse {
+    Going,
+    Maybe,
+    NotGoing,
+}
+
+/// An event to set up (`ChatTimeline::send_event`).
+#[derive(Debug, Clone, PartialEq, estuary_ffi::Record)]
+pub struct NewEvent {
+    pub name: String,
+    pub description: Option<String>,
+    /// Unix ms; must be set.
+    pub starts_at_ms: u64,
+    pub ends_at_ms: Option<u64>,
+    /// A place's name or address.
+    pub place: Option<String>,
+    pub join_link: Option<String>,
+}
+
+/// An event in one of the user's chats, for the list of all of them.
+#[derive(Debug, Clone, PartialEq, estuary_ffi::Record)]
+pub struct ChatEvent {
+    pub chat: ChatRef,
+    pub chat_name: String,
+    /// The event message's id, to open the chat at.
+    pub event_id: String,
+    /// Who set it up.
+    pub sender_name: String,
+    pub is_own: bool,
+    pub event: EventInfo,
+}
+
 /// A poll's answers and votes.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, estuary_ffi::Record)]
 pub struct PollInfo {
@@ -1050,6 +1180,30 @@ pub struct PollInfo {
     pub ended: bool,
     /// The user may end it (their own poll, still open).
     pub can_end: bool,
+    /// The creator hid voters' names (a WhatsApp poll): the app shows only how many picked each
+    /// answer, and who voted only when the user asks for it (each vote still comes from its
+    /// voter, so `PollAnswer::voters` is filled as usual).
+    #[serde(default)]
+    #[uniffi(default = false)]
+    pub anonymous: bool,
+    /// The user may add an answer (`ChatTimeline::add_poll_answer`): a WhatsApp poll whose
+    /// creator lets everyone add answers, still open.
+    #[serde(default)]
+    #[uniffi(default = false)]
+    pub can_add_answer: bool,
+    /// A quiz (WhatsApp): one answer is right, see `correct_answer`.
+    #[serde(default)]
+    #[uniffi(default = false)]
+    pub is_quiz: bool,
+    /// A quiz's right answer (a `PollAnswer::id`), to mark once the user has answered or the
+    /// quiz is over. `None` if unknown or not a quiz.
+    #[serde(default)]
+    #[uniffi(default = None)]
+    pub correct_answer: Option<String>,
+    /// When voting closes on its own (Unix ms); after it, `ended` is set.
+    #[serde(default)]
+    #[uniffi(default = None)]
+    pub ends_at_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, estuary_ffi::Record)]
@@ -1063,6 +1217,10 @@ pub struct PollAnswer {
     /// Who picked it (empty while the votes are hidden), for "who voted".
     #[serde(default)]
     pub voters: Vec<Reactor>,
+    /// Who added this answer after the poll was sent (WhatsApp polls that let everyone add).
+    #[serde(default)]
+    #[uniffi(default = None)]
+    pub added_by: Option<Reactor>,
 }
 
 /// What the app needs to show and fetch a message's file. `source` and `thumbnail` are opaque:
@@ -1331,6 +1489,12 @@ pub struct NewRoom {
     /// The space (community) to create it in.
     #[uniffi(default = None)]
     pub parent: Option<String>,
+    /// Matrix: end-to-end encrypted (private rooms; public ones never are).
+    #[uniffi(default = true)]
+    pub encrypted: bool,
+    /// Matrix: a direct chat with the one person invited (a name isn't needed).
+    #[uniffi(default = false)]
+    pub is_direct: bool,
 }
 
 /// A public room in a Matrix server's room directory.

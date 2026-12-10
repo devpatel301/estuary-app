@@ -1,5 +1,6 @@
 package chat.estuary.ui.home
 
+import chat.estuary.ui.common.AppPopup
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,7 +17,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -179,7 +179,7 @@ fun HomeScreen(
     }
 
     if (showNew) {
-        ModalBottomSheet(onDismissRequest = { showNew = false }) {
+        AppPopup(onDismissRequest = { showNew = false }) {
             Column(Modifier.padding(bottom = 24.dp)) {
                 Text(
                     stringResource(R.string.tab_new),

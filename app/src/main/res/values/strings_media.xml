@@ -5,6 +5,16 @@
     <!-- Round video notes play muted; this describes the muted icon. -->
     <string name="media_tap_for_sound">Muted. Tap for sound</string>
     <!-- The WhatsApp stickers tab of the emoji panel, before any sticker was sent or received. -->
+    <string name="voice_transcribe">Show text</string>
+    <string name="voice_transcribing">Writing it out on your phone…</string>
+    <string name="voice_transcribe_unavailable">This phone can\'t turn speech into text on the device</string>
+    <string name="voice_transcribe_nothing">No words heard</string>
+    <string name="voice_transcribe_language">Your phone doesn\'t have offline speech for this language</string>
+    <string name="voice_transcribe_failed">Couldn\'t turn this into text</string>
+    <string name="sticker_make">Make a sticker</string>
+    <string name="sticker_favorite">Favourite</string>
+    <string name="sticker_favorite_added">Added to favourites</string>
+    <string name="sticker_favorite_removed">Removed from favourites</string>
     <string name="stickers_recent_none">Stickers you send or receive show up here.</string>
     <string name="stickers_recent">Recent stickers</string>
     <string name="sticker_send_failed">Couldn\'t send the sticker</string>

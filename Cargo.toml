@@ -100,20 +100,25 @@ rustls-platform-verifier = "=0.7.1"
 # branch (the v0.8.0 tag plus cherry-picked upstream commits):
 # - #2234 (upstream d950e60): group messages failed with "400 bad-request" since WhatsApp's server
 #   change of 2026-12-07 (whatsapp-rust #2233).
+# - #2239 (upstream f94f501, without its DTLS part: we pin rcgen 0.14.10 for that) and #2251
+#   (upstream 3843146): big groups sent slowly, every time, because members the server refused to
+#   look up were never cached and kept being looked up one by one (whatsapp-rust #2248).
+# - #2220, #2221, #2222, #2229 (upstream 694e818, ec6158a, d836cc5, ec30606): group call fixes
+#   (relay token in group updates, video in group calls, rekey receipts), for group calls in 0.5.0.
 # Every crate of that repository we use comes from the same commit; a mix with crates.io copies
 # would build two of each shared type. Once a release has these fixes: bump the pins above, delete
 # this section, and run `python tools/gen_licenses.py`.
 [patch.crates-io]
-whatsapp-rust = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7" }
-whatsapp-rust-sqlite-storage = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7" }
-whatsapp-rust-tokio-transport = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7" }
-wacore = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7" }
-wacore-appstate = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7" }
-wacore-binary = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7" }
-wacore-derive = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7" }
-wacore-libsignal = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7" }
-wacore-noise = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7" }
-waproto = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "ec74844138ca3a99e8278a8aa2c58f8d7cd94ba7" }
+whatsapp-rust = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
+whatsapp-rust-sqlite-storage = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
+whatsapp-rust-tokio-transport = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
+wacore = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
+wacore-appstate = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
+wacore-binary = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
+wacore-derive = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
+wacore-libsignal = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
+wacore-noise = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
+waproto = { git = "https://code.iiit.ac.in/Estuary/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
 
 # Debug APKs: our own crate stays unoptimised for debugging, but dependencies are
 # optimised so crypto, SQLite and sync code are not unusably slow on a phone.

@@ -107,10 +107,13 @@ pub(super) fn strip_body(body: MessageBody) -> Option<MessageBody> {
             kind,
             caption,
             media,
+            ..
         } => Some(MessageBody::Media {
             kind,
             caption: strip_plain(&caption)?,
             media,
+            // The fallback line is in the formatted caption too: shown plain.
+            caption_html: None,
         }),
         _ => None,
     }
@@ -660,6 +663,7 @@ mod tests {
             caption: "Forwarded from @u:s - view original message: https://matrix.to/#/!r/$e"
                 .into(),
             media: None,
+            caption_html: None,
         };
         assert_eq!(
             strip_body(body),
@@ -667,6 +671,7 @@ mod tests {
                 kind: estuary_base::api::types::MediaKind::Image,
                 caption: String::new(),
                 media: None,
+                caption_html: None,
             })
         );
     }
@@ -703,6 +708,7 @@ mod tests {
             kind: estuary_base::api::types::MediaKind::File,
             caption: caption.into(),
             media: None,
+            caption_html: None,
         };
         assert_eq!(
             strip_own_fallback(media(

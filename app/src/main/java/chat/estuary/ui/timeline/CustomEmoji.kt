@@ -61,7 +61,7 @@ fun emojiPictures(emoji: List<CustomEmoji>, accountId: String): Map<String, Inli
     }
 
 @Composable
-private fun CustomEmojiPicture(emoji: CustomEmoji, accountId: String) {
+internal fun CustomEmojiPicture(emoji: CustomEmoji, accountId: String) {
     val file = rememberAvatarFile(accountId, emoji.url)
     if (file != null) {
         coil3.compose.AsyncImage(

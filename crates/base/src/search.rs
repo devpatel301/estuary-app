@@ -19,8 +19,8 @@ pub const TOKENIZER: &str = "unicode61 remove_diacritics 2";
 
 /// Marks around matched words in `snippet()` output: private-use characters, which don't occur in
 /// message text.
-const MATCH_START: char = '\u{E000}';
-const MATCH_END: char = '\u{E001}';
+pub const MATCH_START: char = '\u{E000}';
+pub const MATCH_END: char = '\u{E001}';
 
 /// Words of context in a snippet.
 const SNIPPET_WORDS: u32 = 12;
@@ -30,6 +30,9 @@ const SNIPPET_WORDS: u32 = 12;
 pub struct MessageQuery {
     /// FTS5 query from [`match_expression`].
     pub expression: String,
+    /// The words searched for ([`search_words`]), for a network to widen the search with (a
+    /// WhatsApp mention is written by number: a word naming someone also finds their number).
+    pub words: Vec<String>,
     /// Only messages older than this (Unix milliseconds), for the next page.
     pub before_ms: Option<i64>,
     /// At most this many matches, newest first.
@@ -53,13 +56,46 @@ pub struct MessageMatch {
 /// Turns what the user typed into an FTS5 query: every word has to occur, as the start of a word
 /// ("hel wor" finds "Hello world"). `None` when there is nothing to search for.
 pub fn match_expression(input: &str) -> Option<String> {
-    let terms: Vec<String> = input
+    let terms: Vec<String> = search_words(input).iter().map(|word| prefix(word)).collect();
+    (!terms.is_empty()).then(|| terms.join(" "))
+}
+
+/// The words of what the user typed that can match something.
+pub fn search_words(input: &str) -> Vec<String> {
+    input
         .split_whitespace()
         // Punctuation alone has no tokens; FTS5 rejects an empty phrase.
         .filter(|word| word.chars().any(char::is_alphanumeric))
-        .map(|word| format!("\"{}\"*", word.replace('"', "\"\"")))
-        .collect();
-    (!terms.is_empty()).then(|| terms.join(" "))
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+/// An FTS5 phrase matching words that start with `word`.
+fn prefix(word: &str) -> String {
+    format!("\"{}\"*", word.replace('"', "\"\""))
+}
+
+/// Like [`match_expression`] for `words`, where each word may also be matched by any of its
+/// `alternatives` (whole words, such as the numbers of the people a name fits).
+pub fn expression_with_alternatives(words: &[String], alternatives: &[Vec<String>]) -> String {
+    words
+        .iter()
+        .enumerate()
+        .map(|(i, word)| {
+            let others = alternatives.get(i).map(Vec::as_slice).unwrap_or_default();
+            if others.is_empty() {
+                return prefix(word);
+            }
+            let mut any = vec![prefix(word)];
+            any.extend(
+                others
+                    .iter()
+                    .map(|other| format!("\"{}\"", other.replace('"', "\"\""))),
+            );
+            format!("({})", any.join(" OR "))
+        })
+        .collect::<Vec<_>>()
+        .join(" AND ")
 }
 
 /// SQL for the snippet of the first column of FTS5 table `table`, to be read by
@@ -128,6 +164,30 @@ mod tests {
             match_expression("hel \"wor"),
             Some(r#""hel"* """wor"*"#.to_owned())
         );
+    }
+
+    #[test]
+    fn alternatives_widen_each_word() {
+        let words = vec!["ali".to_owned(), "lunch".to_owned()];
+        let alternatives = [vec!["15550001".to_owned()], Vec::new()];
+        assert_eq!(
+            expression_with_alternatives(&words, &alternatives),
+            r#"("ali"* OR "15550001") AND "lunch"*"#
+        );
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(&format!(
+            "CREATE VIRTUAL TABLE t USING fts5(body, tokenize = '{TOKENIZER}');
+             INSERT INTO t (body) VALUES ('@15550001 lunch?'), ('lunch alone'), ('ali lunch');"
+        ))
+        .unwrap();
+        let found: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM t WHERE t MATCH ?1",
+                [expression_with_alternatives(&words, &alternatives)],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(found, 2);
     }
 
     #[test]

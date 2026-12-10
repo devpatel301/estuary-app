@@ -229,6 +229,7 @@ impl Inbox {
         // One more than a page: if any is left over after merging, there are more.
         let query = MessageQuery {
             expression,
+            words: search::search_words(text),
             before_ms: before_ms.map(|ms| i64::try_from(ms).unwrap_or(i64::MAX)),
             limit: limit + 1,
             chat_id,
@@ -668,16 +669,39 @@ fn chats_by_key(
 }
 
 fn spaces(conn: &mut Connection) -> rusqlite::Result<Vec<SpaceSummary>> {
+    // `tree`: every space with everything inside it, sub-spaces' contents included (a few levels
+    // deep, which also stops a loop of spaces inside each other); `activity`: the joined chats
+    // among those, for the space's latest activity and unread chats.
     let mut stmt = conn.prepare_cached(
-        "SELECT s.account_id, s.space_id, s.network, s.name, s.avatar_url, s.member_count,
+        "WITH RECURSIVE tree(account_id, space_id, child_id, depth) AS (
+             SELECT account_id, space_id, child_id, 0 FROM space_children
+             UNION
+             SELECT t.account_id, t.space_id, k.child_id, t.depth + 1 FROM tree t
+             JOIN space_children k ON k.account_id = t.account_id AND k.space_id = t.child_id
+             WHERE t.depth < 4
+         ),
+         activity AS (
+             SELECT t.account_id, t.space_id,
+                    MAX(c.last_activity_ms) AS last_activity_ms,
+                    COUNT(DISTINCT CASE WHEN (c.unread_count > 0 OR c.marked_unread)
+                                             AND NOT c.is_muted THEN c.chat_id END) AS unread,
+                    COUNT(DISTINCT CASE WHEN c.mention_count > 0 THEN c.chat_id END) AS mentions
+             FROM (SELECT DISTINCT account_id, space_id, child_id FROM tree) t
+             JOIN chats c ON c.account_id = t.account_id AND c.chat_id = t.child_id
+             WHERE c.invite IS NULL
+             GROUP BY t.account_id, t.space_id
+         )
+         SELECT s.account_id, s.space_id, s.network, s.name, s.avatar_url, s.member_count,
                 s.is_top_level,
                 (SELECT json_group_array(k.child_id) FROM space_children k
                  WHERE k.account_id = s.account_id AND k.space_id = s.space_id),
                 (SELECT COUNT(*) FROM space_children k
                  JOIN chats c ON c.account_id = k.account_id AND c.chat_id = k.child_id
                  WHERE k.account_id = s.account_id AND k.space_id = s.space_id
-                   AND c.invite IS NULL)
+                   AND c.invite IS NULL),
+                a.last_activity_ms, COALESCE(a.unread, 0), COALESCE(a.mentions, 0)
          FROM spaces s
+         LEFT JOIN activity a ON a.account_id = s.account_id AND a.space_id = s.space_id
          ORDER BY s.is_top_level DESC, lower(s.name), s.space_id",
     )?;
     stmt.query_map([], |row| {
@@ -693,6 +717,11 @@ fn spaces(conn: &mut Connection) -> rusqlite::Result<Vec<SpaceSummary>> {
             is_top_level: row.get(6)?,
             chat_ids: from_json(row.get(7)?).unwrap_or_default(),
             joined_chat_count: row.get(8)?,
+            last_activity_ms: row
+                .get::<_, Option<i64>>(9)?
+                .and_then(|ms| u64::try_from(ms).ok()),
+            unread_chat_count: row.get(10)?,
+            mention_chat_count: row.get(11)?,
         })
     })?
     .collect()
@@ -1182,7 +1211,7 @@ mod tests {
                 &"mx".into(),
                 vec![
                     chat("mx", "!a", "A", Some(2), 0),
-                    chat("mx", "!b", "B", Some(1), 0),
+                    chat("mx", "!b", "B", Some(5), 3),
                 ],
                 &mut state,
             )
@@ -1214,6 +1243,12 @@ mod tests {
             .map(|s| (s.space.id.as_str(), s.joined_chat_count, s.chat_ids.len()))
             .collect();
         assert_eq!(summary, [("!top", 1, 3), ("!sub", 1, 1)]);
+        // The top-level space's latest activity and unread chats include its sub-space's.
+        let activity: Vec<_> = spaces
+            .iter()
+            .map(|s| (s.space.id.as_str(), s.last_activity_ms, s.unread_chat_count))
+            .collect();
+        assert_eq!(activity, [("!top", Some(5), 1), ("!sub", Some(5), 1)]);
 
         let in_space = |id: &str| InboxQuery {
             space: Some(ChatRef {

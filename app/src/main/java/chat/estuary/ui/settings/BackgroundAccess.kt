@@ -1,5 +1,6 @@
 package chat.estuary.ui.settings
 
+import chat.estuary.ui.common.SheetDialog
 import android.Manifest
 import android.app.NotificationManager
 import android.content.ActivityNotFoundException
@@ -15,7 +16,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
@@ -102,7 +102,7 @@ fun RequestBackgroundAccessOnce() {
         }
     }
     if (explainFullScreen) {
-        AlertDialog(
+        SheetDialog(
             onDismissRequest = { explainFullScreen = false },
             title = { Text(stringResource(R.string.full_screen_calls_title)) },
             text = { Text(stringResource(R.string.full_screen_calls_message)) },

@@ -3,6 +3,7 @@ package chat.estuary.ui.timeline
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import chat.estuary.core.EventContent
 import chat.estuary.core.MediaKind
 import chat.estuary.core.MessageBody
+import chat.estuary.core.ReactionGroup
 import chat.estuary.core.SendState
 import chat.estuary.core.TimelineEvent
 import chat.estuary.ui.common.InitialsAvatar
@@ -41,10 +43,70 @@ import chat.estuary.ui.media.rememberMedia
 // Photos and videos sent together (a WhatsApp album, or several picked at once on either network)
 // show as one grid, like WhatsApp: four or more in a row from one person, without captions or
 // replies, each within a minute of the one before. Tapping a tile opens it in the viewer, which
-// swipes on through the chat's photos; a long press acts on that one.
+// swipes on through the chat's photos and has reply, react and forward for the one on screen. The
+// grid itself acts as one message: a long press selects all of its photos (to forward or delete
+// them together), and its reactions show under it, all photos' together.
 
 /** Fewer than this many in a row stay separate messages. */
 private const val GALLERY_MIN = 4
+
+/** The messages a row shows: a bubble's one, a gallery's photos and videos, none for the others. */
+internal val TimelineRow.messages: List<TimelineEvent>
+    get() = when (this) {
+        is TimelineRow.Bubble -> listOf(event)
+        is TimelineRow.Gallery -> events
+        else -> emptyList()
+    }
+
+/**
+ * Whether the row shows message [eventId]: a bubble that is it, or a gallery with it among its
+ * photos (so jumping to a photo that is in a gallery lands on the gallery).
+ */
+internal fun TimelineRow.shows(eventId: String): Boolean = when (this) {
+    is TimelineRow.Bubble -> event.eventId == eventId
+    is TimelineRow.Gallery -> events.any { it.eventId == eventId }
+    else -> false
+}
+
+/**
+ * The reactions to a gallery's photos, together: one per emoji (in the order first given), with
+ * everyone who gave it to any of them (each counted once), marked the user's own if they did.
+ */
+internal fun galleryReactions(events: List<TimelineEvent>): List<ReactionGroup> {
+    val byKey = LinkedHashMap<String, ReactionGroup>()
+    for (event in events) {
+        for (group in event.reactions) {
+            val seen = byKey[group.key]
+            byKey[group.key] = if (seen == null) {
+                group
+            } else {
+                // Someone who reacted to several photos the same way counts once.
+                val reactors = (seen.reactors + group.reactors).distinctBy { it.userId }
+                seen.copy(
+                    count = if (reactors.isNotEmpty()) reactors.size.toUInt() else seen.count + group.count,
+                    senders = if (reactors.isNotEmpty()) reactors.map { it.name } else (seen.senders + group.senders).distinct(),
+                    reactors = reactors,
+                    isOwn = seen.isOwn || group.isOwn,
+                )
+            }
+        }
+    }
+    return byKey.values.toList()
+}
+
+/**
+ * Tapping a gallery's reaction [key]: takes the user's own back from every photo that has it, or,
+ * if they haven't given it, adds it to the first photo someone else gave it to (joining in, as
+ * tapping a message's reaction does).
+ */
+internal fun toggleGalleryReaction(events: List<TimelineEvent>, key: String, toggle: (TimelineEvent, String) -> Unit) {
+    val own = events.filter { event -> event.reactions.any { it.key == key && it.isOwn } }
+    if (own.isNotEmpty()) {
+        own.forEach { toggle(it, key) }
+    } else {
+        events.firstOrNull { event -> event.reactions.any { it.key == key } }?.let { toggle(it, key) }
+    }
+}
 
 /** Each photo of a gallery comes at most this long after the one before. */
 private const val GALLERY_WINDOW_MS = 60_000L
@@ -89,7 +151,7 @@ internal fun withGalleries(rows: List<TimelineRow>): List<TimelineRow> {
                 )
             )
         if (joins) {
-            run += bubble!!
+            run += bubble
             continue
         }
         flush()
@@ -99,18 +161,25 @@ internal fun withGalleries(rows: List<TimelineRow>): List<TimelineRow> {
     return out
 }
 
-/** A [TimelineRow.Gallery]: the sender, a 2×2 grid ("+N" on the last tile), the time. */
+/**
+ * A [TimelineRow.Gallery]: the sender, a 2×2 grid ("+N" on the last tile), the time, and the
+ * photos' reactions. A long press anywhere on it ([onToggleSelect]) selects all of its photos, as
+ * does a tap while [selecting]; otherwise a tap on a tile opens that photo ([onOpen]).
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun GalleryRow(
     row: TimelineRow.Gallery,
     accountId: String,
     onOpen: (TimelineEvent, ViewerItem) -> Unit,
-    onLongPress: (TimelineEvent) -> Unit,
+    selecting: Boolean,
+    onToggleSelect: () -> Unit,
+    onToggleReaction: (TimelineEvent, String) -> Unit,
 ) {
     val first = row.events.first()
     val own = first.isOwn
     val colors = MaterialTheme.colorScheme
+    val reactions = remember(row.events) { galleryReactions(row.events) }
     Box(Modifier.fillMaxWidth().padding(top = if (row.groupStart) 8.dp else 2.dp)) {
         if (row.avatarSlot && row.groupEnd) {
             InitialsAvatar(
@@ -136,63 +205,81 @@ internal fun GalleryRow(
             }
             val shown = row.events.take(GALLERY_MIN)
             val more = row.events.size - shown.size
+            // The gallery's touch area (the grid, its time and reactions): presses here act on all
+            // of its photos at once, like a message's.
             Column(
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-                modifier = Modifier.width(260.dp).clip(RoundedCornerShape(14.dp)),
+                horizontalAlignment = if (own) Alignment.End else Alignment.Start,
+                modifier = Modifier.combinedClickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = { if (selecting) onToggleSelect() },
+                    onLongClick = onToggleSelect,
+                ),
             ) {
-                shown.chunked(2).forEachIndexed { r, pair ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        pair.forEachIndexed { c, event ->
-                            val body = event.galleryMedia() ?: return@forEachIndexed
-                            val media = body.media ?: return@forEachIndexed
-                            val video = body.kind == MediaKind.VIDEO
-                            val handle = rememberMedia(accountId, media.thumbnail ?: media.source)
-                            val item = remember(media) {
-                                if (video) ViewerItem.Video(accountId, media) else ViewerItem.Image(accountId, media)
-                            }
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .aspectRatio(1f)
-                                    .background(colors.surfaceVariant)
-                                    .combinedClickable(onClick = { onOpen(event, item) }, onLongClick = { onLongPress(event) }),
-                            ) {
-                                handle?.file?.let { file ->
-                                    coil3.compose.AsyncImage(
-                                        model = file,
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier.width(260.dp).clip(RoundedCornerShape(14.dp)),
+                ) {
+                    shown.chunked(2).forEachIndexed { r, pair ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            pair.forEachIndexed { c, event ->
+                                val body = event.galleryMedia() ?: return@forEachIndexed
+                                val media = body.media ?: return@forEachIndexed
+                                val video = body.kind == MediaKind.VIDEO
+                                val handle = rememberMedia(accountId, media.thumbnail ?: media.source)
+                                val item = remember(media) {
+                                    if (video) ViewerItem.Video(accountId, media) else ViewerItem.Image(accountId, media)
                                 }
-                                if (video) {
-                                    Icon(
-                                        Icons.Default.PlayArrow,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(36.dp).background(Color.Black.copy(alpha = 0.4f), CircleShape),
-                                    )
-                                }
-                                if (r == 1 && c == 1 && more > 0) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)),
-                                    ) {
-                                        Text("+$more", color = Color.White, style = MaterialTheme.typography.headlineMedium)
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .aspectRatio(1f)
+                                        .background(colors.surfaceVariant)
+                                        .combinedClickable(
+                                            onClick = { if (selecting) onToggleSelect() else onOpen(event, item) },
+                                            onLongClick = onToggleSelect,
+                                        ),
+                                ) {
+                                    handle?.file?.let { file ->
+                                        coil3.compose.AsyncImage(
+                                            model = file,
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    }
+                                    if (video) {
+                                        Icon(
+                                            Icons.Default.PlayArrow,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(36.dp).background(Color.Black.copy(alpha = 0.4f), CircleShape),
+                                        )
+                                    }
+                                    if (r == 1 && c == 1 && more > 0) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)),
+                                        ) {
+                                            Text("+$more", color = Color.White, style = MaterialTheme.typography.headlineMedium)
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
+                Text(
+                    remember(row.events.last().timestampMs) { formatTime(row.events.last().timestampMs) },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                )
+                if (reactions.isNotEmpty()) {
+                    ReactionChips(reactions, accountId) { key -> toggleGalleryReaction(row.events, key, onToggleReaction) }
+                }
             }
-            Text(
-                remember(row.events.last().timestampMs) { formatTime(row.events.last().timestampMs) },
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-            )
         }
     }
 }

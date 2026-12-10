@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
@@ -16,6 +17,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.LocusIdCompat
 import chat.estuary.EstuaryApplication
 import chat.estuary.R
+import chat.estuary.ui.common.currentAccountLooks
 
 /** One message line of a conversation notification. */
 data class NotificationLine(
@@ -154,7 +156,10 @@ class ChatNotifier(private val context: Context) {
 
         // Settings › Preferences › Hide message text: who wrote, not what. The text is replaced
         // here, as it is posted, so the setting applies to every update at once.
-        val hideText = (context.applicationContext as EstuaryApplication).prefs.current.hideNotificationText
+        val app = context.applicationContext as EstuaryApplication
+        val hideText = app.prefs.current.hideNotificationText
+        // With two accounts on the chat's network: which one, in the header ("Estuary · Work").
+        val accountLook = app.currentAccountLooks().shown(target.chat.accountId)
         val hidden = context.getString(R.string.prefs_notification_hidden_text)
         val shown = if (hideText) lines.map { it.copy(text = it.hiddenText ?: hidden) } else lines
 
@@ -233,6 +238,7 @@ class ChatNotifier(private val context: Context) {
             .setPublicVersion(publicVersion)
             .setAutoCancel(true)
             .setNumber(unreadCount)
+            .apply { accountLook?.let { setSubText(it.label).setColor(it.color.toArgb()) } }
             .setOnlyAlertOnce(silent)
             .setSilent(silent)
             .apply { if (!openBubble) actions(target).forEach(::addAction) }

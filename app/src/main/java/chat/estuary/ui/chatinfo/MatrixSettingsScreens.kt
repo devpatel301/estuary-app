@@ -1,5 +1,6 @@
 package chat.estuary.ui.chatinfo
 
+import chat.estuary.ui.common.SheetDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.widget.Toast
@@ -18,7 +19,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -183,7 +183,7 @@ fun PermissionsScreen(chat: ChatRef, onBack: () -> Unit, modifier: Modifier = Mo
     custom?.let { p ->
         val details = state.details ?: return@let
         var text by remember { mutableStateOf(details.powerLevels?.effective(p)?.toString().orEmpty()) }
-        AlertDialog(
+        SheetDialog(
             onDismissRequest = { custom = null },
             title = { Text(stringResource(p.label)) },
             text = {
@@ -395,7 +395,7 @@ private fun RadioRow(title: String, selected: Boolean, enabled: Boolean, onClick
 @Composable
 private fun TextDialog(title: String, initial: String, hint: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
     var text by remember { mutableStateOf(initial) }
-    AlertDialog(
+    SheetDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = { OutlinedTextField(value = text, onValueChange = { text = it }, label = { Text(hint) }, singleLine = true) },
@@ -410,7 +410,7 @@ private fun AclDialog(details: ChatDetails, onDismiss: () -> Unit, onSave: (Serv
     var allow by remember { mutableStateOf(acl?.allow?.joinToString("\n") ?: "*") }
     var deny by remember { mutableStateOf(acl?.deny?.joinToString("\n").orEmpty()) }
     var ip by remember { mutableStateOf(acl?.allowIpLiterals ?: false) }
-    AlertDialog(
+    SheetDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.access_acl)) },
         text = {

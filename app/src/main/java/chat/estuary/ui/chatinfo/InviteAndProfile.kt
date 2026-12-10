@@ -44,6 +44,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -75,34 +77,8 @@ fun InviteScreen(chat: ChatRef, onDone: () -> Unit, modifier: Modifier = Modifie
     val app = LocalContext.current.applicationContext as EstuaryApplication
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
-    var query by remember { mutableStateOf("") }
-    var results by remember { mutableStateOf<List<PersonResult>>(emptyList()) }
-    var searching by remember { mutableStateOf(false) }
     var sending by remember { mutableStateOf(false) }
     val picked = remember { mutableStateListOf<PersonResult>() }
-    LaunchedEffect(query) {
-        val q = query.trim()
-        if (q.length < 2) {
-            results = emptyList()
-            return@LaunchedEffect
-        }
-        delay(250)
-        searching = true
-        results = try {
-            app.core.get().searchPeople(q).filter { it.accountId == chat.accountId }
-        } catch (_: CoreException) {
-            emptyList()
-        }
-        searching = false
-    }
-    // A full address typed in, offered even if the search doesn't know it.
-    val typed = query.trim().let { q ->
-        val looksRight = when (chat.network) {
-            NetworkKind.MATRIX -> Regex("^@[^:\\s]+:[^\\s]+$").matches(q)
-            NetworkKind.WHATS_APP -> q.count(Char::isDigit) >= 8 && q.all { it.isDigit() || it in "+ -()" }
-        }
-        if (looksRight && results.none { it.address == q }) PersonResult(chat.accountId, chat.network, q, null, null) else null
-    }
     Scaffold(
         modifier = modifier,
         topBar = {
@@ -134,55 +110,103 @@ fun InviteScreen(chat: ChatRef, onDone: () -> Unit, modifier: Modifier = Modifie
             }
         },
     ) { padding ->
-        Column(Modifier.padding(padding)) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = {
-                    Text(stringResource(if (chat.network == NetworkKind.MATRIX) R.string.ci_invite_hint_matrix else R.string.ci_invite_hint_wa))
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(24.dp),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            )
-            if (picked.isNotEmpty()) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-                ) {
-                    picked.forEach { person ->
-                        InputChip(
-                            selected = true,
-                            onClick = { picked.remove(person) },
-                            label = { Text(person.displayName ?: person.address) },
-                            trailingIcon = { Icon(Icons.Default.Close, null) },
-                        )
-                    }
+        PeoplePicker(
+            accountId = chat.accountId,
+            network = chat.network,
+            picked = picked,
+            modifier = Modifier.padding(padding).verticalScroll(rememberScrollState()),
+        )
+    }
+}
+
+/**
+ * Picking people to invite: type a few letters, pick from the suggestions (the server's user
+ * directory and your contacts, on [accountId]'s network); picked people show as chips, and Matrix
+ * IDs and phone numbers typed in full can be picked too. Not a lazy list, so it fits inside a
+ * scrolling form (the suggestions are few).
+ */
+@Composable
+fun PeoplePicker(
+    accountId: String,
+    network: NetworkKind,
+    picked: MutableList<PersonResult>,
+    modifier: Modifier = Modifier,
+) {
+    val app = LocalContext.current.applicationContext as EstuaryApplication
+    var query by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<PersonResult>>(emptyList()) }
+    var searching by remember { mutableStateOf(false) }
+    LaunchedEffect(query, accountId) {
+        val q = query.trim()
+        if (q.length < 2) {
+            results = emptyList()
+            return@LaunchedEffect
+        }
+        delay(250)
+        searching = true
+        results = try {
+            app.core.get().searchPeople(q).filter { it.accountId == accountId }
+        } catch (_: CoreException) {
+            emptyList()
+        }
+        searching = false
+    }
+    // A full address typed in, offered even if the search doesn't know it.
+    val typed = query.trim().let { q ->
+        val looksRight = when (network) {
+            NetworkKind.MATRIX -> Regex("^@[^:\\s]+:[^\\s]+$").matches(q)
+            NetworkKind.WHATS_APP -> q.count(Char::isDigit) >= 8 && q.all { it.isDigit() || it in "+ -()" }
+        }
+        if (looksRight && results.none { it.address == q }) PersonResult(accountId, network, q, null, null) else null
+    }
+    Column(modifier) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = {
+                Text(stringResource(if (network == NetworkKind.MATRIX) R.string.ci_invite_hint_matrix else R.string.ci_invite_hint_wa))
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+        if (picked.isNotEmpty()) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+            ) {
+                picked.forEach { person ->
+                    InputChip(
+                        selected = true,
+                        onClick = { picked.remove(person) },
+                        label = { Text(person.displayName ?: person.address) },
+                        trailingIcon = { Icon(Icons.Default.Close, null) },
+                    )
                 }
             }
-            if (searching) {
-                Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-            }
-            LazyColumn(Modifier.fillMaxSize()) {
-                items(listOfNotNull(typed) + results, key = { it.address }) { person ->
-                    val chosen = picked.any { it.address == person.address }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { if (chosen) picked.removeAll { it.address == person.address } else picked.add(person) }
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                    ) {
-                        InitialsAvatar(person.displayName ?: person.address, person.address, size = 44.dp, avatarUrl = person.avatarUrl, accountId = chat.accountId)
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(person.displayName ?: person.address, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
-                            if (person.displayName != null) {
-                                Text(person.address, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                            }
+        }
+        if (searching) {
+            Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        }
+        (listOfNotNull(typed) + results).forEach { person ->
+            key(person.address) {
+                val chosen = picked.any { it.address == person.address }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { if (chosen) picked.removeAll { it.address == person.address } else picked.add(person) }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                ) {
+                    InitialsAvatar(person.displayName ?: person.address, person.address, size = 44.dp, avatarUrl = person.avatarUrl, accountId = accountId)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(person.displayName ?: person.address, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+                        if (person.displayName != null) {
+                            Text(person.address, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                         }
-                        Checkbox(checked = chosen, onCheckedChange = null)
                     }
+                    Checkbox(checked = chosen, onCheckedChange = null)
                 }
             }
         }

@@ -57,6 +57,12 @@ fn context(base: &wa::Message) -> Option<&wa::ContextInfo> {
         base.poll_creation_message_v3
             .as_option()
             .and_then(|m| m.context_info.as_option()),
+        base.poll_creation_message_v5
+            .as_option()
+            .and_then(|m| m.context_info.as_option()),
+        base.poll_creation_message_v6
+            .as_option()
+            .and_then(|m| m.context_info.as_option()),
     ]
     .into_iter()
     .flatten()

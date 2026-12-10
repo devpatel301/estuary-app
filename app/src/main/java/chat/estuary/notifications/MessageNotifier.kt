@@ -24,6 +24,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -72,6 +73,14 @@ class MessageNotifier(
     /** Chats with a notification posted by us. */
     private val shown = HashMap<ChatRef, Shown>()
 
+    /** The chats in [shown], for watching only those in the inbox. */
+    private val shownChats = MutableStateFlow<Set<ChatRef>>(emptySet())
+
+    private fun entryFor(chat: ChatRef, target: ChatTarget): Shown =
+        shown.getOrPut(chat) { Shown(target, ArrayDeque(), HashSet()) }.also { shownChats.value = shown.keys.toSet() }
+
+    private fun forget(chat: ChatRef): Shown? = shown.remove(chat)?.also { shownChats.value = shown.keys.toSet() }
+
     fun start(scope: CoroutineScope): Job = scope.launch(confined) {
         holder.state
             .map { it is CoreState.Running }
@@ -82,7 +91,19 @@ class MessageNotifier(
                 coroutineScope {
                     launch { core.incomingMessages().collect { onMessage(it) } }
                     launch { core.incomingReactions().collect { onReaction(it) } }
-                    launch { core.inboxFlow(InboxQuery(), limit = Int.MAX_VALUE).collect { onChats(it.chats) } }
+                    // Only the chats with a notification: the whole inbox, re-read after every
+                    // change, cost a lot while catching up on many chats at once.
+                    launch {
+                        shownChats
+                            .map { chats -> chats.map { it.id }.distinct().sorted() }
+                            .distinctUntilChanged()
+                            .collectLatest { ids ->
+                                if (ids.isEmpty()) return@collectLatest
+                                val watched = ids.toSet()
+                                core.inboxFlow(InboxQuery(chatIds = ids), limit = Int.MAX_VALUE)
+                                    .collect { onChats(watched, it.chats) }
+                            }
+                    }
                     launch { visibleChats.collect { chats -> chats.forEach { dismiss(it) } } }
                 }
             }
@@ -99,7 +120,7 @@ class MessageNotifier(
         } else {
             ChatTarget(message.chat, message.chatName, message.isDirect)
         }
-        val entry = shown.getOrPut(message.chat) { Shown(target, ArrayDeque(), HashSet()) }
+        val entry = entryFor(message.chat, target)
         entry.target = target
         if (!entry.ids.add(message.eventId)) return
         val account = message.chat.accountId
@@ -138,7 +159,7 @@ class MessageNotifier(
         } else {
             ChatTarget(reaction.chat, reaction.chatName, reaction.isDirect)
         }
-        val entry = shown.getOrPut(reaction.chat) { Shown(target, ArrayDeque(), HashSet()) }
+        val entry = entryFor(reaction.chat, target)
         entry.target = target
         if (!entry.reactionIds.add(reaction.reactionId)) return
         val account = reaction.chat.accountId
@@ -172,11 +193,13 @@ class MessageNotifier(
 
     /**
      * Drops notifications of chats that were read (anywhere) or are gone. One of only reactions
-     * stays: reactions don't make a chat unread.
+     * stays: reactions don't make a chat unread. [watched]: the chat ids [chats] were read for (a
+     * chat notified since isn't in them yet, and isn't gone).
      */
-    private fun onChats(chats: List<ChatSummary>) {
+    private fun onChats(watched: Set<String>, chats: List<ChatSummary>) {
         val byRef = chats.associateBy { it.chat }
         for ((chat, entry) in shown.entries.toList()) {
+            if (chat.id !in watched) continue
             val summary = byRef[chat]
             val read = summary != null && summary.unreadCount == 0u && !summary.isMarkedUnread
             if (summary == null || (read && entry.ids.isNotEmpty())) dismiss(chat)
@@ -184,7 +207,7 @@ class MessageNotifier(
     }
 
     private fun dismiss(chat: ChatRef) {
-        val entry = shown.remove(chat) ?: return
+        val entry = forget(chat) ?: return
         notifier.cancelUnlessBubbled(entry.target)
     }
 
@@ -210,7 +233,7 @@ class MessageNotifier(
 
     /** The user marked the chat as read from the notification. */
     suspend fun onMarkedRead(target: ChatTarget) = withContext(confined) {
-        shown.remove(target.chat)
+        forget(target.chat)
         notifier.cancelUnlessBubbled(target)
     }
 

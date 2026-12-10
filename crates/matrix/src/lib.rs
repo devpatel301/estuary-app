@@ -27,6 +27,7 @@ mod message_info;
 mod notification_settings;
 mod notify;
 mod outgoing;
+mod packs;
 mod people;
 mod pins;
 mod private_reply;
@@ -81,8 +82,8 @@ use estuary_base::{
         OAuthClientConfig,
         types::{
             Account, AccountDetails, ChatInvite, ChatPreview, ChatRef, ChatSummary,
-            ConnectionState, DirectoryPage, DirectoryRoom, NetworkKind, NewRoom, PersonResult,
-            StickerSource,
+            ConnectionState, DirectoryPage, DirectoryRoom, EditablePack, ImagePack, NetworkKind,
+            NewRoom, PersonResult, StickerSource,
         },
     },
     error::CoreError,
@@ -239,6 +240,48 @@ pub struct MatrixNetwork {
     /// The account's push rules for the notification settings screen, made on first use.
     push_settings: tokio::sync::OnceCell<matrix_sdk::notification_settings::NotificationSettings>,
     _tasks: Vec<AbortOnDrop<()>>,
+}
+
+/// Events kept off a timeline even though the app doesn't know them: their senders' own
+/// bookkeeping (call keys and members, bridges' delivery reports and markers), not messages.
+const UNSHOWN_TYPES: [&str; 7] = [
+    "io.element.call.",
+    "org.matrix.msc4143.",
+    "org.matrix.msc3401.call",
+    "m.rtc.",
+    "m.call.",
+    "com.beeper.message_send_status",
+    "fi.mau.dummy.",
+];
+
+/// What a timeline shows: what the SDK shows by default, and also messages of a type it doesn't
+/// know (shown by their fallback text) and events it doesn't know (shown as unsupported, which
+/// the app can hide), so nobody's message goes missing without a trace.
+fn shown_event(
+    event: &matrix_sdk::ruma::events::AnySyncTimelineEvent,
+    rules: &matrix_sdk::ruma::room_version_rules::RoomVersionRules,
+) -> bool {
+    use matrix_sdk::ruma::events::{
+        AnyMessageLikeEventContent, AnySyncTimelineEvent,
+        room::message::{MessageType, Relation},
+    };
+    if matrix_sdk_ui::timeline::default_event_filter(event, rules) {
+        return true;
+    }
+    let AnySyncTimelineEvent::MessageLike(event) = event else {
+        return false;
+    };
+    match event.original_content() {
+        Some(AnyMessageLikeEventContent::RoomMessage(content)) => {
+            matches!(content.msgtype, MessageType::_Custom(_))
+                && !matches!(content.relates_to, Some(Relation::Replacement(_)))
+        }
+        Some(AnyMessageLikeEventContent::_Custom { .. }) => {
+            let event_type = event.event_type().to_string();
+            !UNSHOWN_TYPES.iter().any(|unshown| event_type.starts_with(unshown))
+        }
+        _ => false,
+    }
 }
 
 impl MatrixNetwork {
@@ -766,6 +809,7 @@ impl Network for MatrixNetwork {
             .with_focus(TimelineFocus::Live {
                 hide_threaded_events: false,
             })
+            .event_filter(shown_event)
             .build()
             .await
             .map_err(|e| CoreError::network(format!("cannot open timeline: {e}")))?;
@@ -793,6 +837,7 @@ impl Network for MatrixNetwork {
             .room(chat_id)?
             .timeline_builder()
             .with_focus(TimelineFocus::Thread { thread_id })
+            .event_filter(shown_event)
             .build()
             .await
             .map_err(|e| CoreError::network(format!("cannot open the thread: {e}")))?;
@@ -937,7 +982,7 @@ impl Network for MatrixNetwork {
         };
         let own_server = self.client.user_id().map(|u| u.server_name().to_owned());
         let mut request = Request::new();
-        request.name = Some(new.name.trim().to_owned());
+        request.name = Some(new.name.trim().to_owned()).filter(|name| !name.is_empty());
         request.topic = new
             .topic
             .map(|t| t.trim().to_owned())
@@ -965,9 +1010,15 @@ impl Network for MatrixNetwork {
                 .map(|a| a.trim().trim_start_matches('#').to_owned())
                 .filter(|a| !a.is_empty());
         } else {
-            request.preset = Some(RoomPreset::PrivateChat);
+            // A direct chat: both are admins, and it's marked as one (`m.direct`).
+            request.preset = Some(if new.is_direct {
+                RoomPreset::TrustedPrivateChat
+            } else {
+                RoomPreset::PrivateChat
+            });
+            request.is_direct = new.is_direct;
             request.visibility = Visibility::Private;
-            if !new.is_space {
+            if !new.is_space && new.encrypted {
                 request.initial_state = vec![
                     InitialStateEvent::with_empty_state_key(
                         RoomEncryptionEventContent::with_recommended_defaults(),
@@ -1061,7 +1112,76 @@ impl MatrixNetwork {
         source: StickerSource,
         name: String,
     ) -> Result<String, CoreError> {
-        let (url, info) = match source {
+        let (url, info) = self.upload_source(source).await?;
+        extras::add_sticker(&self.client, &url, &name, Some(info)).await
+    }
+
+    /// The user's own image pack (`room_id` `None`) or a room's, to manage.
+    pub async fn image_pack(&self, room_id: Option<String>) -> Result<EditablePack, CoreError> {
+        match room_id {
+            Some(id) => packs::editable(&self.client, packs::Target::Room(&self.room(&id)?)).await,
+            None => packs::editable(&self.client, packs::Target::Own).await,
+        }
+    }
+
+    /// Adds a picture to the user's own pack or room `room_id`'s, as an emoji and/or a sticker.
+    pub async fn image_pack_add(
+        &self,
+        room_id: Option<String>,
+        source: StickerSource,
+        name: String,
+        emoji: bool,
+        sticker: bool,
+    ) -> Result<String, CoreError> {
+        let (url, info) = self.upload_source(source).await?;
+        let room = room_id.map(|id| self.room(&id)).transpose()?;
+        let target = room.as_ref().map_or(packs::Target::Own, packs::Target::Room);
+        packs::add(&self.client, target, &url, &name, Some(info), emoji, sticker).await
+    }
+
+    /// Renames picture `shortcode` of a pack and sets what it's used as.
+    pub async fn image_pack_edit(
+        &self,
+        room_id: Option<String>,
+        shortcode: String,
+        name: String,
+        emoji: bool,
+        sticker: bool,
+    ) -> Result<(), CoreError> {
+        let room = room_id.map(|id| self.room(&id)).transpose()?;
+        let target = room.as_ref().map_or(packs::Target::Own, packs::Target::Room);
+        packs::edit(&self.client, target, &shortcode, &name, emoji, sticker).await
+    }
+
+    /// Takes picture `shortcode` out of a pack.
+    pub async fn image_pack_remove(&self, room_id: Option<String>, shortcode: String) -> Result<(), CoreError> {
+        let room = room_id.map(|id| self.room(&id)).transpose()?;
+        let target = room.as_ref().map_or(packs::Target::Own, packs::Target::Room);
+        packs::remove(&self.client, target, &shortcode).await
+    }
+
+    /// Names a pack.
+    pub async fn image_pack_rename(&self, room_id: Option<String>, name: String) -> Result<(), CoreError> {
+        let room = room_id.map(|id| self.room(&id)).transpose()?;
+        let target = room.as_ref().map_or(packs::Target::Own, packs::Target::Room);
+        packs::rename(&self.client, target, &name).await
+    }
+
+    /// Uses (or stops using) room `room_id`'s pack in every chat.
+    pub async fn image_pack_use_everywhere(&self, room_id: String, on: bool) -> Result<(), CoreError> {
+        let room = RoomId::parse(&room_id)
+            .map_err(|e| CoreError::invalid_argument(format!("bad room id {room_id}: {e}")))?;
+        packs::use_everywhere(&self.client, &room, on).await
+    }
+
+    /// The packs of rooms the user uses in every chat (each pack's id is its room's).
+    pub async fn image_packs_used_everywhere(&self) -> Result<Vec<ImagePack>, CoreError> {
+        packs::used_everywhere(&self.client).await
+    }
+
+    /// `source` on the server: its `mxc://` URL and image info.
+    async fn upload_source(&self, source: StickerSource) -> Result<(String, serde_json::Value), CoreError> {
+        Ok(match source {
             StickerSource::Mxc {
                 url,
                 mimetype,
@@ -1094,8 +1214,7 @@ impl MatrixNetwork {
                     serde_json::json!({ "mimetype": mimetype, "w": width, "h": height, "size": size }),
                 )
             }
-        };
-        extras::add_sticker(&self.client, &url, &name, Some(info)).await
+        })
     }
 
     pub fn client(&self) -> &Client {

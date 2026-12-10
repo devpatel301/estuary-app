@@ -14,6 +14,8 @@ import chat.estuary.core.ChatTimeline
 import chat.estuary.core.CoreException
 import chat.estuary.core.CoreHolder
 import chat.estuary.core.EventContent
+import chat.estuary.core.EventResponse
+import chat.estuary.core.NewEvent
 import chat.estuary.core.StateChange
 import chat.estuary.core.TimelineEvent
 import chat.estuary.core.TimelineItem
@@ -43,7 +45,9 @@ import chat.estuary.core.EditVersion
 import chat.estuary.core.ImagePack
 import chat.estuary.core.InboxQuery
 import chat.estuary.core.Member
-import chat.estuary.core.Mention
+import chat.estuary.core.CuteEvent
+import chat.estuary.core.FormattedText
+import chat.estuary.core.MessageBody
 import chat.estuary.core.MessageSearchHit
 import chat.estuary.core.PackImage
 import chat.estuary.core.PinnedMessage
@@ -122,6 +126,8 @@ class TimelineViewModel(
     private val threadRoot: String? = null,
     /** Room events (joins, leaves, name changes, …) show; else only messages do. */
     private val showRoomEvents: Flow<Boolean> = flowOf(true),
+    /** Messages the app can't show appear as a note; else they're left out. */
+    private val showUnsupported: Flow<Boolean> = flowOf(true),
 ) : ViewModel() {
 
     private var timeline: ChatTimeline? = null
@@ -216,10 +222,12 @@ class TimelineViewModel(
             try {
                 opened.await().itemsFlow()
                     .combine(hidden) { all, hidden -> all to hidden }
-                    .combine(showRoomEvents.distinctUntilChanged()) { (all, hidden), showEvents ->
-                        Triple(all, hidden, showEvents)
+                    .combine(showRoomEvents.combine(showUnsupported) { e, u -> e to u }.distinctUntilChanged()) {
+                            (all, hidden), shown ->
+                        Triple(all, hidden, shown)
                     }
-                    .map { (all, hidden, showEvents) ->
+                    .map { (all, hidden, shown) ->
+                        val (showEvents, showUnknown) = shown
                         // Thread replies belong in their thread, not in the chat.
                         val items = if (threadRoot != null) {
                             all
@@ -227,6 +235,7 @@ class TimelineViewModel(
                             all.filter { (it.content as? TimelineItemContent.Event)?.event?.threadRoot == null }
                         }.filter { (it.content as? TimelineItemContent.Event)?.event?.eventId !in hidden }
                             .let { if (showEvents) it else withoutRoomEvents(it) }
+                            .let { if (showUnknown) it else it.filterNot(::isUnsupported) }
                         withGalleries(withDivider(toRows(items, isDirect), unreadAtOpen.await())) to
                             items.lastOrNull { it.message() != null }.message()
                     }
@@ -348,15 +357,25 @@ class TimelineViewModel(
         _state.update { it.copy(privateReply = reply, replyTo = null, editing = null) }
     }
 
-    fun send(text: String, mentions: List<Mention> = emptyList()) {
-        if (text.isBlank()) return
+    fun send(message: ComposedMessage) {
+        if (message.body.isBlank() && message.html.isNullOrBlank()) return
+        val editingEvent = _state.value.editing
+        // An action (/me) stays one when edited.
+        val wasEmote = (editingEvent?.content as? EventContent.Message)?.body is MessageBody.Emote
+        val text = FormattedText(
+            body = message.body,
+            html = message.html,
+            markdown = message.markdown,
+            emote = message.emote || wasEmote,
+        )
+        val mentions = message.mentions
         val privateReply = _state.value.privateReply
         if (privateReply != null && privateReply.event.eventId != null) {
             _state.update { it.copy(privateReply = null) }
             stopTyping()
             viewModelScope.launch {
                 try {
-                    opened.await().sendPrivateReply(text, mentions, privateReply.fromChat.id, privateReply.event.eventId!!)
+                    opened.await().sendPrivateReplyFormatted(text, mentions, privateReply.fromChat.id, privateReply.event.eventId)
                 } catch (e: CoreException) {
                     _state.update { it.copy(error = e.userMessage()) }
                 }
@@ -364,22 +383,24 @@ class TimelineViewModel(
             return
         }
         val replyTo = _state.value.replyTo?.eventId
-        val editing = _state.value.editing?.eventId
+        val editing = editingEvent?.eventId
         _state.update { it.copy(replyTo = null, editing = null) }
         stopTyping()
         viewModelScope.launch {
             try {
                 val timeline = opened.await()
-                when {
-                    editing != null -> timeline.edit(editing, text, mentions)
-                    replyTo != null -> timeline.sendReply(text, replyTo, mentions)
-                    else -> timeline.sendText(text, mentions)
-                }
+                if (editing != null) timeline.editFormatted(editing, text, mentions) else timeline.sendFormatted(text, replyTo, mentions)
             } catch (e: CoreException) {
                 _state.update { it.copy(error = e.userMessage()) }
             }
         }
     }
+
+    /** Shows [text] under the chat (a command's result, or how it's used). */
+    fun notice(text: String) = _state.update { it.copy(error = text) }
+
+    /** Sends one of FluffyChat's cute events (`/hug`, …). */
+    suspend fun sendCute(event: CuteEvent) = opened.await().sendCuteEvent(event)
 
     fun startReply(event: TimelineEvent) {
         if (event.canReply && event.eventId != null) _state.update { it.copy(replyTo = event, editing = null) }
@@ -387,6 +408,10 @@ class TimelineViewModel(
 
     fun retry(event: TimelineEvent) = local(event) { id -> retrySend(id) }
 
+    /**
+     * Removes the user's message that failed, or that is still being sent: it disappears at once,
+     * and should it still go out, the core deletes it for everyone straight away.
+     */
     fun discard(event: TimelineEvent) = local(event) { id -> discardSend(id) }
 
     private fun local(event: TimelineEvent, block: suspend ChatTimeline.(String) -> Unit) {
@@ -461,12 +486,22 @@ class TimelineViewModel(
         _state.update { it.copy(selected = if (id in it.selected) it.selected - id else it.selected + id) }
     }
 
+    /**
+     * Selects all of [events] (a gallery's photos, which are selected together), or unselects
+     * them if all already are.
+     */
+    fun toggleSelectedAll(events: List<TimelineEvent>) {
+        val ids = events.mapNotNull { it.eventId }.toSet()
+        if (ids.isEmpty()) return
+        _state.update { it.copy(selected = if (it.selected.containsAll(ids)) it.selected - ids else it.selected + ids) }
+    }
+
     fun clearSelection() = _state.update { it.copy(selected = emptySet()) }
 
-    /** The selected messages, oldest first. */
+    /** The selected messages, oldest first (a gallery's photos included). */
     fun selectedEvents(): List<TimelineEvent> {
         val ids = _state.value.selected
-        return _state.value.rows.orEmpty().mapNotNull { (it as? TimelineRow.Bubble)?.event }.filter { it.eventId in ids }
+        return _state.value.rows.orEmpty().flatMap { it.messages }.filter { it.eventId in ids }
     }
 
     fun deleteSelected() {
@@ -489,10 +524,35 @@ class TimelineViewModel(
 
     fun endPoll(event: TimelineEvent) = action(event) { id -> endPoll(id) }
 
-    fun sendPoll(question: String, answers: List<String>, maxSelections: Int, disclosed: Boolean) {
+    /** Adds [answer] to the poll [event] (one that lets everyone add answers). */
+    fun respondToEvent(event: TimelineEvent, response: EventResponse) =
+        action(event) { id -> respondToEvent(id, response) }
+
+    fun sendEvent(event: NewEvent) {
         viewModelScope.launch {
             try {
-                opened.await().sendPoll(question, answers, maxSelections.coerceAtLeast(1).toUInt(), disclosed)
+                opened.await().sendEvent(event)
+            } catch (e: CoreException) {
+                _state.update { it.copy(error = e.userMessage()) }
+            }
+        }
+    }
+
+    fun addPollAnswer(event: TimelineEvent, answer: String) = action(event) { id -> addPollAnswer(id, answer) }
+
+    fun sendPoll(poll: NewPoll) {
+        viewModelScope.launch {
+            try {
+                opened.await().sendPoll(
+                    poll.question,
+                    poll.answers,
+                    poll.maxSelections.coerceAtLeast(1).toUInt(),
+                    poll.disclosed,
+                    poll.allowAddAnswers,
+                    poll.endsAtMs?.toULong(),
+                    poll.anonymous,
+                    poll.correctAnswer,
+                )
             } catch (e: CoreException) {
                 _state.update { it.copy(error = e.userMessage()) }
             }
@@ -604,6 +664,10 @@ private fun TimelineItem?.message(): TimelineEvent? {
  * [items] without room events (joins, leaves, name and topic changes, …), keeping calls and the
  * room's creation, and without the date dividers that are left with nothing under them.
  */
+/** A message of a kind the app can't show. */
+private fun isUnsupported(item: TimelineItem): Boolean =
+    ((item.content as? TimelineItemContent.Event)?.event?.content as? EventContent.Message)?.body is MessageBody.Unsupported
+
 private fun withoutRoomEvents(items: List<TimelineItem>): List<TimelineItem> {
     val kept = items.filter { item ->
         val change = ((item.content as? TimelineItemContent.Event)?.event?.content as? EventContent.State)?.change

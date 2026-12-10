@@ -5,6 +5,7 @@
     <string name="link_no_browser">No browser app to open the link</string>
     <!-- WhatsApp links opened in Estuary (links/DeepLinks.kt, ui/links/WhatsAppLinkSheets.kt). -->
     <string name="wa_link_pick_account">Open with which WhatsApp?</string>
+    <string name="link_pick_matrix_account">Open with which Matrix account?</string>
     <string name="wa_link_open_browser">Open in the browser</string>
     <string name="wa_invite_title">Group invite</string>
     <string name="wa_invite_group">WhatsApp group</string>

@@ -18,7 +18,6 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
 use estuary_base::{
-    api::types::TextSpan,
     error::CoreError,
     search::{self, MessageQuery},
     store::Database,
@@ -196,6 +195,18 @@ const MIGRATIONS: &[&str] = &[
     -- 0.2.0: unread messages that mention the user (or answer them), for the chat list's @ mark.
     ALTER TABLE chats ADD COLUMN unread_mentions INTEGER NOT NULL DEFAULT 0;
 ",
+    r"
+    -- 0.5.0: our messages the user deleted while they were still being sent, but which went out
+    -- anyway: deleted for everyone once WhatsApp can be reached (see `outgoing`). `chat` is the
+    -- chat as the message was sent to it.
+    CREATE TABLE pending_revokes (
+        chat TEXT NOT NULL,
+        id TEXT NOT NULL,
+        -- When the user deleted it (WhatsApp lets senders delete for everyone only for a while).
+        at_ms INTEGER NOT NULL,
+        PRIMARY KEY (chat, id)
+    ) WITHOUT ROWID;
+",
 ];
 
 /// The link preview a text message came with.
@@ -248,6 +259,34 @@ pub(crate) struct StoredGroupMention {
     pub(crate) subject: Option<String>,
 }
 
+/// An answer to an event, and when it was given (a later answer replaces it).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct StoredRsvp {
+    pub(crate) response: StoredResponse,
+    pub(crate) at_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum StoredResponse {
+    Going,
+    Maybe,
+    NotGoing,
+}
+
+/// An event found by [`MessageStore::events_after`].
+#[derive(Debug, Clone)]
+pub(crate) struct FoundEvent {
+    pub(crate) chat: String,
+    pub(crate) chat_name: Option<String>,
+    pub(crate) id: String,
+    pub(crate) sender: String,
+    pub(crate) sender_name: Option<String>,
+    pub(crate) sender_phone: Option<String>,
+    pub(crate) from_me: bool,
+    pub(crate) body: StoredBody,
+}
+
 /// Message content as stored. Kept independent of both the wire format and the UniFFI types.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -276,6 +315,54 @@ pub(crate) enum StoredBody {
         options: Vec<String>,
         #[serde(default)]
         max_selections: u32,
+        /// The creator hid who voted: only counts are shown.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        anonymous: bool,
+        /// Everyone may add answers (see `MAX_POLL_ANSWERS`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_add: bool,
+        /// Who added which answer (answer → their id), for answers added after the poll was sent.
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        added_by: std::collections::BTreeMap<String, String>,
+        /// A quiz: `correct` is the right answer (if WhatsApp said).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        quiz: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        correct: Option<String>,
+        /// When voting closes (Unix ms), if it closes on its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ends_at_ms: Option<i64>,
+    },
+    /// An event set up in the chat, and who answered what.
+    Event {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        /// Unix ms.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        starts_at_ms: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ends_at_ms: Option<i64>,
+        /// Where: a name or address, and coordinates if given.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        place: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        latitude: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        longitude: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        join_link: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        call: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        canceled: bool,
+        /// Answers, by who gave them (their id).
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        responses: std::collections::BTreeMap<String, StoredRsvp>,
+        /// An invite to an event WhatsApp keeps outside the chat (how phones send events
+        /// now): its answers aren't messages, so it's answered in WhatsApp.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        invite: bool,
     },
     /// A place (one without coordinates is `Media` of kind `Location`).
     Location {
@@ -646,7 +733,42 @@ pub(crate) struct FoundMessage {
     pub(crate) sender_phone: Option<String>,
     pub(crate) from_me: bool,
     pub(crate) timestamp_ms: i64,
-    pub(crate) snippet: Vec<TextSpan>,
+    /// From `snippet()` ([`search::snippet_spans`] reads it); mentions still by number.
+    pub(crate) snippet: String,
+    /// Who the message mentions.
+    pub(crate) mentions: StoredMentions,
+}
+
+/// People a search word may name, at most this many (a short word fits many names).
+const NAMED_LIMIT: u32 = 20;
+
+/// The numbers (phone number and LID, as `@<number>` mentions are written) of the people with a
+/// word in their name starting with `word`.
+fn numbers_named(conn: &rusqlite::Connection, word: &str) -> rusqlite::Result<Vec<String>> {
+    if word.chars().count() < 2 || word.chars().all(|c| c.is_ascii_digit()) {
+        return Ok(Vec::new());
+    }
+    let escaped = word
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    let starts = format!("{escaped}%");
+    let inside = format!("% {escaped}%");
+    let mut stmt = conn.prepare_cached(
+        "SELECT substr(i.wire, 1, instr(i.wire, '@') - 1) FROM identities i
+         JOIN contacts k ON k.jid = i.id
+         WHERE (i.wire LIKE '%@s.whatsapp.net' OR i.wire LIKE '%@lid')
+           AND (k.phonebook_name LIKE ?1 ESCAPE '\\' OR k.phonebook_name LIKE ?2 ESCAPE '\\'
+                OR k.full_name LIKE ?1 ESCAPE '\\' OR k.full_name LIKE ?2 ESCAPE '\\'
+                OR k.push_name LIKE ?1 ESCAPE '\\' OR k.push_name LIKE ?2 ESCAPE '\\')
+         UNION
+         SELECT substr(b.wire, 1, instr(b.wire, '@') - 1) FROM phonebook b
+         WHERE b.name LIKE ?1 ESCAPE '\\' OR b.name LIKE ?2 ESCAPE '\\'
+         LIMIT ?3",
+    )?;
+    stmt.query_map(params![starts, inside, NAMED_LIMIT], |r| r.get::<_, String>(0))?
+        .filter(|number| number.as_ref().map_or(true, |n| !n.is_empty()))
+        .collect()
 }
 
 /// A chat from history sync. Identities are resolved on import.
@@ -1202,16 +1324,28 @@ impl MessageStore {
             .await
     }
 
-    /// Messages whose text (or caption, or poll question) matches `query`, newest first.
+    /// Messages whose text (or caption, or poll question) matches `query`, newest first. A word
+    /// that starts a word of someone's name also finds the messages mentioning them (written
+    /// `@<number>`).
     pub(crate) async fn search(&self, query: MessageQuery) -> Result<Vec<FoundMessage>, CoreError> {
         self.db
             .call(move |conn| {
+                let alternatives = query
+                    .words
+                    .iter()
+                    .map(|word| numbers_named(conn, word))
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                let expression = if alternatives.iter().any(|numbers| !numbers.is_empty()) {
+                    search::expression_with_alternatives(&query.words, &alternatives)
+                } else {
+                    query.expression.clone()
+                };
                 let mut stmt = conn.prepare_cached(&format!(
                     "SELECT m.chat, m.id, m.sender,
                             COALESCE(k.phonebook_name, k.full_name, m.sender_name, k.push_name),
                             (SELECT i.wire FROM identities i
                              WHERE i.id = m.sender AND i.wire LIKE '%@s.whatsapp.net' LIMIT 1),
-                            m.from_me, m.timestamp_ms, {}
+                            m.from_me, m.timestamp_ms, {}, json_extract(m.body, '$.mentions')
                      FROM messages_fts
                      JOIN messages m ON m.rowid = messages_fts.rowid
                      LEFT JOIN contacts k ON k.jid = m.sender
@@ -1222,7 +1356,7 @@ impl MessageStore {
                 ))?;
                 stmt.query_map(
                     params![
-                        query.expression,
+                        expression,
                         query.before_ms.unwrap_or(i64::MAX),
                         query.limit,
                         query.chat_id
@@ -1236,7 +1370,11 @@ impl MessageStore {
                             sender_phone: row.get(4)?,
                             from_me: row.get(5)?,
                             timestamp_ms: row.get(6)?,
-                            snippet: search::snippet_spans(&row.get::<_, String>(7)?),
+                            snippet: row.get(7)?,
+                            mentions: row
+                                .get::<_, Option<String>>(8)?
+                                .and_then(|json| serde_json::from_str(&json).ok())
+                                .unwrap_or_default(),
                         })
                     },
                 )?
@@ -1899,6 +2037,275 @@ impl MessageStore {
         Ok(())
     }
 
+    /// The status of our message `id` in `chat`; `None` if we have no such message.
+    pub(crate) async fn own_status(&self, chat: &str, id: &str) -> Result<Option<Status>, CoreError> {
+        let (chat, id) = (chat.to_owned(), id.to_owned());
+        let status: Option<i64> = self
+            .db
+            .call(move |conn| {
+                conn.query_row(
+                    "SELECT status FROM messages WHERE chat = ?1 AND id = ?2 AND from_me = 1",
+                    params![chat, id],
+                    |r| r.get(0),
+                )
+                .optional()
+            })
+            .await?;
+        Ok(status.map(Status::from_i64))
+    }
+
+    /// Marks our messages still "being sent" as failed, with `reason`. For when the store opens:
+    /// nothing is sending them any more (the app stopped mid-send), and they would show as being
+    /// sent forever. Retrying sends one with the same id, so nobody gets it twice.
+    pub(crate) async fn fail_interrupted_sends(&self, reason: &str) -> Result<usize, CoreError> {
+        let reason = reason.to_owned();
+        let chats = self
+            .db
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                let chats = {
+                    let mut stmt = tx.prepare(
+                        "SELECT DISTINCT chat FROM messages WHERE from_me = 1 AND status = 0",
+                    )?;
+                    stmt.query_map([], |r| r.get::<_, String>(0))?
+                        .collect::<rusqlite::Result<Vec<_>>>()?
+                };
+                tx.execute(
+                    "UPDATE messages SET status = -1, error = ?1 WHERE from_me = 1 AND status = 0",
+                    [reason],
+                )?;
+                tx.commit()?;
+                Ok(chats)
+            })
+            .await?;
+        for chat in &chats {
+            self.changed(chat);
+        }
+        Ok(chats.len())
+    }
+
+    /// Remembers to delete our message `id` of `chat` for everyone (see `outgoing`).
+    pub(crate) async fn add_pending_revoke(
+        &self,
+        chat: &str,
+        id: &str,
+        at_ms: i64,
+    ) -> Result<(), CoreError> {
+        let (chat, id) = (chat.to_owned(), id.to_owned());
+        self.db
+            .call(move |conn| {
+                conn.execute(
+                    "INSERT INTO pending_revokes (chat, id, at_ms) VALUES (?1, ?2, ?3)
+                     ON CONFLICT (chat, id) DO NOTHING",
+                    params![chat, id, at_ms],
+                )
+            })
+            .await
+            .map(drop)
+    }
+
+    /// Forgets a deletion from [`Self::add_pending_revoke`] (done, or no longer needed).
+    pub(crate) async fn remove_pending_revoke(&self, chat: &str, id: &str) -> Result<(), CoreError> {
+        let (chat, id) = (chat.to_owned(), id.to_owned());
+        self.db
+            .call(move |conn| {
+                conn.execute(
+                    "DELETE FROM pending_revokes WHERE chat = ?1 AND id = ?2",
+                    params![chat, id],
+                )
+            })
+            .await
+            .map(drop)
+    }
+
+    /// The deletions still to send: `(chat, id, when the user deleted it)`, oldest first.
+    pub(crate) async fn pending_revokes(&self) -> Result<Vec<(String, String, i64)>, CoreError> {
+        self.db
+            .call(|conn| {
+                let mut stmt =
+                    conn.prepare("SELECT chat, id, at_ms FROM pending_revokes ORDER BY at_ms")?;
+                stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .await
+    }
+
+    /// Adds answer `option` to poll `poll` of `chat` (someone added it on WhatsApp), if the poll
+    /// is stored and doesn't have it yet. Its votes then count like the others'.
+    pub(crate) async fn add_poll_option(
+        &self,
+        chat: &str,
+        poll: &str,
+        option: String,
+        added_by: &str,
+    ) -> Result<(), CoreError> {
+        let (chat_owned, poll, added_by) = (chat.to_owned(), poll.to_owned(), added_by.to_owned());
+        let changed = self
+            .db
+            .call(move |conn| {
+                // In place, so the rest of the body (a disappearing message's expiry) stays.
+                conn.execute(
+                    "UPDATE messages
+                     SET body = json_set(
+                         json_set(body, '$.options', json_insert(
+                             COALESCE(json_extract(body, '$.options'), json('[]')), '$[#]', ?3)),
+                         '$.added_by', json_patch(
+                             COALESCE(json_extract(body, '$.added_by'), json('{}')),
+                             json_object(?3, ?4)))
+                     WHERE chat = ?1 AND id = ?2 AND json_extract(body, '$.type') = 'poll'
+                       AND NOT EXISTS (SELECT 1 FROM json_each(body, '$.options')
+                                       WHERE value = ?3)",
+                    params![chat_owned, poll, option, added_by],
+                )
+            })
+            .await?;
+        if changed > 0 {
+            self.changed(chat);
+        }
+        Ok(())
+    }
+
+    /// Records `responder`'s answer to event `event`, unless they answered later already.
+    pub(crate) async fn set_event_response(
+        &self,
+        chat: &str,
+        event: &str,
+        responder: &str,
+        rsvp: StoredRsvp,
+    ) -> Result<(), CoreError> {
+        let rsvp_json = serde_json::to_string(&rsvp).map_err(|e| CoreError::storage(e.to_string()))?;
+        let (chat_owned, event, responder) = (chat.to_owned(), event.to_owned(), responder.to_owned());
+        let changed = self
+            .db
+            .call(move |conn| {
+                conn.execute(
+                    "UPDATE messages
+                     SET body = json_set(body, '$.responses', json_patch(
+                         COALESCE(json_extract(body, '$.responses'), json('{}')),
+                         json_object(?3, json(?4))))
+                     WHERE chat = ?1 AND id = ?2 AND json_extract(body, '$.type') = 'event'
+                       AND COALESCE((SELECT json_extract(value, '$.at_ms')
+                                     FROM json_each(body, '$.responses') WHERE key = ?3), 0) <= ?5",
+                    params![chat_owned, event, responder, rsvp_json, rsvp.at_ms],
+                )
+            })
+            .await?;
+        if changed > 0 {
+            self.changed(chat);
+        }
+        Ok(())
+    }
+
+    /// The latest event `sender` set up in `chat` (an edit of an event names no event).
+    pub(crate) async fn latest_event_from(
+        &self,
+        chat: &str,
+        sender: &str,
+    ) -> Result<Option<String>, CoreError> {
+        let (chat, sender) = (chat.to_owned(), sender.to_owned());
+        self.db
+            .call(move |conn| {
+                conn.query_row(
+                    "SELECT id FROM messages
+                     WHERE chat = ?1 AND sender = ?2 AND json_extract(body, '$.type') = 'event'
+                     ORDER BY timestamp_ms DESC LIMIT 1",
+                    params![chat, sender],
+                    |r| r.get(0),
+                )
+                .optional()
+            })
+            .await
+    }
+
+    /// An edited event: its new details, keeping the answers it had.
+    pub(crate) async fn edit_event(
+        &self,
+        chat: &str,
+        event: &str,
+        body: StoredBody,
+    ) -> Result<(), CoreError> {
+        let Some(old) = self.quoted(chat, event).await? else {
+            return Ok(());
+        };
+        let body = match (old.body, body) {
+            (
+                StoredBody::Event { responses, .. },
+                StoredBody::Event {
+                    name,
+                    description,
+                    starts_at_ms,
+                    ends_at_ms,
+                    place,
+                    latitude,
+                    longitude,
+                    join_link,
+                    call,
+                    canceled,
+                    invite,
+                    ..
+                },
+            ) => StoredBody::Event {
+                name,
+                description,
+                starts_at_ms,
+                ends_at_ms,
+                place,
+                latitude,
+                longitude,
+                join_link,
+                call,
+                canceled,
+                responses,
+                invite,
+            },
+            _ => return Ok(()),
+        };
+        self.edit(chat, event, body).await.map(drop)
+    }
+
+    /// Events in every chat that start (or, without a start, were set up) at `after_ms` or
+    /// later, or that are still going on then, soonest first.
+    pub(crate) async fn events_after(&self, after_ms: i64) -> Result<Vec<FoundEvent>, CoreError> {
+        self.db
+            .call(move |conn| {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT m.chat,
+                            COALESCE(c.name, (SELECT COALESCE(d.phonebook_name, d.full_name, d.push_name)
+                                              FROM contacts d WHERE d.jid = m.chat)),
+                            m.id, m.sender,
+                            COALESCE(k.phonebook_name, k.full_name, m.sender_name, k.push_name),
+                            (SELECT i.wire FROM identities i
+                             WHERE i.id = m.sender AND i.wire LIKE '%@s.whatsapp.net' LIMIT 1),
+                            m.from_me, m.body
+                     FROM messages m
+                     LEFT JOIN chats c ON c.jid = m.chat
+                     LEFT JOIN contacts k ON k.jid = m.sender
+                     WHERE json_extract(m.body, '$.type') = 'event'
+                       AND NOT COALESCE(json_extract(m.body, '$.canceled'), 0)
+                       AND MAX(COALESCE(json_extract(m.body, '$.ends_at_ms'),
+                                        json_extract(m.body, '$.starts_at_ms'),
+                                        m.timestamp_ms), m.timestamp_ms) >= ?1
+                     ORDER BY COALESCE(json_extract(m.body, '$.starts_at_ms'), m.timestamp_ms)
+                     LIMIT 200",
+                )?;
+                stmt.query_map([after_ms], |r| {
+                    let body: String = r.get(7)?;
+                    Ok(FoundEvent {
+                        chat: r.get(0)?,
+                        chat_name: r.get(1)?,
+                        id: r.get(2)?,
+                        sender: r.get(3)?,
+                        sender_name: r.get(4)?,
+                        sender_phone: r.get(5)?,
+                        from_me: r.get(6)?,
+                        body: serde_json::from_str(&body).unwrap_or(StoredBody::Pending),
+                    })
+                })?
+                .collect()
+            })
+            .await
+    }
+
     /// What is known about people and groups that messages mention (see `mentions`): of the
     /// JIDs in `people` (phone number or LID forms), the ones we know of (as one of our
     /// identities or a number in the phone's contacts) with their name and phone-number JID;
@@ -2334,7 +2741,7 @@ impl MessageStore {
                 conn.execute_batch(
                     "DELETE FROM messages; DELETE FROM chats; DELETE FROM contacts; DELETE FROM receipts;
                      DELETE FROM reactions; DELETE FROM poll_votes; DELETE FROM pins;
-                     DELETE FROM edits; DELETE FROM deliveries;
+                     DELETE FROM edits; DELETE FROM deliveries; DELETE FROM pending_revokes;
                      DELETE FROM identities;
                      DELETE FROM meta WHERE key LIKE 'timer:%' OR key = 'default_timer';",
                 )
@@ -3208,6 +3615,7 @@ mod tests {
         MessageQuery {
             chat_id: None,
             expression: search::match_expression(text).unwrap(),
+            words: search::search_words(text),
             before_ms: None,
             limit: 10,
         }
@@ -3261,7 +3669,13 @@ mod tests {
             hits.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
             ["b", "a"]
         );
-        assert_eq!(hits[1].snippet.iter().filter(|s| s.highlighted).count(), 1);
+        assert_eq!(
+            search::snippet_spans(&hits[1].snippet)
+                .iter()
+                .filter(|s| s.highlighted)
+                .count(),
+            1
+        );
         let older = store
             .search(MessageQuery {
                 chat_id: None,
@@ -3309,6 +3723,26 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(PN, "c"), (PN, "a")]
         );
+
+        // A mention (written by number) is found by the person's name.
+        store
+            .set_contact(PN, Some("Alice Jones".into()), None)
+            .await
+            .unwrap();
+        let mut mention = message(PN, "d", 40, false);
+        mention.body = StoredBody::Text {
+            text: "ask @15551234567 about lunch".into(),
+            preview: None,
+            mentions: StoredMentions {
+                people: vec![PN.into()],
+                ..Default::default()
+            },
+        };
+        store.insert(mention, true).await.unwrap();
+        assert_eq!(found(&store, "jon lunch").await, ["d"]);
+        let hit = store.search(query("alice")).await.unwrap().remove(0);
+        assert_eq!(hit.mentions.people, [PN]);
+        assert!(hit.snippet.contains("15551234567"));
 
         store.clear().await.unwrap();
         assert!(found(&store, "airport").await.is_empty());
@@ -3733,6 +4167,121 @@ mod tests {
                 "120363000000000001@g.us".to_owned(),
                 Some("Team".to_owned())
             )]
+        );
+    }
+
+    #[tokio::test]
+    async fn events_keep_the_latest_answers() {
+        let store = store("events").await;
+        let event = |name: &str, canceled: bool| StoredBody::Event {
+            name: name.into(),
+            description: None,
+            starts_at_ms: Some(1_000_000),
+            ends_at_ms: None,
+            place: None,
+            latitude: None,
+            longitude: None,
+            join_link: None,
+            call: false,
+            canceled,
+            responses: Default::default(),
+            invite: false,
+        };
+        store
+            .insert(NewMessage { body: event("Party", false), ..message(PN, "e", 10, false) }, false)
+            .await
+            .unwrap();
+        let rsvp = |response, at_ms| StoredRsvp { response, at_ms };
+        let (ann, bob) = ("15550002@s.whatsapp.net", "15550003@s.whatsapp.net");
+        store.set_event_response(PN, "e", ann, rsvp(StoredResponse::Going, 20)).await.unwrap();
+        store.set_event_response(PN, "e", bob, rsvp(StoredResponse::Maybe, 21)).await.unwrap();
+        // An older answer arriving late doesn't replace a newer one.
+        store.set_event_response(PN, "e", ann, rsvp(StoredResponse::NotGoing, 15)).await.unwrap();
+        let responses = |body: StoredBody| match body {
+            StoredBody::Event { responses, .. } => responses,
+            _ => panic!("not an event"),
+        };
+        let now = store.quoted(PN, "e").await.unwrap().unwrap().body;
+        assert_eq!(responses(now)[ann].response, StoredResponse::Going);
+        // An edit changes the details and keeps the answers.
+        assert_eq!(store.latest_event_from(PN, PN).await.unwrap().as_deref(), Some("e"));
+        store.edit_event(PN, "e", event("Party at 8", false)).await.unwrap();
+        let edited = store.quoted(PN, "e").await.unwrap().unwrap().body;
+        assert!(matches!(&edited, StoredBody::Event { name, .. } if name == "Party at 8"));
+        assert_eq!(responses(edited).len(), 2);
+        // Listed while upcoming, not once called off.
+        assert_eq!(store.events_after(500_000).await.unwrap().len(), 1);
+        assert!(store.events_after(2_000_000).await.unwrap().is_empty());
+        store.edit_event(PN, "e", event("Party at 8", true)).await.unwrap();
+        assert!(store.events_after(500_000).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn answers_added_to_polls() {
+        let store = store("poll-options").await;
+        let poll = NewMessage {
+            body: StoredBody::Poll {
+                question: "Lunch?".into(),
+                options: vec!["Pizza".into()],
+                max_selections: 1,
+                anonymous: true,
+                allow_add: false,
+                added_by: Default::default(),
+                quiz: false,
+                correct: None,
+                ends_at_ms: None,
+            },
+            ..message(PN, "p", 10, false)
+        };
+        store.insert(poll, false).await.unwrap();
+        store.add_poll_option(PN, "p", "Salad".into(), "15550002@s.whatsapp.net").await.unwrap();
+        // Once only, and only to polls.
+        store.add_poll_option(PN, "p", "Salad".into(), "15550003@s.whatsapp.net").await.unwrap();
+        store.insert(message(PN, "t", 11, false), false).await.unwrap();
+        store.add_poll_option(PN, "t", "Soup".into(), "15550002@s.whatsapp.net").await.unwrap();
+        let (body, ..) = store.message_body(PN, "p").await.unwrap().unwrap();
+        let StoredBody::Poll {
+            options, anonymous, added_by, ..
+        } = body
+        else {
+            panic!("not a poll");
+        };
+        assert_eq!(options, ["Pizza", "Salad"]);
+        // The first to add it.
+        assert_eq!(added_by.get("Salad").map(String::as_str), Some("15550002@s.whatsapp.net"));
+        assert!(anonymous);
+        let (body, ..) = store.message_body(PN, "t").await.unwrap().unwrap();
+        assert!(matches!(body, StoredBody::Text { .. }));
+    }
+
+    #[tokio::test]
+    async fn interrupted_sends_fail_and_deletions_wait() {
+        let store = store("interrupted").await;
+        // `message` stores ours as being sent.
+        store.insert(message(PN, "mine", 10, true), false).await.unwrap();
+        store.insert(message(PN, "theirs", 11, false), false).await.unwrap();
+        assert_eq!(store.fail_interrupted_sends("stopped").await.unwrap(), 1);
+        assert_eq!(
+            store.own_status(PN, "mine").await.unwrap(),
+            Some(Status::Failed)
+        );
+        assert_eq!(store.own_status(PN, "theirs").await.unwrap(), None);
+        assert_eq!(store.fail_interrupted_sends("stopped").await.unwrap(), 0);
+
+        store.add_pending_revoke(PN, "a", 2).await.unwrap();
+        store.add_pending_revoke(LID, "b", 1).await.unwrap();
+        store.add_pending_revoke(PN, "a", 3).await.unwrap();
+        assert_eq!(
+            store.pending_revokes().await.unwrap(),
+            [
+                (LID.to_owned(), "b".to_owned(), 1),
+                (PN.to_owned(), "a".to_owned(), 2)
+            ]
+        );
+        store.remove_pending_revoke(LID, "b").await.unwrap();
+        assert_eq!(
+            store.pending_revokes().await.unwrap(),
+            [(PN.to_owned(), "a".to_owned(), 2)]
         );
     }
 }

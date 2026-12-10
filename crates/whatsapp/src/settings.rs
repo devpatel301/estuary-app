@@ -443,6 +443,8 @@ impl WhatsAppNetwork {
         let groups_client = self.client()?;
         let groups = groups_client.groups();
         let people = std::slice::from_ref(&user);
+        // Mention search fetches the members again.
+        self.forget_group_members(chat);
         match action {
             MemberAction::Kick { .. } | MemberAction::Ban { .. } => groups
                 .remove_participants(jid, people)
@@ -505,6 +507,7 @@ impl WhatsAppNetwork {
     ) -> Result<(), CoreError> {
         let jid = jid_of(chat)?;
         let people: Vec<Jid> = users.iter().map(|u| jid_of(u)).collect::<Result<_, _>>()?;
+        self.forget_group_members(chat);
         self.client()?
             .groups()
             .add_participants(jid, &people)

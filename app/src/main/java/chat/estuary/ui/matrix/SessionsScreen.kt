@@ -1,5 +1,6 @@
 package chat.estuary.ui.matrix
 
+import chat.estuary.ui.common.SheetDialog
 import android.text.format.DateUtils
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,7 +22,6 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -352,7 +352,7 @@ private fun lastSeen(session: MatrixSessionInfo): String? {
 @Composable
 private fun RenameDialog(session: MatrixSessionInfo, onDismiss: () -> Unit, onSave: (String) -> Unit) {
     var name by remember { mutableStateOf(session.name.orEmpty()) }
-    AlertDialog(
+    SheetDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.matrix_session_rename_title)) },
         text = {
@@ -385,7 +385,7 @@ private fun SignOutDialog(
 ) {
     var password by remember { mutableStateOf("") }
     val single = sessions.singleOrNull()
-    AlertDialog(
+    SheetDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(

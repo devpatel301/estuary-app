@@ -37,6 +37,7 @@ import livekit.org.webrtc.VideoDecoder
 import livekit.org.webrtc.VideoFrame
 import livekit.org.webrtc.VideoFrameDrawer
 import java.nio.ByteBuffer
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
@@ -49,7 +50,8 @@ import kotlin.math.min
  * shared screen (WebRTC's MediaProjection capturer, with LiveKit's screen-capture service) goes
  * out the same way instead of the camera, sharper and not shown back. The other side's access
  * units ([play]) are decoded by Android's codec (through WebRTC's decoder) straight into
- * [remote]. Both feeds draw in the call screen's views, which share [egl].
+ * [remote]; in a group call each person's ([playFrom]) has its own decoder and feed
+ * ([remoteOf]). The feeds draw in the call screen's views, which share [egl].
  */
 internal class WhatsAppVideo(
     private val context: Context,
@@ -256,6 +258,35 @@ internal class WhatsAppVideo(
         return bound
     }
 
+    /** Group calls: each person's pictures, by their key. */
+    private val people = ConcurrentHashMap<String, RemotePerson>()
+
+    @Volatile
+    private var released = false
+
+    /** Group calls: one access unit of [key]'s camera or screen; [rotation] in degrees clockwise. */
+    fun playFrom(key: String, data: ByteArray, keyframe: Boolean, rotation: Int) {
+        if (released) return
+        val person = people[key] ?: synchronized(people) {
+            if (released) return
+            people.getOrPut(key) { RemotePerson(egl.eglBaseContext, askKeyframe) }
+        }
+        person.decoder.decode(data, keyframe, rotation)
+    }
+
+    /** Group calls: what [key]'s pictures show in. */
+    fun remoteOf(key: String): VideoFeed? = people[key]?.feed
+
+    /** Group calls: when a picture of [key] was last shown ([SystemClock.elapsedRealtime]); 0: never. */
+    fun lastFrameOf(key: String): Long = people[key]?.lastFrameMs ?: 0L
+
+    /** Group calls: forgets the decoders of everyone but [keys] (they left). */
+    fun retainPeople(keys: Set<String>) {
+        synchronized(people) {
+            people.keys.filter { it !in keys }.forEach { key -> people.remove(key)?.decoder?.release() }
+        }
+    }
+
     /** Switches between the front and back cameras. */
     fun flipCamera() {
         capturer?.switchCamera(
@@ -282,6 +313,11 @@ internal class WhatsAppVideo(
         stopScreen()
         encoder.release()
         decoder.release()
+        synchronized(people) {
+            released = true
+            people.values.forEach { it.decoder.release() }
+            people.clear()
+        }
         egl.release()
     }
 
@@ -557,6 +593,23 @@ private class H264Encoder(
         input?.release()
         input = null
     }
+}
+
+/** Someone in a group call: their decoder, what it shows, and when it last showed something. */
+private class RemotePerson(shared: EglBase.Context, askKeyframe: () -> Unit) {
+    val feed = VideoFeed()
+
+    /** [SystemClock.elapsedRealtime]; 0: never. */
+    @Volatile
+    var lastFrameMs = 0L
+    val decoder = H264Decoder(
+        shared,
+        show = { frame ->
+            lastFrameMs = SystemClock.elapsedRealtime()
+            feed.deliver(frame)
+        },
+        askKeyframe = askKeyframe,
+    )
 }
 
 /** Whether the Annex-B access unit [au] has a NAL unit of [type] (7: SPS). */

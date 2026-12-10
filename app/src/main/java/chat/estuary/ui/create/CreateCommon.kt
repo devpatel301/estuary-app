@@ -24,7 +24,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import chat.estuary.R
 import chat.estuary.core.Account
-import chat.estuary.ui.common.NetworkBadge
+import chat.estuary.ui.common.AccountBadge
+import chat.estuary.ui.common.accountName
 
 /** A rounded search field without an underline, like the Search tab's. */
 @Composable
@@ -77,8 +78,8 @@ fun AccountPicker(
             FilterChip(
                 selected = account.id == selected?.id,
                 onClick = { onSelect(account) },
-                leadingIcon = { NetworkBadge(account.network, Modifier.size(18.dp)) },
-                label = { Text(account.displayName ?: account.userId, maxLines = 1) },
+                leadingIcon = { AccountBadge(account, Modifier.size(18.dp)) },
+                label = { Text(accountName(account), maxLines = 1) },
             )
         }
     }

@@ -34,6 +34,8 @@
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <!-- The screen goes off while a voice call is held to the ear (proximity sensor). -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Scheduled messages go out on the minute, if the user allows it (Alarms & reminders). -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <!-- Sharing the screen in a call (LiveKit's ScreenCaptureService, a mediaProjection
          foreground service started after Android's own screen capture prompt). -->
@@ -87,7 +89,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
 
-                <data android:scheme="com.example.estuary" />
+                <data android:scheme="surf.devs.estuary" />
             </intent-filter>
             <!-- Links Estuary opens (links/DeepLinks.kt): Matrix URIs, estuary:// and WhatsApp's own
                  scheme (Android lets the user pick when WhatsApp is installed too). -->
@@ -209,6 +211,10 @@
         <!-- Direct reply and mark as read from message notifications. -->
         <receiver
             android:name=".notifications.NotificationActionReceiver"
+            android:exported="false" />
+        <!-- Sends scheduled messages when they're due. -->
+        <receiver
+            android:name=".scheduled.ScheduledSendReceiver"
             android:exported="false" />
         <!-- One chat inside an Android conversation bubble. Bubbles require an embeddable,
              resizeable activity; documentLaunchMode gives every chat its own bubble. -->

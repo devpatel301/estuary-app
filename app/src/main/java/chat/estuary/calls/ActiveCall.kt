@@ -14,10 +14,13 @@ import chat.estuary.core.ChatRef
 import chat.estuary.core.MatrixCall
 import chat.estuary.core.MatrixCallListener
 import chat.estuary.core.NetworkKind
+import chat.estuary.core.CoreState
 import chat.estuary.core.WhatsAppCall
 import chat.estuary.core.WhatsAppCallEnd
 import chat.estuary.core.WhatsAppCallListener
+import chat.estuary.core.WhatsAppCallParticipant
 import chat.estuary.core.WhatsAppCallState
+import chat.estuary.core.WhatsAppParticipantState
 import chat.estuary.core.userMessage
 import com.twilio.audioswitch.AudioDevice
 import com.twilio.audioswitch.AudioSwitch
@@ -68,6 +71,12 @@ data class CallTile(
     val screen: Boolean,
     /** [video] shows mirrored: our own camera (the front one, in WhatsApp calls). */
     val mirror: Boolean = isOwn && !screen,
+    /** WhatsApp group calls: their hand is raised. */
+    val handRaised: Boolean = false,
+    /** WhatsApp group calls: being rung, not in the call yet. */
+    val ringing: Boolean = false,
+    /** WhatsApp group calls: the emoji they just reacted with. */
+    val reaction: String? = null,
 )
 
 /** Where a call is. */
@@ -101,6 +110,12 @@ data class CallState(
     val encrypted: Boolean,
     /** The camera and screen sharing can be used. */
     val canVideo: Boolean = true,
+    /** A WhatsApp group call: everyone else is in [participants]; hands and reactions. */
+    val group: Boolean = false,
+    /** WhatsApp group calls: everyone else, in the call or not. */
+    val participants: List<WhatsAppCallParticipant> = emptyList(),
+    /** WhatsApp group calls: the user's hand is raised. */
+    val handRaised: Boolean = false,
 ) {
     /** Video from any side (a camera or a shared screen): leaving the screen shows it small. */
     val hasVideo: Boolean get() = cameraOn || sharingScreen || tiles.any { it.video != null }
@@ -112,9 +127,10 @@ data class CallState(
  *
  * A Matrix call joins the room's MatrixRTC call through the core, then plays its media with
  * LiveKit, end-to-end encrypted with each device's own key in encrypted rooms. A WhatsApp call
- * (with one person, voice or video) has its signalling and encryption in the core, its sound in
- * [WhatsAppAudio] and its pictures in [WhatsAppVideo]; AudioSwitch picks the earpiece, speaker or
- * headset (the speaker once there's video).
+ * (with one person or a group, voice or video) has its signalling and encryption in the core, its
+ * sound in [WhatsAppAudio] and its pictures in [WhatsAppVideo]; AudioSwitch picks the earpiece,
+ * speaker or headset (the speaker once there's video). A WhatsApp group call shows a tile for us
+ * and for everyone in it or being rung, from the participants the core reports.
  *
  * Media servers: only the LiveKit server the call uses (the homeserver's, or the oldest
  * member's) and the homeserver's TURN servers. LiveKit's own fallback (Google's STUN servers)
@@ -151,6 +167,21 @@ object ActiveCall {
     private var peerVideoOffMs = 0L
     private val members = ConcurrentHashMap<String, CallParticipant>()
 
+    /** WhatsApp group calls: when each person said their camera went off, by key. */
+    private val groupVideoOffMs = HashMap<String, Long>()
+
+    /** WhatsApp group calls: recent reactions (emoji, shown until), by key ([OWN_TILE]: ours). */
+    private val reactions = HashMap<String, Pair<String, Long>>()
+
+    /** WhatsApp group calls: the user's own name, for their tile. */
+    private var ownName: String? = null
+
+    /** Our own tile's id in a WhatsApp group call. */
+    private const val OWN_TILE = "own"
+
+    /** A reaction shows this long. */
+    private const val REACTION_MS = 4_000L
+
     /**
      * Joins the call in [chat] (starting it if needed), unless already in it. For WhatsApp,
      * [answer] is the ringing call to answer (else the person is called).
@@ -162,6 +193,8 @@ object ActiveCall {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         this.scope = scope
         members.clear()
+        groupVideoOffMs.clear()
+        reactions.clear()
         audioChosen = false
         peerVideoOffMs = 0L
         val isWhatsApp = chat.network == NetworkKind.WHATS_APP
@@ -173,7 +206,8 @@ object ActiveCall {
             micOn = true,
             cameraOn = video,
             sharingScreen = false,
-            // A WhatsApp call shows the other person (and the camera once it's on).
+            // A WhatsApp call shows the other person (and the camera once it's on); a group call
+            // its group until the participants are known.
             tiles = if (isWhatsApp) listOf(personTile(chat, name)) else emptyList(),
             audioDevices = emptyList(),
             audioDevice = null,
@@ -319,6 +353,26 @@ object ActiveCall {
                     }
                 }
             }
+
+            override fun onGroupAudio(pcm: ByteArray) = audio.playMixed(pcm)
+
+            override fun onParticipants(participants: List<WhatsAppCallParticipant>, videoCall: Boolean, handRaised: Boolean) {
+                scope.launch { onGroupParticipants(participants, videoCall, handRaised) }
+            }
+
+            override fun onParticipantVideo(participant: String, data: ByteArray, keyframe: Boolean, rotation: UInt) =
+                pictures.playFrom(participant, data, keyframe, rotation.toInt())
+
+            override fun onReaction(participant: String, emoji: String?) {
+                scope.launch {
+                    if (emoji.isNullOrEmpty()) {
+                        reactions.remove(participant)
+                    } else {
+                        reactions[participant] = emoji to SystemClock.elapsedRealtime() + REACTION_MS
+                    }
+                    refreshWhatsApp()
+                }
+            }
         }
         val camera = video && permitted(app, Manifest.permission.CAMERA) && pictures.startCamera()
         _state.update { it?.copy(cameraOn = camera) }
@@ -336,6 +390,15 @@ object ActiveCall {
         }
         whatsApp = call
         whatsAppAudio = audio
+        if (call.isGroup()) {
+            // Everyone's sound comes mixed; the camera can be used once it's a video call.
+            audio.group = true
+            ownName = (app.core.state.value as? CoreState.Running)?.accounts
+                ?.firstOrNull { it.id == chat.accountId }?.displayName
+            // Until the participants say what kind of call it is: the kind asked for.
+            _state.update { it?.copy(group = true, canVideo = if (it.participants.isEmpty()) video else it.canVideo) }
+            refreshWhatsApp()
+        }
         val switch = AudioSwitch(app)
         audioSwitch = switch
         switch.start { devices, selected ->
@@ -356,10 +419,25 @@ object ActiveCall {
     /** The other side's pictures stopped this long ago: their tile shows them no more. */
     private const val REMOTE_VIDEO_GONE_MS = 3_000L
 
+    /** A WhatsApp group call's participants changed (or it became a video call). */
+    private fun onGroupParticipants(participants: List<WhatsAppCallParticipant>, videoCall: Boolean, handRaised: Boolean) {
+        val before = _state.value?.participants.orEmpty().associateBy { it.key }
+        val now = SystemClock.elapsedRealtime()
+        participants.forEach { p -> if (before[p.key]?.video == true && !p.video) groupVideoOffMs[p.key] = now }
+        // Pictures of people who left go with their decoders.
+        whatsAppVideo?.retainPeople(participants.filter { it.state != WhatsAppParticipantState.AWAY }.map { it.key }.toSet())
+        _state.update { it?.copy(group = true, participants = participants, handRaised = handRaised, canVideo = videoCall) }
+        refreshWhatsApp()
+    }
+
     /** Rebuilds a WhatsApp call's tiles: the other side (their camera while it sends), and our camera. */
     private fun refreshWhatsApp() {
         val pictures = whatsAppVideo ?: return
         val state = _state.value ?: return
+        if (state.group) {
+            refreshWhatsAppGroup(pictures, state)
+            return
+        }
         val last = pictures.lastRemoteFrameMs
         // Pictures still in flight when they turned it off don't count.
         val remoteOn = last > 0 && SystemClock.elapsedRealtime() - last < REMOTE_VIDEO_GONE_MS &&
@@ -384,6 +462,55 @@ object ActiveCall {
         }
         if (tiles != state.tiles) _state.update { it?.copy(tiles = tiles) }
         if (remoteOn || state.cameraOn) preferSpeaker()
+    }
+
+    /**
+     * A WhatsApp group call's tiles: ours (with the camera while it's on), then everyone in the
+     * call or being rung, with their camera or screen while it sends.
+     */
+    private fun refreshWhatsAppGroup(pictures: WhatsAppVideo, state: CallState) {
+        val now = SystemClock.elapsedRealtime()
+        reactions.entries.removeAll { it.value.second <= now }
+        val tiles = buildList {
+            add(
+                CallTile(
+                    id = OWN_TILE,
+                    name = ownName ?: state.name,
+                    avatarUrl = null,
+                    isOwn = true,
+                    speaking = false,
+                    micOn = state.micOn,
+                    video = if (state.cameraOn) pictures.local else null,
+                    screen = false,
+                    mirror = pictures.frontCamera,
+                    handRaised = state.handRaised,
+                    reaction = reactions[OWN_TILE]?.first,
+                ),
+            )
+            state.participants.filter { it.state != WhatsAppParticipantState.AWAY }.forEach { person ->
+                val last = pictures.lastFrameOf(person.key)
+                // Pictures still in flight when they turned it off don't count.
+                val on = last > 0 && now - last < REMOTE_VIDEO_GONE_MS && last > (groupVideoOffMs[person.key] ?: 0L) + 1_000
+                add(
+                    CallTile(
+                        id = person.key,
+                        name = person.name,
+                        // WhatsApp people's pictures are named by their id.
+                        avatarUrl = person.personId,
+                        isOwn = false,
+                        speaking = false,
+                        micOn = true,
+                        video = if (on) pictures.remoteOf(person.key) else null,
+                        screen = on && person.screenSharing,
+                        handRaised = person.handRaised,
+                        ringing = person.state == WhatsAppParticipantState.RINGING,
+                        reaction = reactions[person.key]?.first,
+                    ),
+                )
+            }
+        }
+        if (tiles != state.tiles) _state.update { it?.copy(tiles = tiles) }
+        if (state.cameraOn || tiles.any { !it.isOwn && it.video != null }) preferSpeaker()
     }
 
     /** With video, the sound comes from the speaker rather than the earpiece (unless the user chose). */
@@ -517,7 +644,10 @@ object ActiveCall {
     fun setMicrophone(on: Boolean) {
         whatsAppAudio?.let { audio ->
             audio.muted = !on
+            // A group is told (with one person this does nothing: they just hear silence).
+            whatsApp?.setMuted(!on)
             _state.update { it?.copy(micOn = on) }
+            refreshWhatsApp()
             return
         }
         val room = room ?: return
@@ -545,7 +675,8 @@ object ActiveCall {
             }
             // Again, so the call may use the camera in the background now.
             if (camera) CallService.start(app, state.name)
-            if (camera != sending) call.setCamera(camera)
+            // A group is also told the screen isn't shared any more.
+            if (camera != sending || state.group) call.setCamera(camera)
             _state.update { it?.copy(cameraOn = camera, sharingScreen = false) }
             refreshWhatsApp()
             return
@@ -570,10 +701,15 @@ object ActiveCall {
                 return
             }
             scope.launch {
-                val sending = _state.value?.let { it.cameraOn || it.sharingScreen } == true
+                val state = _state.value
+                val sending = state?.let { it.cameraOn || it.sharingScreen } == true
                 val shared = pictures.startScreen(permission) { scope.launch { stopWhatsAppScreen() } }
-                // The camera stopped either way.
-                if (shared != sending) call.setCamera(shared)
+                // The camera stopped either way. A group is told it's the screen.
+                if (state?.group == true) {
+                    call.setScreenShare(shared)
+                } else if (shared != sending) {
+                    call.setCamera(shared)
+                }
                 _state.update { it?.copy(cameraOn = false, sharingScreen = shared) }
                 refreshWhatsApp()
             }
@@ -616,6 +752,45 @@ object ActiveCall {
         track.switchCamera(position = if (front) CameraPosition.BACK else CameraPosition.FRONT)
     }
 
+    /** WhatsApp group calls: raises or lowers the user's hand (everyone sees it). */
+    fun setHandRaised(app: EstuaryApplication, raised: Boolean) {
+        val call = whatsApp ?: return
+        _state.update { it?.copy(handRaised = raised) }
+        refreshWhatsApp()
+        scope?.launch {
+            runCatching { call.setHandRaised(raised) }.onFailure { e ->
+                if (e is CancellationException) throw e
+                _state.update { it?.copy(handRaised = !raised) }
+                refreshWhatsApp()
+                Toast.makeText(app, e.userMessage(), Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    /** WhatsApp group calls: shows [emoji] to everyone for a moment (on our tile too). */
+    fun react(emoji: String) {
+        val call = whatsApp ?: return
+        if (runCatching { call.sendReaction(emoji) }.isFailure) return
+        reactions[OWN_TILE] = emoji to SystemClock.elapsedRealtime() + REACTION_MS
+        refreshWhatsApp()
+    }
+
+    /**
+     * WhatsApp group calls: rings [person] into the call (a participant who isn't in it, by their
+     * key, or a group member who isn't listed, by their id).
+     */
+    fun ring(app: EstuaryApplication, person: String, name: String) {
+        val call = whatsApp ?: return
+        scope?.launch {
+            runCatching { call.ring(person) }
+                .onSuccess { Toast.makeText(app, app.getString(R.string.call_wa_ringing_person, name), Toast.LENGTH_SHORT).show() }
+                .onFailure { e ->
+                    if (e is CancellationException) throw e
+                    Toast.makeText(app, e.userMessage(), Toast.LENGTH_LONG).show()
+                }
+        }
+    }
+
     fun selectAudio(device: AudioDevice) {
         audioChosen = true
         audioSwitch?.let { switch ->
@@ -645,6 +820,7 @@ object ActiveCall {
         this.whatsAppVideo = null
         this.audioSwitch = null
         someoneJoined = false
+        ownName = null
         room?.disconnect()
         room?.release()
         audio?.stop()

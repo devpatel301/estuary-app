@@ -73,6 +73,8 @@ import chat.estuary.ui.settings.LicensesScreen
 import chat.estuary.ui.settings.RequestBackgroundAccessOnce
 import chat.estuary.ui.share.ShareScreen
 import chat.estuary.ui.share.deliverToChat
+import chat.estuary.ui.timeline.EventsScreen
+import chat.estuary.ui.settings.PacksScreen
 
 /** Destinations of the app. */
 sealed interface Route {
@@ -111,6 +113,12 @@ sealed interface Route {
     data object Share : Route
 
     data class Gallery(val chat: ChatRef) : Route
+
+    /** Upcoming events in every chat. */
+    data object Events : Route
+
+    /** The user's Matrix emoji and sticker packs. */
+    data object Packs : Route
 
     /** Starred messages of a chat, or of all (`null`). */
     data class Starred(val chat: ChatRef?) : Route
@@ -418,6 +426,8 @@ fun MainNavigation(modifier: Modifier = Modifier) {
                     onOpenPrivacy = { id, network -> nav.push(Route.Privacy(id, network)) },
                     onOpenNotifications = { nav.push(Route.MatrixNotifications(it)) },
                     onOpenStarred = { nav.push(Route.Starred(null)) },
+                    onOpenEvents = { nav.push(Route.Events) },
+                    onOpenPacks = { nav.push(Route.Packs) },
                     onOpenAbout = { nav.push(Route.About) },
                     onOpenPreferences = { nav.push(Route.Preferences) },
                 )
@@ -442,6 +452,18 @@ fun MainNavigation(modifier: Modifier = Modifier) {
                         // Back to the chat, at that message.
                         while (nav.backStack.size > 1 && nav.backStack.last() !is Route.Chat) nav.pop()
                         app.pendingFocus.value = route.chat to eventId
+                    },
+                )
+            }
+            entry<Route.Packs>(metadata = ListDetailSceneStrategy.detailPane()) {
+                PacksScreen(onBack = nav::pop)
+            }
+            entry<Route.Events>(metadata = ListDetailSceneStrategy.detailPane()) {
+                EventsScreen(
+                    onBack = nav::pop,
+                    onOpen = { item ->
+                        nav.openChat(Route.Chat(item.chat, item.chatName, !item.chat.id.endsWith("@g.us")))
+                        app.pendingFocus.value = item.chat to item.eventId
                     },
                 )
             }

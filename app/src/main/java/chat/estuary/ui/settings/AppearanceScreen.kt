@@ -52,6 +52,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import chat.estuary.EstuaryApplication
@@ -333,7 +335,14 @@ private fun <T> Segmented(options: List<T>, selected: T, label: @Composable (T) 
 private fun Toggle(title: String, summary: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).clickable { onChange(!checked) },
+        // The pressed highlight reaches a little past the text, which keeps its place in the
+        // section; the text sits inside the highlight's rounded corners, not under them.
+        modifier = Modifier
+            .fillMaxWidth()
+            .bleed(ROW_BLEED)
+            .clip(MaterialTheme.shapes.medium)
+            .clickable { onChange(!checked) }
+            .padding(horizontal = ROW_BLEED, vertical = 6.dp),
     ) {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
@@ -455,4 +464,18 @@ private fun hueOf(color: Color): Float {
     val hsv = FloatArray(3)
     android.graphics.Color.RGBToHSV((color.red * 255).toInt(), (color.green * 255).toInt(), (color.blue * 255).toInt(), hsv)
     return hsv[0]
+}
+
+/** How far a row's pressed highlight reaches past its text on each side. */
+private val ROW_BLEED = 8.dp
+
+/** Lays this out [x] wider on each side than the space it's given, keeping its place. */
+private fun Modifier.bleed(x: Dp): Modifier = layout { measurable, constraints ->
+    val extra = x.roundToPx()
+    val wide = constraints.copy(
+        minWidth = constraints.minWidth + 2 * extra,
+        maxWidth = if (constraints.hasBoundedWidth) constraints.maxWidth + 2 * extra else constraints.maxWidth,
+    )
+    val placeable = measurable.measure(wide)
+    layout(placeable.width - 2 * extra, placeable.height) { placeable.place(-extra, 0) }
 }

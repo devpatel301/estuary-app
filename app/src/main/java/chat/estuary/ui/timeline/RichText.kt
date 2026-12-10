@@ -219,9 +219,6 @@ internal fun isLookupWorthy(id: String): Boolean {
 private const val WRITTEN_ATTRIBUTE = "data-estuary-written"
 private val WRITTEN = Regex("""\b$WRITTEN_ATTRIBUTE\b""")
 
-/** Web links (http, https, www.) in plain text, made clickable. */
-private val URL = Regex("""\b(?:https?://|www\.)[^\s<>"]+[^\s<>"'.,;:!?)\]}]""", RegexOption.IGNORE_CASE)
-
 /** Matrix IDs written out: `@person:server`, `#room:server`. */
 private val MATRIX_ID = Regex("""(?<![\w@#/:.])[@#][A-Za-z0-9._=\-/+]+:[A-Za-z0-9.\-]+(?::\d+)?""")
 
@@ -349,24 +346,20 @@ private val TAG_NAME = Regex("""^</?\s*([A-Za-z0-9]+)""")
 
 /** Web links (and with [written], Matrix IDs worth looking up) in a piece of HTML text, as `<a>`. */
 private fun autolinkText(part: String, written: Boolean): String {
-    if (!written) return URL.replace(part) { match -> "<a href=\"${match.value}\">${match.value}</a>" }
-    val matches = (URL.findAll(part).map { it to true } + MATRIX_ID.findAll(part).map { it to false })
-        .sortedBy { it.first.range.first }
-        .toList()
+    val matches = linkMatches(part, ids = written)
     if (matches.isEmpty()) return part
     val out = StringBuilder(part.length + 64 * matches.size)
     var at = 0
-    for ((match, isUrl) in matches) {
-        if (match.range.first < at) continue
-        out.append(part, at, match.range.first)
-        val raw = match.value
+    for ((range, raw, url) in matches) {
+        if (range.first < at) continue
+        out.append(part, at, range.first)
         when {
-            isUrl -> out.append("<a href=\"").append(raw).append("\">").append(raw).append("</a>")
+            url != null -> out.append("<a href=\"").append(url).append("\">").append(raw).append("</a>")
             isLookupWorthy(raw) -> out.append("<a href=\"").append(matrixToLink(raw)).append("\" ")
                 .append(WRITTEN_ATTRIBUTE).append("=\"1\">").append(raw).append("</a>")
             else -> out.append(raw)
         }
-        at = match.range.last + 1
+        at = range.last + 1
     }
     out.append(part, at, part.length)
     return out.toString()
@@ -374,25 +367,31 @@ private fun autolinkText(part: String, written: Boolean): String {
 
 /** [written]: Matrix IDs written out become pills once found. */
 private fun tokenize(text: String, pillify: Boolean, written: Boolean): List<Token> {
-    val matches = (URL.findAll(text).map { it to true } + MATRIX_ID.findAll(text).map { it to false })
-        .sortedBy { it.first.range.first }
-        .toList()
     val tokens = mutableListOf<Token>()
     var at = 0
-    for ((match, isUrl) in matches) {
-        if (match.range.first < at) continue
-        val raw = match.value
-        val url = if (!isUrl) null else if (raw.startsWith("www.", ignoreCase = true)) "https://$raw" else raw
+    for ((range, raw, url) in linkMatches(text, ids = true)) {
+        if (range.first < at) continue
         val link = when {
             url != null -> parseMatrixLink(url)
             raw.startsWith('@') -> MatrixLink.User(raw)
             else -> MatrixLink.Room(raw)
         }
         val isPill = if (url != null) pillify && link != null else written && isLookupWorthy(raw)
-        tokens += Token(match.range.first, match.range.last + 1, raw, url, link, isPill, written = url == null)
-        at = match.range.last + 1
+        tokens += Token(range.first, range.last + 1, raw, url, link, isPill, written = url == null)
+        at = range.last + 1
     }
     return tokens
+}
+
+/** A link in text: where, as written, and its web address (`null`: a Matrix ID written out). */
+private data class LinkMatch(val range: IntRange, val raw: String, val url: String?)
+
+/** Web links in [text] and, with [ids], Matrix IDs written out, in order. */
+private fun linkMatches(text: String, ids: Boolean): List<LinkMatch> {
+    val web = findWebLinks(text).map { LinkMatch(it.range, it.raw, it.url) }
+    if (!ids) return web
+    return (web + MATRIX_ID.findAll(text).map { LinkMatch(it.range, it.value, null) })
+        .sortedBy { it.range.first }
 }
 
 /**

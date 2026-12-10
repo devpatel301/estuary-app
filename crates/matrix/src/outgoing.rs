@@ -14,6 +14,10 @@
 //! Room addresses written out by hand (`#rust:matrix.org`) are linked too when they exist. The
 //! plain body keeps the text as typed (people by the name picked, "@Alice"), with room addresses in
 //! place of room names.
+//!
+//! The app's rich-text composer sends its own HTML with the plain text ([`formatted`]): the
+//! references are linked in the HTML's text the same way (not inside code or links), and an
+//! action (`/me`) goes out as `m.emote`.
 
 use std::{collections::HashSet, ops::Range, time::Duration};
 
@@ -25,14 +29,15 @@ use matrix_sdk::{
         events::{
             Mentions,
             room::message::{
-                FormattedBody, MessageFormat, MessageType, RoomMessageEventContentWithoutRelation,
+                EmoteMessageEventContent, FormattedBody, MessageFormat, MessageType,
+                RoomMessageEventContentWithoutRelation,
             },
         },
         html::{Html, NodeRef},
     },
 };
 
-use estuary_base::api::types::Mention;
+use estuary_base::api::types::{CuteEvent, FormattedText, Mention};
 
 /// How long sending waits for the server to confirm a room address written out by hand.
 const ALIAS_TIMEOUT: Duration = Duration::from_secs(3);
@@ -171,22 +176,8 @@ async fn existing_rooms(
     client: &Client,
     found: Vec<(Range<usize>, OwnedRoomAliasId)>,
 ) -> Vec<Span> {
-    let mut unique: Vec<OwnedRoomAliasId> = Vec::new();
-    for (_, alias) in &found {
-        if !unique.contains(alias) && unique.len() < MAX_TYPED_ALIASES {
-            unique.push(alias.clone());
-        }
-    }
-    let checks = unique.into_iter().map(|alias| async move {
-        let known = super::references::room_with_alias(client, &alias).is_some()
-            || matches!(
-                tokio::time::timeout(ALIAS_TIMEOUT, client.resolve_room_alias(&alias)).await,
-                Ok(Ok(_))
-            );
-        known.then_some(alias)
-    });
-    let existing: HashSet<OwnedRoomAliasId> =
-        join_all(checks).await.into_iter().flatten().collect();
+    let aliases = found.iter().map(|(_, alias)| alias.clone()).collect();
+    let existing = existing_aliases(client, aliases).await;
     found
         .into_iter()
         .filter(|(_, alias)| existing.contains(alias))
@@ -233,6 +224,29 @@ fn locate(body: &str, references: &[Reference], code: &[Range<usize>]) -> Vec<Sp
         }
     }
     spans
+}
+
+/// Which of `aliases` (the first few) exist: rooms the account knows, or that its server resolves
+/// in time.
+async fn existing_aliases(
+    client: &Client,
+    aliases: Vec<OwnedRoomAliasId>,
+) -> HashSet<OwnedRoomAliasId> {
+    let mut unique: Vec<OwnedRoomAliasId> = Vec::new();
+    for alias in aliases {
+        if !unique.contains(&alias) && unique.len() < MAX_TYPED_ALIASES {
+            unique.push(alias);
+        }
+    }
+    let checks = unique.into_iter().map(|alias| async move {
+        let known = super::references::room_with_alias(client, &alias).is_some()
+            || matches!(
+                tokio::time::timeout(ALIAS_TIMEOUT, client.resolve_room_alias(&alias)).await,
+                Ok(Ok(_))
+            );
+        known.then_some(alias)
+    });
+    join_all(checks).await.into_iter().flatten().collect()
 }
 
 fn overlaps(a: &Range<usize>, b: &Range<usize>) -> bool {
@@ -653,6 +667,299 @@ fn text_of(node: &NodeRef) -> String {
     text
 }
 
+/// The `msgtype` of FluffyChat's cute events (MSC3935), whose `cute_type` FluffyChat animates;
+/// other apps show the emoji in `body`.
+pub(super) const CUTE_EVENT: &str = "im.fluffychat.cute_event";
+
+/// A cute event (`/hug`, `/googly`, `/cuddle`) as FluffyChat sends it.
+pub(super) fn cute_event(event: CuteEvent) -> RoomMessageEventContentWithoutRelation {
+    let (kind, emoji) = cute_kind(event);
+    let mut data = serde_json::Map::new();
+    data.insert("cute_type".to_owned(), kind.into());
+    let msgtype = MessageType::new(CUTE_EVENT, emoji.to_owned(), data)
+        .unwrap_or_else(|_| MessageType::text_plain(emoji));
+    RoomMessageEventContentWithoutRelation::new(msgtype)
+}
+
+/// A cute event's `cute_type` and emoji.
+fn cute_kind(event: CuteEvent) -> (&'static str, &'static str) {
+    match event {
+        CuteEvent::Hug => ("hug", "🤗"),
+        CuteEvent::GooglyEyes => ("googly_eyes", "👀"),
+        CuteEvent::Cuddle => ("cuddle", "😊"),
+    }
+}
+
+/// How a received cute event of `cute_type` reads after its sender's name ("hugs you 🤗").
+pub(super) fn cute_event_text(cute_type: &str) -> Option<&'static str> {
+    Some(match cute_type {
+        "hug" => "hugs you 🤗",
+        "googly_eyes" => "gives you googly eyes 👀",
+        "cuddle" => "cuddles you 😊",
+        _ => return None,
+    })
+}
+
+/// The message to send for `text` as the composer made it (see [`FormattedText`]) with `mentions`,
+/// in `room`: its HTML as is (with the references linked in it), else `body` as Markdown or as
+/// plain text; an `m.emote` for an action.
+pub(super) async fn formatted(
+    room: &Room,
+    text: &FormattedText,
+    mentions: &[Mention],
+) -> RoomMessageEventContentWithoutRelation {
+    let mut content = if text.html.is_none() && text.markdown {
+        content(room, &text.body, mentions).await
+    } else {
+        content_html(room, &text.body, text.html.as_deref(), mentions).await
+    };
+    if text.emote
+        && let MessageType::Text(message) = content.msgtype
+    {
+        let mut emote = EmoteMessageEventContent::plain(message.body);
+        emote.formatted = message.formatted;
+        content.msgtype = MessageType::Emote(emote);
+    }
+    content
+}
+
+/// The message for plain `body` and its `html` (`None`: plain text, whose line breaks are kept if
+/// a reference needs HTML), the references linked in the HTML outside code and links.
+async fn content_html(
+    room: &Room,
+    body: &str,
+    html: Option<&str>,
+    mentions: &[Mention],
+) -> RoomMessageEventContentWithoutRelation {
+    let mut references = Vec::new();
+    for mention in mentions {
+        if let Some(reference) = reference(room, mention).await {
+            references.push(reference);
+        }
+    }
+    let source = html.map_or_else(|| escape(body).replace('\n', "<br>"), str::to_owned);
+    let parts = html_parts(&source);
+    let mut spans = locate_html(&parts, &references);
+    // Room addresses written out by hand, in each piece of text.
+    let mut typed = Vec::new();
+    for (index, part) in parts.iter().enumerate() {
+        if let Part::Text { text, open: true } = part {
+            typed.extend(
+                typed_aliases(text, &spans[index], &[])
+                    .into_iter()
+                    .map(|(range, alias)| (index, range, alias)),
+            );
+        }
+    }
+    if !typed.is_empty() {
+        let aliases = typed.iter().map(|(_, _, alias)| alias.clone()).collect();
+        let existing = existing_aliases(&room.client(), aliases).await;
+        for (index, range, alias) in typed {
+            if existing.contains(&alias) {
+                spans[index].push(Span {
+                    start: range.start,
+                    end: range.end,
+                    text: alias.to_string(),
+                    piece: Piece::Room {
+                        link: matrix_to(alias.as_str()),
+                        plain: alias.to_string(),
+                    },
+                });
+            }
+        }
+    }
+    let composed = render_html(body, html.is_some(), &parts, spans, &references);
+    let mut content = match composed.html {
+        Some(html) => RoomMessageEventContentWithoutRelation::text_html(composed.plain, html),
+        None => RoomMessageEventContentWithoutRelation::text_plain(composed.plain),
+    };
+    content.mentions = mentions_of(composed.users, composed.everyone);
+    content
+}
+
+/// A piece of HTML: a tag, kept as it is, or text, where references are linked unless it's inside
+/// code or a link (`open: false`).
+#[derive(Debug, PartialEq)]
+enum Part {
+    Tag(String),
+    Text { text: String, open: bool },
+}
+
+/// `html` as tags and text.
+fn html_parts(html: &str) -> Vec<Part> {
+    let mut parts = Vec::new();
+    // How deep inside `<code>`, `<pre>` and `<a>` the text is.
+    let mut closed = 0usize;
+    let mut rest = html;
+    while !rest.is_empty() {
+        if rest.starts_with('<')
+            && let Some(end) = tag_end(rest)
+        {
+            let tag = &rest[..=end];
+            let (name, closing) = tag_name(tag);
+            if matches!(name.as_str(), "code" | "pre" | "a") && !tag.ends_with("/>") {
+                if closing {
+                    closed = closed.saturating_sub(1);
+                } else {
+                    closed += 1;
+                }
+            }
+            parts.push(Part::Tag(tag.to_owned()));
+            rest = &rest[end + 1..];
+            continue;
+        }
+        let next = rest
+            .char_indices()
+            .skip(1)
+            .find_map(|(i, c)| (c == '<').then_some(i))
+            .unwrap_or(rest.len());
+        parts.push(Part::Text {
+            text: rest[..next].to_owned(),
+            open: closed == 0,
+        });
+        rest = &rest[next..];
+    }
+    parts
+}
+
+/// Where the tag at the start of `html` ends (its `>`, outside quoted attributes), if it's one.
+fn tag_end(html: &str) -> Option<usize> {
+    let second = html.as_bytes().get(1)?;
+    if !(second.is_ascii_alphabetic() || *second == b'/' || *second == b'!') {
+        return None;
+    }
+    let mut quote = None;
+    for (i, byte) in html.bytes().enumerate().skip(1) {
+        match quote {
+            Some(q) if byte == q => quote = None,
+            Some(_) => {}
+            None if byte == b'"' || byte == b'\'' => quote = Some(byte),
+            None if byte == b'>' => return Some(i),
+            None => {}
+        }
+    }
+    None
+}
+
+/// A tag's name (lowercase) and whether it closes.
+fn tag_name(tag: &str) -> (String, bool) {
+    let inner = tag.trim_start_matches('<');
+    let closing = inner.starts_with('/');
+    let name = inner
+        .trim_start_matches('/')
+        .chars()
+        .take_while(char::is_ascii_alphanumeric)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    (name, closing)
+}
+
+/// Where `references` are in the text of `parts` (as there, HTML-escaped), per part: people and
+/// rooms at the first place their text appears, emoji everywhere. Longer texts first, as in
+/// [`locate`].
+fn locate_html(parts: &[Part], references: &[Reference]) -> Vec<Vec<Span>> {
+    let mut spans: Vec<Vec<Span>> = parts.iter().map(|_| Vec::new()).collect();
+    let mut ordered: Vec<&Reference> = references.iter().collect();
+    ordered.sort_by_key(|reference| std::cmp::Reverse(reference.text.len()));
+    let mut total = 0;
+    'references: for reference in ordered {
+        let everywhere = matches!(reference.piece, Piece::Emoji(_));
+        let needle = escape(&reference.text);
+        for (index, part) in parts.iter().enumerate() {
+            let Part::Text { text, open: true } = part else {
+                continue;
+            };
+            for (start, _) in text.match_indices(needle.as_str()) {
+                if total >= MAX_SPANS {
+                    return spans;
+                }
+                let range = start..start + needle.len();
+                if spans[index]
+                    .iter()
+                    .any(|s| overlaps(&(s.start..s.end), &range))
+                {
+                    continue;
+                }
+                spans[index].push(Span {
+                    start: range.start,
+                    end: range.end,
+                    text: reference.text.clone(),
+                    piece: reference.piece.clone(),
+                });
+                total += 1;
+                if !everywhere {
+                    continue 'references;
+                }
+            }
+        }
+    }
+    spans
+}
+
+/// The message's bodies: `parts` with the references at `spans` linked (HTML only if `given` or a
+/// reference needs it), and `body` with room addresses in place of room names.
+fn render_html(
+    body: &str,
+    given: bool,
+    parts: &[Part],
+    mut spans: Vec<Vec<Span>>,
+    references: &[Reference],
+) -> Composed {
+    let mut html = String::new();
+    let mut users: Vec<OwnedUserId> = Vec::new();
+    let mut everyone = false;
+    let mut linked = false;
+    for (part, part_spans) in parts.iter().zip(spans.iter_mut()) {
+        match part {
+            Part::Tag(tag) => html.push_str(tag),
+            Part::Text { text, .. } => {
+                part_spans.sort_by_key(|span| span.start);
+                let mut at = 0;
+                for span in part_spans.iter() {
+                    html.push_str(&text[at..span.start]);
+                    html.push_str(&snippet(span));
+                    match &span.piece {
+                        Piece::User(user) => {
+                            if !users.contains(user) {
+                                users.push(user.clone());
+                            }
+                            linked = true;
+                        }
+                        Piece::Everyone => everyone = true,
+                        Piece::Room { .. } | Piece::Emoji(_) => linked = true,
+                    }
+                    at = span.end;
+                }
+                html.push_str(&text[at..]);
+            }
+        }
+    }
+    // The plain body: as the app wrote it, room names replaced by the rooms' addresses.
+    let rooms: Vec<Reference> = references
+        .iter()
+        .filter(|reference| matches!(reference.piece, Piece::Room { .. }))
+        .cloned()
+        .collect();
+    let mut plain = String::with_capacity(body.len());
+    let mut at = 0;
+    let mut room_spans = locate(body, &rooms, &[]);
+    room_spans.sort_by_key(|span| span.start);
+    for span in &room_spans {
+        plain.push_str(&body[at..span.start]);
+        if let Piece::Room { plain: address, .. } = &span.piece {
+            plain.push_str(address);
+        }
+        at = span.end;
+    }
+    plain.push_str(&body[at..]);
+    Composed {
+        plain,
+        html: (given || linked).then_some(html),
+        users,
+        everyone,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use matrix_sdk::ruma::user_id;
@@ -841,6 +1148,103 @@ mod tests {
                 ("!abc:example.org", "#Room"),
                 ("mxc://example.org/abc", ":wave:"),
             ]
+        );
+    }
+    fn compose_html(body: &str, html: Option<&str>, references: &[Reference]) -> Composed {
+        let source = html.map_or_else(|| escape(body).replace('\n', "<br>"), str::to_owned);
+        let parts = html_parts(&source);
+        let spans = locate_html(&parts, references);
+        render_html(body, html.is_some(), &parts, spans, references)
+    }
+
+    #[test]
+    fn composer_html_gets_its_references_outside_code() {
+        let emoji = Piece::Emoji("mxc://example.org/abc".to_owned());
+        let composed = compose_html(
+            "@Alice <b> see `@Alice <b>` :wave:",
+            Some("<strong>@Alice &lt;b&gt;</strong> see <code>@Alice &lt;b&gt;</code> :wave:"),
+            &[
+                reference("@Alice <b>", user("@alice:example.org")),
+                reference(":wave:", emoji),
+            ],
+        );
+        assert_eq!(composed.plain, "@Alice <b> see `@Alice <b>` :wave:");
+        assert_eq!(
+            composed.html.as_deref(),
+            Some(concat!(
+                r#"<strong><a href="https://matrix.to/#/@alice:example.org">Alice &lt;b&gt;</a></strong>"#,
+                r#" see <code>@Alice &lt;b&gt;</code> "#,
+                r#"<img data-mx-emoticon height="32" src="mxc://example.org/abc" alt=":wave:" title=":wave:">"#,
+            ))
+        );
+        assert_eq!(composed.users, vec![user_id!("@alice:example.org").to_owned()]);
+    }
+
+    #[test]
+    fn plain_text_needs_html_only_for_references() {
+        let plain = compose_html("a < b\nc", None, &[]);
+        assert_eq!(plain.plain, "a < b\nc");
+        assert_eq!(plain.html, None);
+        let linked = compose_html("hi @Al\nbye", None, &[reference("@Al", user("@al:example.org"))]);
+        assert_eq!(
+            linked.html.as_deref(),
+            Some(r#"hi <a href="https://matrix.to/#/@al:example.org">Al</a><br>bye"#)
+        );
+        let room = compose_html("@room now", None, &[reference("@room", Piece::Everyone)]);
+        assert_eq!(room.html, None);
+        assert!(room.everyone);
+    }
+
+    #[test]
+    fn composer_rooms_are_linked_and_written_out_in_the_plain_body() {
+        let room = Piece::Room {
+            link: matrix_to("#rust:matrix.org"),
+            plain: "#rust:matrix.org".to_owned(),
+        };
+        let composed = compose_html(
+            "join #Rust Lang",
+            Some("<em>join</em> #Rust Lang"),
+            &[reference("#Rust Lang", room)],
+        );
+        assert_eq!(composed.plain, "join #rust:matrix.org");
+        assert_eq!(
+            composed.html.as_deref(),
+            Some(r#"<em>join</em> <a href="https://matrix.to/#/#rust:matrix.org">#rust:matrix.org</a>"#)
+        );
+    }
+
+    #[test]
+    fn splits_html_into_tags_and_text() {
+        let parts = html_parts(r#"a <a href="x>y">b</a> <pre><code>c</code></pre> d < e"#);
+        assert_eq!(
+            parts,
+            vec![
+                Part::Text { text: "a ".to_owned(), open: true },
+                Part::Tag(r#"<a href="x>y">"#.to_owned()),
+                Part::Text { text: "b".to_owned(), open: false },
+                Part::Tag("</a>".to_owned()),
+                Part::Text { text: " ".to_owned(), open: true },
+                Part::Tag("<pre>".to_owned()),
+                Part::Tag("<code>".to_owned()),
+                Part::Text { text: "c".to_owned(), open: false },
+                Part::Tag("</code>".to_owned()),
+                Part::Tag("</pre>".to_owned()),
+                Part::Text { text: " d ".to_owned(), open: true },
+                Part::Text { text: "< e".to_owned(), open: true },
+            ]
+        );
+    }
+
+    #[test]
+    fn cute_events_read_as_actions() {
+        assert_eq!(cute_event_text("hug"), Some("hugs you 🤗"));
+        assert_eq!(cute_event_text("unknown"), None);
+        let sent = cute_event(CuteEvent::GooglyEyes);
+        assert_eq!(sent.msgtype.msgtype(), CUTE_EVENT);
+        assert_eq!(sent.msgtype.body(), "👀");
+        assert_eq!(
+            sent.msgtype.data().get("cute_type").and_then(|v| v.as_str()),
+            Some("googly_eyes")
         );
     }
 }

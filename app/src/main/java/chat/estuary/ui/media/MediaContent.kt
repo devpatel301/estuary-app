@@ -1,5 +1,9 @@
 package chat.estuary.ui.media
 
+import chat.estuary.media.Transcriber
+import kotlinx.coroutines.launch
+import androidx.compose.foundation.clickable
+
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -91,7 +95,7 @@ fun MediaContent(body: MessageBody.Media, accountId: String, onOpen: (ViewerItem
         }
         if (body.caption.isNotBlank() && body.kind != MediaKind.STICKER) {
             Spacer(Modifier.height(6.dp))
-            MessageText(body.caption, null, MaterialTheme.typography.bodyLarge)
+            MessageText(body.caption, body.captionHtml, MaterialTheme.typography.bodyLarge)
         }
     }
 }
@@ -117,9 +121,21 @@ private fun Picture(media: MediaInfo, accountId: String, sticker: Boolean, recei
             .aspectRatio(media.aspect())
             .clip(RoundedCornerShape(12.dp))
             .background(if (sticker) Color.Transparent else MaterialTheme.colorScheme.surfaceVariant)
-            .mediaClickable { if (full?.file != null) onClick() else full?.start() },
+            .mediaClickable {
+                // An animated sticker plays where it is (the viewer shows pictures).
+                if (full?.file == null) full?.start() else if (media.mimetype != LOTTIE_STICKER_TYPE) onClick()
+            },
     ) {
-        if (file != null) {
+        val still: @Composable () -> Unit = {
+            thumbnail?.file?.let {
+                AsyncImage(model = it, contentDescription = media.filename, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+            }
+        }
+        val animation = full?.file
+        if (sticker && media.mimetype == LOTTIE_STICKER_TYPE) {
+            // An animated WhatsApp sticker: its animation, its still picture until then.
+            if (animation != null) LottieSticker(animation, Modifier.fillMaxSize(), fallback = still) else still()
+        } else if (file != null) {
             AsyncImage(
                 model = file,
                 contentDescription = media.filename,
@@ -257,6 +273,53 @@ private fun AudioPlayer(media: MediaInfo, accountId: String) {
     }
     (handle?.state as? MediaLoad.Failed)?.let {
         Text(it.message, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+    }
+    if (media.isVoice) VoiceTranscript(media, handle?.file)
+}
+
+/** A voice note's text, made on the phone when asked for (Android 13+ with on-device speech). */
+@Composable
+private fun VoiceTranscript(media: MediaInfo, file: java.io.File?) {
+    val context = LocalContext.current
+    if (!remember { Transcriber.available(context) }) return
+    val app = context.applicationContext as EstuaryApplication
+    val transcripts by Transcriber.transcripts.collectAsStateWithLifecycle()
+    val muted = LocalContentColor.current.copy(alpha = 0.7f)
+    when (val transcript = transcripts[media.source]) {
+        null -> if (file != null) {
+            Text(
+                stringResource(R.string.voice_transcribe),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .padding(top = 4.dp)
+                    .clickable { app.appScope.launch { Transcriber.transcribe(app, media.source, file) } },
+            )
+        }
+        Transcriber.Transcript.Working -> Text(
+            stringResource(R.string.voice_transcribing),
+            style = MaterialTheme.typography.labelMedium,
+            color = muted,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+        is Transcriber.Transcript.Text -> Text(
+            transcript.text,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(top = 4.dp).widthIn(max = 280.dp),
+        )
+        is Transcriber.Transcript.Failed -> Text(
+            stringResource(
+                when (transcript.reason) {
+                    Transcriber.Reason.Unavailable -> R.string.voice_transcribe_unavailable
+                    Transcriber.Reason.NoSpeech -> R.string.voice_transcribe_nothing
+                    Transcriber.Reason.Language -> R.string.voice_transcribe_language
+                    Transcriber.Reason.Other -> R.string.voice_transcribe_failed
+                },
+            ),
+            style = MaterialTheme.typography.labelMedium,
+            color = muted,
+            modifier = Modifier.padding(top = 4.dp),
+        )
     }
 }
 

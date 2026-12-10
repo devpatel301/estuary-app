@@ -88,6 +88,7 @@ fun Resources.messageBodyText(body: MessageBody): String = when (body) {
     is MessageBody.Redacted -> getString(R.string.content_redacted)
     is MessageBody.UnableToDecrypt -> getString(R.string.content_unable_to_decrypt)
     is MessageBody.Unsupported -> whatsAppPlaceholder(body.eventType) ?: getString(R.string.content_unsupported)
+    is MessageBody.Event -> getString(R.string.content_event, body.event.name)
 }
 
 fun Resources.mediaLabel(kind: MediaKind): String = getString(

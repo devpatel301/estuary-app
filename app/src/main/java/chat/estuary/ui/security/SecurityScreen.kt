@@ -1,5 +1,6 @@
 package chat.estuary.ui.security
 
+import chat.estuary.ui.common.SheetDialog
 import chat.estuary.core.IdentityResetAuth
 import chat.estuary.core.IdentityReset
 import android.content.ClipData
@@ -280,7 +281,7 @@ private fun ResetIdentityButton(busy: Boolean, noIdentity: Boolean, viewModel: S
         Text(stringResource(if (noIdentity) R.string.security_set_up_identity else R.string.security_reset_identity))
     }
     if (confirming) {
-        androidx.compose.material3.AlertDialog(
+        SheetDialog(
             onDismissRequest = { confirming = false },
             title = { Text(stringResource(if (noIdentity) R.string.security_set_up_identity else R.string.security_reset_title)) },
             text = { Text(stringResource(if (noIdentity) R.string.security_set_up_identity_text else R.string.security_reset_text)) },

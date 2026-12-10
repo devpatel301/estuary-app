@@ -24,11 +24,13 @@ import chat.estuary.links.isWhatsAppHost
 import chat.estuary.links.parseWhatsAppLink
 import chat.estuary.prefs.AppPrefs
 import chat.estuary.prefs.AppPrefsStore
+import chat.estuary.ui.timeline.parseMatrixLink
 
 /**
  * Opens links for everything in [content] (every [LocalUriHandler] `openUri`, including clickable
  * links in text): web links in a tab inside the app (Custom Tabs, in the app's colours) while
- * [AppPrefs.linksInApp] is on, else in the browser app. WhatsApp links Estuary can open (wa.me
+ * [AppPrefs.linksInApp] is on, else in the browser app. Matrix links (matrix.to, `matrix:`) open
+ * in Estuary, asking which account when there are several. WhatsApp links Estuary can open (wa.me
  * chats, group invites, …) open in Estuary, or in the browser while
  * [AppPrefs.whatsAppLinksInBrowser] is on. Other kinds of links (`mailto:`, `geo:`, …) open as
  * before. Wrap each activity's content in it, inside the theme.
@@ -58,6 +60,9 @@ private class AppUriHandler(
     override fun openUri(uri: String) {
         val parsed = uri.toUri()
         val app = context.applicationContext as? EstuaryApplication
+        // matrix.to and matrix: links (in a WhatsApp chat, a profile, …): the person or room in
+        // Estuary. (Matrix chats open their own links from the chat's account.)
+        if (app != null && parseMatrixLink(uri) != null) return openInEstuary(app, parsed)
         if (app != null && isWhatsAppHost(uri)) {
             val inEstuary = parseWhatsAppLink(uri) != null && prefs?.current?.whatsAppLinksInBrowser != true
             if (inEstuary) return openInEstuary(app, parsed)
