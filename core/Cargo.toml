@@ -1,6 +1,6 @@
 [package]
 name = "estuary-core"
-version = "0.5.0"
+version = "0.6.0"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
@@ -14,7 +14,7 @@ crate-type = ["cdylib", "lib"]
 [dependencies]
 async-trait.workspace = true
 chrono.workspace = true
-# The crates the core is built from (see README.md › "Rust crates").
+# The crates the core is built from (see decisions.md › "Rust crates").
 estuary-base.workspace = true
 estuary-matrix.workspace = true
 estuary-whatsapp.workspace = true

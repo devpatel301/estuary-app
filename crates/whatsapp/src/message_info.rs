@@ -196,6 +196,7 @@ pub(crate) async fn message_info(
         delivered_to,
         // WhatsApp sends receipts to the sender only.
         tracks_delivery: info.from_me,
+        history_shared_by: None,
     })
 }
 

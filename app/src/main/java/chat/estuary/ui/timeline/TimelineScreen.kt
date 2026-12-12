@@ -1,5 +1,6 @@
 package chat.estuary.ui.timeline
 
+import chat.estuary.ui.common.MemberTag
 import chat.estuary.ui.common.SheetDialog
 import chat.estuary.ui.common.AppPopup
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -13,6 +14,8 @@ import chat.estuary.ui.media.LocalMessageGestures
 import chat.estuary.ui.media.MessageGestures
 import android.content.Context
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateListOf
 import chat.estuary.core.CallOutcome
 import chat.estuary.core.ImagePack
 import chat.estuary.core.PackImage
@@ -159,7 +162,7 @@ import chat.estuary.ui.common.chatTitleStyle
 import chat.estuary.ui.common.coreViewModel
 import chat.estuary.ui.common.formatDateDivider
 import chat.estuary.ui.common.formatTime
-import chat.estuary.ui.common.identityColor
+import chat.estuary.ui.common.identityTextColor
 import chat.estuary.ui.common.messageBodyText
 import chat.estuary.ui.common.stateChangeText
 import kotlinx.coroutines.flow.collectLatest
@@ -298,21 +301,26 @@ private fun TimelineContent(
         viewModel.sendContact(contactName, number)
     }
     if (sharingLocation) {
-        ShareLocationDialog(
-            onDismiss = { sharingLocation = false },
-            onSend = { latitude, longitude, placeName ->
+        val onSendPlace: (Double, Double, String?) -> Unit = { latitude, longitude, placeName ->
+            sharingLocation = false
+            viewModel.sendLocation(latitude, longitude, placeName)
+        }
+        val onShareLive: ((Long) -> Unit)? = if (chat.network == NetworkKind.MATRIX && threadRoot == null) {
+            { ms ->
                 sharingLocation = false
-                viewModel.sendLocation(latitude, longitude, placeName)
-            },
-            onShareLive = if (chat.network == NetworkKind.MATRIX && threadRoot == null) {
-                { ms ->
-                    sharingLocation = false
-                    LiveLocationService.start(context, chat, ms)
-                }
-            } else {
-                null
-            },
-        )
+                LiveLocationService.start(context, chat, ms)
+            }
+        } else {
+            null
+        }
+        // The map loads tiles from OpenFreeMap: only with map previews on.
+        val maps = (context.applicationContext as chat.estuary.EstuaryApplication).prefs.prefs
+            .collectAsStateWithLifecycle().value.mapPreviews
+        if (maps) {
+            LocationPicker(onDismiss = { sharingLocation = false }, onSend = onSendPlace, onShareLive = onShareLive)
+        } else {
+            ShareLocationDialog(onDismiss = { sharingLocation = false }, onSend = onSendPlace, onShareLive = onShareLive)
+        }
     }
     var pickedCaption by remember { mutableStateOf<String?>(null) }
     var sharedText by remember { mutableStateOf<String?>(null) }
@@ -482,9 +490,10 @@ private fun TimelineContent(
         topBar = {
             Column {
             if (state.selected.isNotEmpty()) {
+                val selectedEvents = viewModel.selectedEvents()
                 SelectionBar(
                     count = state.selected.size,
-                    canDelete = viewModel.selectedEvents().all { it.canDelete },
+                    canDelete = selectedEvents.all { it.canDelete },
                     onClose = viewModel::clearSelection,
                     onCopy = {
                         copyMessages(context, viewModel.selectedEvents())
@@ -494,7 +503,9 @@ private fun TimelineContent(
                         forwarding = viewModel.selectedEvents()
                         viewModel.clearSelection()
                     },
-                    onDelete = viewModel::deleteSelected,
+                    onDelete = { forEveryone -> viewModel.deleteSelected(forEveryone) },
+                    allStarred = selectedEvents.isNotEmpty() && selectedEvents.all { it.eventId in state.starred },
+                    onStar = { viewModel.starSelected(name) },
                 )
             } else if (searchOpen) {
                 TopAppBar(
@@ -611,6 +622,7 @@ private fun TimelineContent(
         },
         bottomBar = {
             val typing by viewModel.typing.collectAsStateWithLifecycle()
+            val onlyAdminsPost by viewModel.onlyAdminsPost.collectAsStateWithLifecycle()
             Column {
             if (threadRoot == null) {
                 ScheduledBar(
@@ -620,6 +632,7 @@ private fun TimelineContent(
                 )
             }
             Composer(
+                onlyAdmins = onlyAdminsPost,
                 onSend = viewModel::send,
                 onSchedule = if (threadRoot == null) {
                     { message, at ->
@@ -685,6 +698,14 @@ private fun TimelineContent(
                 } else {
                     null
                 },
+                sendPackSticker = if (chat.network == NetworkKind.WHATS_APP) {
+                    { file ->
+                        sendPackSticker(app, chat, file, state.replyTo?.eventId)
+                        viewModel.cancelReply()
+                    }
+                } else {
+                    null
+                },
                 recentStickers = if (chat.network == NetworkKind.WHATS_APP) {
                     { sticker ->
                         sendRecentSticker(app, chat, sticker, state.replyTo?.eventId)
@@ -715,10 +736,24 @@ private fun TimelineContent(
             BubbleExtras(chat, state.starred) { event -> profile = Triple(event.senderId, event.senderName, event.senderAvatar) }
         }
         val openPerson = remember { OpenPerson { id, personName, avatar -> profile = Triple(id, personName, avatar) } }
+        // A place or live location opened on the map (its message).
+        var locationFor by remember { mutableStateOf<String?>(null) }
+        locationFor?.let { eventId ->
+            val you = stringResource(R.string.timeline_you)
+            val shared = stringResource(R.string.location_shared)
+            val places = remember(rows, eventId) { mapPlacesFor(rows.flatMap { row -> row.messages }, eventId, you, shared) }
+            if (places.isEmpty()) {
+                LaunchedEffect(Unit) { locationFor = null }
+            } else {
+                LocationViewer(places, eventId, chat.accountId, chat.network, onDismiss = { locationFor = null })
+            }
+        }
+        val openLocation: (TimelineEvent) -> Unit = remember { { event -> event.eventId?.let { locationFor = it } } }
         androidx.compose.runtime.CompositionLocalProvider(
             LocalMatrixLinks provides matrixLinks,
             LocalBubbleExtras provides extras,
             LocalOpenPerson provides openPerson,
+            LocalOpenLocation provides openLocation,
         ) {
             TimelineList(
                 rows,
@@ -754,10 +789,11 @@ private fun TimelineContent(
     }
     forwarding?.let { events ->
         ForwardDialog(
+            events = events,
             onDismiss = { forwarding = null },
-            onForward = { targets, markForwarded ->
+            onForward = { targets, marked ->
                 forwarding = null
-                forwardMessages(app, chat, events, targets, markForwarded)
+                forwardMessages(app, chat, events, targets, marked)
             },
         )
     }
@@ -913,6 +949,7 @@ private fun TimelineList(
             },
         )
     }
+    TranslationSheet()
     infoFor?.let { event ->
         MessageInfoSheet(
             event = event,
@@ -924,6 +961,7 @@ private fun TimelineList(
     }
 
     var highlighted by remember { mutableStateOf<String?>(null) }
+    val app = LocalContext.current.applicationContext as EstuaryApplication
     val scrollToEvent: (String) -> Unit = { eventId ->
         // A photo of a gallery: the gallery.
         val index = newestFirst.indexOfFirst { it.shows(eventId) }
@@ -934,33 +972,71 @@ private fun TimelineList(
                 kotlinx.coroutines.delay(HIGHLIGHT_MS)
                 if (highlighted == eventId) highlighted = null
             }
+        } else {
+            // Not loaded yet (further back): load older messages until it is (below).
+            app.pendingFocus.value = chat to eventId
+        }
+    }
+    // Messages whose quote was tapped, most recent last: the down button goes back to them
+    // (before the newest message), as in WhatsApp.
+    val quoteReturns = remember(chat) { mutableStateListOf<String>() }
+    // A quote: the message it quotes, here or (WhatsApp's "Reply privately") in its group.
+    // [origin]: the message the quote is in.
+    val openQuote: (ReplyPreview, String?) -> Unit = { reply, origin ->
+        val group = reply.fromChat
+        if (group != null && chat.network == NetworkKind.WHATS_APP) {
+            val groupChat = ChatRef(chat.accountId, NetworkKind.WHATS_APP, group.id)
+            app.pendingFocus.value = groupChat to reply.eventId
+            app.requestOpenChat(ChatTarget(groupChat, group.name.orEmpty(), isDirect = false))
+        } else {
+            if (origin != null) {
+                quoteReturns.remove(origin)
+                quoteReturns.add(origin)
+            }
+            scrollToEvent(reply.eventId)
         }
     }
 
     val listContext = LocalContext.current
-    // Opened from a search result: load older messages until it is there, then scroll to it.
-    val app = LocalContext.current.applicationContext as EstuaryApplication
-    val focus by app.pendingFocus.collectAsStateWithLifecycle()
-    LaunchedEffect(focus, rows.size, state.reachedStart, state.paginating) {
-        val (focusChat, eventId) = focus ?: return@LaunchedEffect
-        if (focusChat != chat) return@LaunchedEffect
-        val found = newestFirst.any { it.shows(eventId) }
-        when {
-            found -> {
-                app.pendingFocus.value = null
-                scrollToEvent(eventId)
-            }
-            state.reachedStart -> app.pendingFocus.value = null
-            !state.paginating -> viewModel.loadOlder()
-        }
-    }
-
+    // Opened from a search result (or a quote further back): load older messages until it is
+    // there, then scroll to it.
     // Opening a chat with unread messages: start at the first of them, with the "new messages"
     // divider near the top (Settings › Preferences › Open at first unread message). Older messages
     // load until the divider is there, a few pages at most.
     val jumpToUnread = remember { app.prefs.current.jumpToUnread && threadRoot == null }
     var unreadJumpDone by rememberSaveable(chat.accountId, chat.id) { mutableStateOf(!jumpToUnread) }
     var unreadPages by remember { mutableIntStateOf(0) }
+    val focus by app.pendingFocus.collectAsStateWithLifecycle()
+    // Pages loaded looking for the message to show: a few thousand messages at most, as every
+    // one loaded stays in memory (a message that never turns up would load the whole history).
+    var focusPages by remember { mutableIntStateOf(0) }
+    LaunchedEffect(focus) { focusPages = 0 }
+    LaunchedEffect(focus, rows.size, state.reachedStart, state.paginating) {
+        val (focusChat, eventId) = focus ?: return@LaunchedEffect
+        if (focusChat != chat) return@LaunchedEffect
+        // A message to show wins over the first unread one, also once it has been found.
+        unreadJumpDone = true
+        val found = newestFirst.any { it.shows(eventId) }
+        when {
+            found -> {
+                app.pendingFocus.value = null
+                scrollToEvent(eventId)
+            }
+            state.reachedStart -> {
+                app.pendingFocus.value = null
+                Toast.makeText(listContext, R.string.jump_not_found, Toast.LENGTH_SHORT).show()
+            }
+            focusPages >= MAX_FOCUS_PAGES -> {
+                app.pendingFocus.value = null
+                Toast.makeText(listContext, R.string.jump_too_far, Toast.LENGTH_LONG).show()
+            }
+            !state.paginating -> {
+                focusPages++
+                viewModel.loadOlder()
+            }
+        }
+    }
+
     LaunchedEffect(unreadJumpDone, rows.size, state.reachedStart, state.paginating) {
         if (unreadJumpDone || rows.isEmpty()) return@LaunchedEffect
         // A message to show (a search result, a link) goes first.
@@ -990,6 +1066,70 @@ private fun TimelineList(
         if (fromOthers && listState.firstVisibleItemIndex > 2) newWhileAway++
     }
     LaunchedEffect(awayFromLatest) { if (!awayFromLatest) newWhileAway = 0 }
+
+    // Unread messages (below the "new messages" line) that mention the user or reply to them,
+    // by row key, with the event to show; the down button visits the ones not yet seen first.
+    val unreadMentions = remember(newestFirst) {
+        val marker = newestFirst.indexOfFirst { it is TimelineRow.ReadMarker }
+        if (marker <= 0) {
+            emptyMap()
+        } else {
+            buildMap {
+                for (i in 0 until marker) {
+                    when (val row = newestFirst[i]) {
+                        is TimelineRow.Bubble -> if (row.event.mentionsYou) row.event.eventId?.let { put(row.key, it) }
+                        is TimelineRow.Gallery -> row.events.firstOrNull { it.mentionsYou }?.eventId?.let { put(row.key, it) }
+                        else -> Unit
+                    }
+                }
+            }
+        }
+    }
+    val seenMentions = remember(chat) { mutableStateMapOf<String, Boolean>() }
+    LaunchedEffect(listState, unreadMentions) {
+        if (unreadMentions.isEmpty()) return@LaunchedEffect
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.map { it.key } }.collect { keys ->
+            keys.forEach { key -> if (key is String && key in unreadMentions) seenMentions[key] = true }
+        }
+    }
+    // The next unseen mention below the screen (the nearest first), as (row key, event id).
+    val nextMention by remember(newestFirst, unreadMentions) {
+        derivedStateOf {
+            val below = listState.firstVisibleItemIndex
+            unreadMentions.entries
+                .filter { (key, _) -> seenMentions[key] != true }
+                .mapNotNull { (key, id) -> newestFirst.indexOfFirst { it.key == key }.takeIf { it in 0 until below }?.let { it to id } }
+                .maxByOrNull { it.first }
+                ?.second
+        }
+    }
+    // The down button: back to where a quote was tapped, else the next unread mention, else the
+    // newest message.
+    val jumpDown: () -> Unit = jump@{
+        val below = listState.firstVisibleItemIndex
+        while (quoteReturns.isNotEmpty()) {
+            val origin = quoteReturns.removeAt(quoteReturns.lastIndex)
+            // Still further down (not scrolled past or back to already).
+            if (newestFirst.indexOfFirst { it.shows(origin) } in 0 until below) {
+                scrollToEvent(origin)
+                return@jump
+            }
+        }
+        nextMention?.let { id ->
+            unreadMentions.entries.firstOrNull { it.value == id }?.let { seenMentions[it.key] = true }
+            scrollToEvent(id)
+            return@jump
+        }
+        listScope.launch {
+            // Far up: jump (an animation through hundreds of messages is slow), then settle.
+            if (listState.firstVisibleItemIndex > 30) listState.scrollToItem(0) else listState.animateScrollToItem(0)
+        }
+    }
+    val downGoesTo = when {
+        quoteReturns.isNotEmpty() -> DownTarget.Quote
+        nextMention != null -> DownTarget.Mention
+        else -> DownTarget.Latest
+    }
 
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
@@ -1024,7 +1164,7 @@ private fun TimelineList(
                                 reveal = { reveal.value },
                                 revealWidth = revealWidth,
                                 onReply = viewModel::startReply,
-                                onQuoteClick = scrollToEvent,
+                                onQuoteClick = { reply -> openQuote(reply, row.event.eventId) },
                                 onLongPress = { actionsFor = it },
                                 onToggleReaction = viewModel::toggleReaction,
                                 accountId = chat.accountId,
@@ -1095,22 +1235,29 @@ private fun TimelineList(
                 .align(Alignment.BottomEnd)
                 .padding(remember(padding) { ScaffoldPadding(padding, end = 16.dp, bottom = 12.dp, withTop = false) }),
         ) {
-            JumpToLatestButton(newWhileAway) {
-                listScope.launch {
-                    // Far up: jump (an animation through hundreds of messages is slow), then settle.
-                    if (listState.firstVisibleItemIndex > 30) listState.scrollToItem(0) else listState.animateScrollToItem(0)
-                }
-            }
+            JumpToLatestButton(newWhileAway, downGoesTo, onClick = jumpDown)
         }
     }
 }
 
-/** Back to the newest message; [newCount] messages arrived while the user was scrolled up. */
+/** Opens a message's place or live location on the chat's map (set by the chat screen). */
+internal val LocalOpenLocation = androidx.compose.runtime.staticCompositionLocalOf<((TimelineEvent) -> Unit)?> { null }
+
+/** Where the down button goes next. */
+private enum class DownTarget { Quote, Mention, Latest }
+
+/**
+ * The down button: back to where a quote was tapped, to the next unread mention ("@" on it), or
+ * to the newest message; [newCount] messages arrived while the user was scrolled up.
+ */
 @Composable
-private fun JumpToLatestButton(newCount: Int, onClick: () -> Unit) {
+private fun JumpToLatestButton(newCount: Int, target: DownTarget, onClick: () -> Unit) {
     BadgedBox(
         badge = {
-            if (newCount > 0) Badge { Text(if (newCount > 99) "99+" else newCount.toString()) }
+            when {
+                target == DownTarget.Mention -> Badge { Text("@") }
+                newCount > 0 -> Badge { Text(if (newCount > 99) "99+" else newCount.toString()) }
+            }
         },
     ) {
         SmallFloatingActionButton(
@@ -1118,7 +1265,12 @@ private fun JumpToLatestButton(newCount: Int, onClick: () -> Unit) {
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             contentColor = MaterialTheme.colorScheme.onSurface,
         ) {
-            Icon(Icons.Default.KeyboardArrowDown, stringResource(R.string.timeline_jump_latest))
+            val label = when (target) {
+                DownTarget.Quote -> R.string.timeline_jump_back
+                DownTarget.Mention -> R.string.timeline_jump_mention
+                DownTarget.Latest -> R.string.timeline_jump_latest
+            }
+            Icon(Icons.Default.KeyboardArrowDown, stringResource(label))
         }
     }
 }
@@ -1147,7 +1299,7 @@ private fun MessageBubble(
     reveal: () -> Float,
     revealWidth: Float,
     onReply: (TimelineEvent) -> Unit,
-    onQuoteClick: (String) -> Unit,
+    onQuoteClick: (ReplyPreview) -> Unit,
     onLongPress: (TimelineEvent) -> Unit,
     onToggleReaction: (TimelineEvent, String) -> Unit,
     accountId: String,
@@ -1261,15 +1413,29 @@ private fun MessageBubble(
         ) {
             if (row.showSender) {
                 val bubbleExtras = LocalBubbleExtras.current
-                Text(
-                    event.senderName ?: event.senderId,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = identityColor(event.senderId),
-                    maxLines = 1,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .padding(start = 12.dp, bottom = 2.dp)
                         .clickable(enabled = bubbleExtras != null) { bubbleExtras?.onSender?.invoke(event) },
-                )
+                ) {
+                    Text(
+                        event.senderName ?: event.senderId,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = identityTextColor(event.senderId, MaterialTheme.colorScheme.background),
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    // Their tag in the group (WhatsApp member tags).
+                    event.senderLabel?.let { label ->
+                        MemberTag(
+                            label,
+                            event.senderId,
+                            background = MaterialTheme.colorScheme.background,
+                            modifier = Modifier.padding(start = 6.dp),
+                        )
+                    }
+                }
             }
             val replyGesture = if (!canReply) {
                 Modifier
@@ -1349,13 +1515,13 @@ private fun MessageBubble(
                             }
                             event.inReplyTo?.let { reply ->
                                 val fromChat = reply.fromChat
-                                ReplyQuote(reply, onClick = {
+                                ReplyQuote(reply, bubble = container, onClick = {
                                     if (fromChat != null && matrixLinks != null) {
                                         matrixLinks.open(
                                             MatrixLink.Event(fromChat.id, reply.eventId, listOfNotNull(reply.senderId?.let(::serverOf))),
                                         )
                                     } else {
-                                        onQuoteClick(reply.eventId)
+                                        onQuoteClick(reply)
                                     }
                                 })
                             }
@@ -1372,6 +1538,7 @@ private fun MessageBubble(
                                     onAddPollAnswer = { onAddPollAnswer(event, it) },
                                     onRespondToEvent = { onRespondToEvent(event, it) },
                                     received = !event.isOwn,
+                                    onOpenLocation = LocalOpenLocation.current?.let { open -> { open(event) } },
                                 )
                             }
                             val bubbleExtras = LocalBubbleExtras.current
@@ -1491,9 +1658,10 @@ private fun formatDay(ms: ULong): String =
  * reply's, from another chat, says which and opens it there).
  */
 @Composable
-private fun ReplyQuote(reply: ReplyPreview, onClick: () -> Unit) {
+private fun ReplyQuote(reply: ReplyPreview, bubble: Color, onClick: () -> Unit) {
     val content = LocalContentColor.current
-    val accent = identityColor(reply.senderId.orEmpty())
+    // The quote's own background: the bubble, a little towards its text.
+    val accent = identityTextColor(reply.senderId.orEmpty(), androidx.compose.ui.graphics.lerp(bubble, content, 0.08f))
     val sender = when {
         reply.isOwn -> stringResource(R.string.timeline_you)
         else -> reply.senderName ?: reply.senderId ?: stringResource(R.string.timeline_reply_unknown)
@@ -1535,6 +1703,8 @@ private fun BubbleBody(
     onRespondToEvent: (EventResponse) -> Unit = {},
     /** Someone else's message (its photos and videos may be saved to the gallery). */
     received: Boolean = false,
+    /** A place or live location: opens it on the chat's map. */
+    onOpenLocation: (() -> Unit)? = null,
 ) {
     val body = (content as? EventContent.Message)?.body ?: return
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1580,8 +1750,9 @@ private fun BubbleBody(
             )
         }
         is MessageBody.Media -> MediaContent(body, accountId, onOpenMedia, received)
-        is MessageBody.Location -> LocationContent(body)
+        is MessageBody.Location -> LocationContent(body, onOpenLocation)
         is MessageBody.Contact -> ContactContent(body, accountId)
+        is MessageBody.StickerPack -> StickerPackContent(body, accountId)
         is MessageBody.Poll -> PollContent(body, onVote, onEndPoll, onAddPollAnswer)
         is MessageBody.Event -> EventCard(body.event, accountId, onRespondToEvent)
     }
@@ -1797,6 +1968,9 @@ private fun Composer(
     onSchedule: ((ComposedMessage, Long) -> Unit)? = null,
     /** WhatsApp: makes a sticker of a photo and sends it. */
     makeSticker: ((android.net.Uri) -> Unit)? = null,
+    sendPackSticker: ((java.io.File) -> Unit)? = null,
+    /** Only admins may send messages here (and the user isn't one): only commands run. */
+    onlyAdmins: Boolean = false,
 ) {
     val context = LocalContext.current
     // Settings › Chats › Enter sends.
@@ -2039,6 +2213,9 @@ private fun Composer(
                 }
                 else -> commandScope.launch { if (onCommand(slash.action)) clear() }
             }
+            // Admin-only group: nothing goes out, and the text stays.
+            is Slash.Send if onlyAdmins -> onNotice(context.getString(R.string.composer_only_admins))
+            Slash.None if onlyAdmins -> onNotice(context.getString(R.string.composer_only_admins))
             is Slash.Send -> {
                 // The command goes; what follows is the message.
                 load { removeTextRange(TextRange(0, slash.length.coerceAtMost(annotatedString.text.length))) }
@@ -2058,6 +2235,10 @@ private fun Composer(
     var scheduling by remember { mutableStateOf(false) }
     val schedule: (Long) -> Unit = schedule@{ at ->
         if (text.isBlank() || onSchedule == null) return@schedule
+        if (onlyAdmins) {
+            onNotice(context.getString(R.string.composer_only_admins))
+            return@schedule
+        }
         when (val slash = parseSlash(text.trim(), whatsApp, mentions)) {
             is Slash.Send -> {
                 load { removeTextRange(TextRange(0, slash.length.coerceAtMost(annotatedString.text.length))) }
@@ -2130,7 +2311,9 @@ private fun Composer(
             editing?.let { EditBar(onCancelEdit) }
         }
         Row(verticalAlignment = Alignment.Bottom) {
-            if (editing == null) {
+            if (editing == null && onlyAdmins) {
+                Spacer(Modifier.width(12.dp))
+            } else if (editing == null) {
                 IconButton(onClick = onAttach, modifier = Modifier.size(44.dp)) {
                     Icon(painterResource(R.drawable.ic_attach), stringResource(R.string.composer_attach), tint = colors.onSurfaceVariant)
                 }
@@ -2202,7 +2385,7 @@ private fun Composer(
                             ) {
                                 if (text.isEmpty()) {
                                     Text(
-                                        stringResource(R.string.composer_placeholder),
+                                        stringResource(if (onlyAdmins) R.string.composer_only_admins_hint else R.string.composer_placeholder),
                                         style = MaterialTheme.typography.bodyLarge,
                                         color = colors.onSurfaceVariant,
                                     )
@@ -2213,7 +2396,9 @@ private fun Composer(
                     )
                 }
             }
-            if (text.isNotBlank() || editing != null) {
+            if (onlyAdmins && text.isBlank() && editing == null) {
+                // No voice messages either; the field is for commands.
+            } else if (text.isNotBlank() || editing != null) {
                 // Tap sends; hold to send later.
                 val haptics = LocalHapticFeedback.current
                 val canSchedule = onSchedule != null && editing == null
@@ -2305,6 +2490,7 @@ private fun Composer(
                 // Stays open after sending one, as on WhatsApp.
                 recentStickers = recentStickers,
                 makeSticker = makeSticker,
+                sendPackSticker = sendPackSticker,
                 // Matrix: custom emoji go in the text as ":shortcode:" and are sent as pictures.
                 onCustomEmoji = { image ->
                     val code = shortcodeText(image)
@@ -2500,6 +2686,9 @@ private const val HIGHLIGHT_MS = 1600L
 
 /** At most this many pages of older messages load to reach the first unread one. */
 private const val MAX_UNREAD_PAGES = 8
+
+/** Pages loaded looking for a message to show (30 messages each) before giving up. */
+private const val MAX_FOCUS_PAGES = 100
 
 /**
  * [start], [end], and [top] and [bottom] more than [base]'s top and bottom (its sides are left

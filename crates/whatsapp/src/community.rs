@@ -65,7 +65,9 @@ async fn classic_subgroups(
                 .optional_string("subject")
                 .map(|s| s.into_owned())
                 .unwrap_or_default(),
-            members: None,
+            members: attrs
+                .optional_string("size")
+                .and_then(|size| size.parse().ok()),
             announcements: child.get_optional_child("default_sub_group").is_some(),
         });
     }
@@ -141,6 +143,27 @@ impl CommunityView {
                 }
             }
         };
+        // The listings leave out the size of groups we're not in; one count query fills it in.
+        let mut groups = groups;
+        if groups.iter().any(|g| g.members.is_none_or(|n| n == 0)) {
+            match client
+                .community()
+                .get_subgroup_participant_counts(&self.community)
+                .await
+            {
+                Ok(counts) => {
+                    for group in &mut groups {
+                        if group.members.is_none_or(|n| n == 0)
+                            && let Some((_, count)) =
+                                counts.iter().find(|(jid, _)| jid.to_string() == group.id)
+                        {
+                            group.members = Some(*count);
+                        }
+                    }
+                }
+                Err(e) => tracing::warn!("cannot count a WhatsApp community's group members: {e}"),
+            }
+        }
         let mut children = Vec::with_capacity(groups.len());
         for group in groups {
             let id = group.id.clone();

@@ -19,20 +19,6 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
-        // Kotlin half of the rustls-platform-verifier crate (TLS verification against Android's
-        // trust store), published by the rustls project. Restricted to its group only.
-        exclusiveContent {
-            forRepository {
-                maven {
-                    name = "rustlsPlatformVerifier"
-                    url = uri(
-                        "https://github.com/rustls/rustls-platform-verifier/raw/maven-archive/" +
-                            "android-release-support/maven/",
-                    )
-                }
-            }
-            filter { includeGroup("org.rustls") }
-        }
         // LiveKit's Android SDK (calls) uses its maintainer's build of Twilio's audioswitch
         // (Apache-2.0), published only on JitPack. Restricted to that group only.
         exclusiveContent {

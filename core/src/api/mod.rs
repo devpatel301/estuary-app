@@ -16,6 +16,7 @@ pub(crate) mod references_extra;
 mod remote;
 mod security;
 mod space;
+mod storage;
 mod task;
 mod timeline;
 pub mod types;
@@ -34,8 +35,8 @@ use futures_util::StreamExt;
 use tokio::{sync::OnceCell, time::MissedTickBehavior};
 
 use self::types::{
-    Account, AccountsListener, ChatRef, ChatSummary, ChatTypingListener, DirectoryPage,
-    InboxListener, InboxQuery,
+    Account, AccountsListener, ChatList, ChatRef, ImportedStickerPack, ChatSummary, ChatTypingListener, DirectoryPage,
+    HistoryShare, InboxListener, InboxQuery,
     MessageSearchPage, NewRoom, PersonResult, QrMatrix, SpaceListListener, WhatsAppLinkListener,
 };
 pub use estuary_base::api::OAuthClientConfig;
@@ -305,7 +306,7 @@ impl EstuaryCore {
         let shared = self.shared.clone();
         runtime::run(async move {
             let network = shared.accounts.get(&chat.account_id)?;
-            Ok(ChatTimeline::new(network.open_timeline(&chat.id).await?))
+            Ok(ChatTimeline::new(network.open_timeline(&chat.id).await?, &chat))
         })
         .await
     }
@@ -321,6 +322,7 @@ impl EstuaryCore {
             let network = shared.accounts.get(&chat.account_id)?;
             Ok(ChatTimeline::new(
                 network.open_thread(&chat.id, &root_event_id).await?,
+                &chat,
             ))
         })
         .await
@@ -361,6 +363,123 @@ impl EstuaryCore {
                 .accounts
                 .get(&chat.account_id)?
                 .set_favourite(&chat.id, favourite)
+                .await
+        })
+        .await
+    }
+
+    /// All accounts' chat lists (WhatsApp custom lists), each account's in its order. An account
+    /// that can't read its lists right now is left out.
+    pub async fn chat_lists(&self) -> Result<Vec<ChatList>, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            let mut all = Vec::new();
+            for network in shared.accounts.list() {
+                match network.chat_lists().await {
+                    Ok(lists) => all.extend(lists),
+                    Err(e) => tracing::warn!("cannot read chat lists: {e}"),
+                }
+            }
+            Ok(all)
+        })
+        .await
+    }
+
+    /// Makes a new chat list on an account, with `chat_ids` in it; returns the list.
+    pub async fn create_chat_list(
+        &self,
+        account_id: String,
+        name: String,
+        chat_ids: Vec<String>,
+    ) -> Result<ChatList, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            let network = shared.accounts.get(&account_id)?;
+            let name = name.trim().to_owned();
+            if name.is_empty() {
+                return Err(CoreError::invalid_argument("the list needs a name"));
+            }
+            let id = network.create_chat_list(&name).await?;
+            for chat in &chat_ids {
+                network.set_in_chat_list(&id, chat, true).await?;
+            }
+            Ok(ChatList {
+                account_id,
+                id,
+                name,
+                chat_ids,
+            })
+        })
+        .await
+    }
+
+    /// Fetches the sticker pack a link leads to (WhatsApp: `https://wa.me/stickerpack/<id>`) with
+    /// an account of that network, into the folder `dir`.
+    pub async fn import_sticker_pack(
+        &self,
+        account_id: String,
+        link: String,
+        dir: String,
+    ) -> Result<ImportedStickerPack, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&account_id)?
+                .import_sticker_pack(&link, &dir)
+                .await
+        })
+        .await
+    }
+
+    /// Renames a chat list.
+    pub async fn rename_chat_list(
+        &self,
+        account_id: String,
+        list_id: String,
+        name: String,
+    ) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            let name = name.trim().to_owned();
+            if name.is_empty() {
+                return Err(CoreError::invalid_argument("the list needs a name"));
+            }
+            shared
+                .accounts
+                .get(&account_id)?
+                .rename_chat_list(&list_id, &name)
+                .await
+        })
+        .await
+    }
+
+    /// Deletes a chat list; its chats stay.
+    pub async fn delete_chat_list(&self, account_id: String, list_id: String) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&account_id)?
+                .delete_chat_list(&list_id)
+                .await
+        })
+        .await
+    }
+
+    /// Puts a chat in one of its account's chat lists, or takes it out.
+    pub async fn set_in_chat_list(
+        &self,
+        chat: ChatRef,
+        list_id: String,
+        member: bool,
+    ) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&chat.account_id)?
+                .set_in_chat_list(&list_id, &chat.id, member)
                 .await
         })
         .await
@@ -579,6 +698,7 @@ impl EstuaryCore {
                 .load_media(&source)
                 .await?;
             write_file(&dir, &path, &bytes).await?;
+            storage::note_download(&dir, &account_id, &source).await;
             Ok(path.to_string_lossy().into_owned())
         })
         .await
@@ -1180,6 +1300,140 @@ impl EstuaryCore {
         }))
     }
 
+    /// Tells `listener` about every message deleted for everyone, in every account (also accounts
+    /// added later), so notifications showing them can drop them.
+    pub fn subscribe_removed(
+        &self,
+        listener: Arc<dyn types::RemovedMessageListener>,
+    ) -> Arc<TaskHandle> {
+        let registry = self.shared.accounts.clone();
+        TaskHandle::new(runtime::handle().spawn(async move {
+            let mut list = registry.subscribe();
+            loop {
+                let networks = list.borrow_and_update().clone();
+                let mut removed = futures_util::stream::select_all(
+                    networks.iter().map(|n| n.removed_messages()),
+                );
+                loop {
+                    tokio::select! {
+                        changed = list.changed() => {
+                            if changed.is_err() { return; }
+                            break;
+                        }
+                        Some(message) = removed.next() => listener.on_removed(message),
+                    }
+                }
+            }
+        }))
+    }
+
+    /// Tells `listener` which chats each account's network has locked (WhatsApp's chat lock),
+    /// for Estuary's locked chats to follow, now and whenever that changes.
+    pub fn subscribe_locked_chats(
+        &self,
+        listener: Arc<dyn types::LockedChatsListener>,
+    ) -> Arc<TaskHandle> {
+        let registry = self.shared.accounts.clone();
+        TaskHandle::new(runtime::handle().spawn(async move {
+            let mut list = registry.subscribe();
+            loop {
+                let networks = list.borrow_and_update().clone();
+                let mut locked = futures_util::stream::select_all(networks.iter().map(|n| {
+                    let account = n.id().to_string();
+                    n.locked_chats().map(move |chats| (account.clone(), chats))
+                }));
+                loop {
+                    tokio::select! {
+                        changed = list.changed() => {
+                            if changed.is_err() { return; }
+                            break;
+                        }
+                        Some((account, chats)) = locked.next() => listener.on_locked(account, chats),
+                    }
+                }
+            }
+        }))
+    }
+
+    /// Adds people to a group and shares its recent messages with them (WhatsApp's history
+    /// sharing); where that isn't possible, only adds them. Says what became of the messages.
+    pub async fn invite_sharing_history(
+        &self,
+        chat: ChatRef,
+        user_ids: Vec<String>,
+    ) -> Result<HistoryShare, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&chat.account_id)?
+                .invite_sharing_history(&chat.id, user_ids)
+                .await
+        })
+        .await
+    }
+
+    /// Has account `account_id`'s server push to this device at `target` (`None`: stop), in place
+    /// of earlier registrations of `app_ids`. Only Matrix accounts have push; others ignore it.
+    pub async fn set_push(
+        &self,
+        account_id: String,
+        target: Option<types::PushTarget>,
+        app_ids: Vec<String>,
+    ) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&account_id)?
+                .set_push(target, app_ids)
+                .await
+        })
+        .await
+    }
+
+    /// Sets the user's own tag in a group (WhatsApp member tags); empty removes it.
+    pub async fn set_member_label(&self, chat: ChatRef, label: String) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&chat.account_id)?
+                .set_member_label(&chat.id, &label)
+                .await
+        })
+        .await
+    }
+
+    /// Locks or unlocks the chat on its network too, where the network has a chat lock.
+    pub async fn set_chat_locked(&self, chat: ChatRef, locked: bool) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&chat.account_id)?
+                .set_chat_locked(&chat.id, locked)
+                .await
+        })
+        .await
+    }
+
+    /// Copies the core's data (accounts, keys, chats) into `dest_dir`, a folder that must not
+    /// exist yet, consistently while everything keeps running: for the app's backup file. Logs
+    /// are left out. Returns the bytes written. The copy is as sensitive as the data: delete it
+    /// once it's packed.
+    pub async fn snapshot_data(&self, dest_dir: String) -> Result<u64, CoreError> {
+        let data_dir = self.shared.data_dir.clone();
+        runtime::run(async move {
+            tokio::task::spawn_blocking(move || {
+                crate::backup::snapshot(&data_dir, std::path::Path::new(&dest_dir))
+            })
+            .await
+            .map_err(|e| CoreError::storage(format!("the copy failed: {e}")))?
+        })
+        .await
+    }
+
     /// The device switched networks (or came back online): reconnect every account now.
     pub async fn reconnect(&self) -> Result<(), CoreError> {
         let shared = self.shared.clone();
@@ -1397,13 +1651,21 @@ async fn write_file(
     tokio::fs::rename(&tmp, path).await.map_err(storage)
 }
 
-/// Deletes cached files nobody opened for a month.
+/// Deletes cached files nobody opened for a month, and copies of sent files (`outgoing`, made
+/// by the app to send them) after a week: a send that failed that long ago isn't retried.
 async fn prune_cache(dir: PathBuf) {
     const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+    const MAX_OUTGOING_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+    let outgoing = dir.join("outgoing");
     let mut stack = vec![dir];
     while let Some(dir) = stack.pop() {
         let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
             continue;
+        };
+        let (max_age, used) = if dir == outgoing {
+            (MAX_OUTGOING_AGE, false)
+        } else {
+            (MAX_AGE, true)
         };
         while let Ok(Some(entry)) = entries.next_entry().await {
             let Ok(meta) = entry.metadata().await else {
@@ -1411,12 +1673,11 @@ async fn prune_cache(dir: PathBuf) {
             };
             if meta.is_dir() {
                 stack.push(entry.path());
-            } else if meta
-                .accessed()
-                .or_else(|_| meta.modified())
+            } else if (if used { meta.accessed().or_else(|_| meta.modified()) } else { meta.modified() })
                 .ok()
                 .and_then(|t| t.elapsed().ok())
-                .is_some_and(|age| age > MAX_AGE)
+                .is_some_and(|age| age > max_age)
+                && entry.file_name() != storage::INDEX
             {
                 let _ = tokio::fs::remove_file(entry.path()).await;
             }

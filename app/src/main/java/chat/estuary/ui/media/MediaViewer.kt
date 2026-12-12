@@ -74,7 +74,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
 import chat.estuary.EstuaryApplication
@@ -449,7 +448,7 @@ fun AvatarViewer(accountId: String, avatarUrl: String, name: String, small: File
 @Composable
 private fun VideoPlayer(file: File, loop: Boolean = false, onControls: (Boolean) -> Unit = {}, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val player = remember { ExoPlayer.Builder(context).build() }
+    val player = remember { chat.estuary.media.Players.exoPlayer(context) }
     val controls by rememberUpdatedState(onControls)
     DisposableEffect(file) {
         player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))

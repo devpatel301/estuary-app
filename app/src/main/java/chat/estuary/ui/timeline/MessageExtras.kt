@@ -2,6 +2,7 @@ package chat.estuary.ui.timeline
 
 import chat.estuary.ui.common.AppPopup
 import chat.estuary.ui.common.SheetDialog
+import chat.estuary.ui.common.mediaLabel
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -29,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
@@ -476,7 +479,44 @@ private fun MentionRow(member: Member, detail: String, accountId: String, enable
 
 /** The top bar while messages are selected. */
 @Composable
-fun SelectionBar(count: Int, canDelete: Boolean, onClose: () -> Unit, onCopy: () -> Unit, onForward: () -> Unit, onDelete: () -> Unit) {
+fun SelectionBar(
+    count: Int,
+    /** Every selected message can be deleted for everyone. */
+    canDelete: Boolean,
+    onClose: () -> Unit,
+    onCopy: () -> Unit,
+    onForward: () -> Unit,
+    onDelete: (forEveryone: Boolean) -> Unit,
+    /** All selected messages are starred: the star button unstars them. */
+    allStarred: Boolean = false,
+    onStar: (() -> Unit)? = null,
+) {
+    var choosing by remember { mutableStateOf(false) }
+    if (choosing) {
+        SheetDialog(
+            onDismissRequest = { choosing = false },
+            title = { Text(pluralStringResource(R.plurals.selection_delete_title, count, count)) },
+            text = {
+                Text(
+                    stringResource(if (canDelete) R.string.selection_delete_text else R.string.selection_delete_text_mine),
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    choosing = false
+                    onDelete(false)
+                }) { Text(stringResource(R.string.message_delete_for_me)) }
+            },
+            confirmButton = {
+                if (canDelete) {
+                    TextButton(onClick = {
+                        choosing = false
+                        onDelete(true)
+                    }) { Text(stringResource(R.string.selection_delete_everyone), color = MaterialTheme.colorScheme.error) }
+                }
+            },
+        )
+    }
     Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -490,9 +530,12 @@ fun SelectionBar(count: Int, canDelete: Boolean, onClose: () -> Unit, onCopy: ()
             )
             IconButton(onClick = onCopy) { Icon(painterResource(R.drawable.ic_copy), stringResource(R.string.message_copy)) }
             IconButton(onClick = onForward) { Icon(painterResource(R.drawable.ic_forward), stringResource(R.string.message_forward)) }
-            if (canDelete) {
-                IconButton(onClick = onDelete) { Icon(Icons.Default.Delete, stringResource(R.string.message_delete)) }
+            if (onStar != null) {
+                IconButton(onClick = onStar) {
+                    Icon(Icons.Default.Star, stringResource(if (allStarred) R.string.message_unstar else R.string.message_star))
+                }
             }
+            IconButton(onClick = { choosing = true }) { Icon(Icons.Default.Delete, stringResource(R.string.message_delete)) }
         }
     }
 }
@@ -505,13 +548,27 @@ fun copyMessages(context: Context, events: List<TimelineEvent>) {
 }
 
 /**
- * Pick chats (any account) to forward to, and whether the copies say "Forwarded" (the last
- * choice is remembered in the `markForwarded` preference).
+ * Pick chats (any account) to forward [events] to, and which copies say "Forwarded": other
+ * people's messages by default (the last choice is remembered in the `markForwarded`
+ * preference), not your own; with several messages, each can be chosen.
  */
 @Composable
-fun ForwardDialog(onDismiss: () -> Unit, onForward: (targets: List<ChatSummary>, markForwarded: Boolean) -> Unit) {
+fun ForwardDialog(
+    events: List<TimelineEvent>,
+    onDismiss: () -> Unit,
+    onForward: (targets: List<ChatSummary>, marked: List<Boolean>) -> Unit,
+) {
     val app = LocalContext.current.applicationContext as EstuaryApplication
-    var markForwarded by remember { mutableStateOf(app.prefs.current.markForwarded) }
+    val resources = LocalContext.current.resources
+    val fromOthers = remember(events) { events.any { !it.isOwn } }
+    // Switched on, it marks other people's messages; with only your own, those.
+    fun defaults(on: Boolean) = events.map { on && (!it.isOwn || !fromOthers) }
+    val marked = remember(events) {
+        androidx.compose.runtime.mutableStateListOf<Boolean>().apply {
+            addAll(defaults(fromOthers && app.prefs.current.markForwarded))
+        }
+    }
+    var choosing by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     val chosen = remember { androidx.compose.runtime.mutableStateListOf<ChatSummary>() }
     val chatsFlow = remember(query) {
@@ -531,7 +588,7 @@ fun ForwardDialog(onDismiss: () -> Unit, onForward: (targets: List<ChatSummary>,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                 )
-                LazyColumn(Modifier.heightIn(max = 400.dp)) {
+                LazyColumn(Modifier.heightIn(max = if (choosing) 220.dp else 400.dp)) {
                     items(page?.chats.orEmpty().filter { it.invite == null }, key = { "${it.chat.accountId}/${it.chat.id}" }) { chat ->
                         val selected = chosen.any { it.chat == chat.chat }
                         Row(
@@ -562,7 +619,10 @@ fun ForwardDialog(onDismiss: () -> Unit, onForward: (targets: List<ChatSummary>,
                         .fillMaxWidth()
                         .padding(top = 8.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .clickable { markForwarded = !markForwarded }
+                        .clickable {
+                            val on = !marked.any { it }
+                            defaults(on).forEachIndexed { i, mark -> marked[i] = mark }
+                        }
                         .padding(vertical = 4.dp),
                 ) {
                     Text(
@@ -570,17 +630,69 @@ fun ForwardDialog(onDismiss: () -> Unit, onForward: (targets: List<ChatSummary>,
                         style = MaterialTheme.typography.bodyLarge,
                         modifier = Modifier.weight(1f),
                     )
-                    Switch(checked = markForwarded, onCheckedChange = { markForwarded = it })
+                    Switch(
+                        checked = marked.any { it },
+                        onCheckedChange = { on -> defaults(on).forEachIndexed { i, mark -> marked[i] = mark } },
+                    )
+                }
+                if (events.size > 1) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            stringResource(R.string.forward_marked_count, marked.count { it }, events.size),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { choosing = !choosing }) {
+                            Text(stringResource(if (choosing) R.string.forward_choose_hide else R.string.forward_choose))
+                        }
+                    }
+                    if (choosing) {
+                        LazyColumn(Modifier.heightIn(max = 220.dp)) {
+                            itemsIndexed(events) { i, event ->
+                                val body = (event.content as? EventContent.Message)?.body
+                                val preview = event.plainText()
+                                    ?: (body as? MessageBody.Media)?.let { resources.mediaLabel(it.kind) }
+                                    ?: ""
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { marked[i] = !marked[i] }
+                                        .padding(vertical = 2.dp),
+                                ) {
+                                    Checkbox(checked = marked[i], onCheckedChange = null)
+                                    Column(Modifier.weight(1f)) {
+                                        val sender = if (event.isOwn) stringResource(R.string.timeline_you) else event.senderName
+                                        if (!sender.isNullOrBlank()) {
+                                            Text(
+                                                sender,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Text(preview, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 Row(horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
                     TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
                     FilledIconButton(
                         onClick = {
-                            // Remembered for next time.
-                            if (app.prefs.current.markForwarded != markForwarded) {
-                                app.prefs.update { it.copy(markForwarded = markForwarded) }
+                            // Remembered for next time: whether other people's messages were marked.
+                            if (fromOthers) {
+                                val others = events.indices.any { marked[it] && !events[it].isOwn }
+                                if (app.prefs.current.markForwarded != others) {
+                                    app.prefs.update { it.copy(markForwarded = others) }
+                                }
                             }
-                            onForward(chosen.toList(), markForwarded)
+                            onForward(chosen.toList(), marked.toList())
                         },
                         enabled = chosen.isNotEmpty(),
                     ) {
@@ -595,15 +707,15 @@ fun ForwardDialog(onDismiss: () -> Unit, onForward: (targets: List<ChatSummary>,
 /**
  * Forwards [events] from [from] to [targets], in the app's scope: texts as new messages (with
  * their formatting), files downloaded and sent again (so it works across accounts and networks).
- * Polls and other kinds are skipped. [markForwarded]: the copies say "Forwarded" (on Matrix also
- * where they came from, when the original is a Matrix message).
+ * Polls and other kinds are skipped. [marked] (one per event): that copy says "Forwarded" (on
+ * Matrix also where it came from, when the original is a Matrix message).
  */
 fun forwardMessages(
     app: EstuaryApplication,
     from: ChatRef,
     events: List<TimelineEvent>,
     targets: List<ChatSummary>,
-    markForwarded: Boolean,
+    marked: List<Boolean>,
 ) {
     app.appScope.launch {
         val core = app.core.get()
@@ -615,7 +727,8 @@ fun forwardMessages(
                 continue
             }
             try {
-                for (event in events) {
+                for ((i, event) in events.withIndex()) {
+                    val markForwarded = marked.getOrElse(i) { false }
                     val source = event.eventId?.let { ForwardSource(chat = from, eventId = it) }
                     when (val body = (event.content as? EventContent.Message)?.body) {
                         is MessageBody.Text -> timeline.forwardText(body.text, body.html, markForwarded, source)

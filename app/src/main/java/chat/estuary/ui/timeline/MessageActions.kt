@@ -117,6 +117,8 @@ fun MessageActionsSheet(
     var confirmDelete by remember { mutableStateOf(false) }
     val sent = event.eventId != null
     val text = event.plainText()
+    // Android's translation, or an app that translates (see Translation).
+    val canTranslate = remember { Translation.available(context) }
     // Matrix messages have links (matrix.to permalinks) to share.
     val linkChat = LocalBubbleExtras.current?.chat?.takeIf { it.network == NetworkKind.MATRIX }
     val editable = event.canEdit && sent && (event.content as? EventContent.Message)?.body.let {
@@ -172,6 +174,13 @@ fun MessageActionsSheet(
                     context.getSystemService(ClipboardManager::class.java)
                         ?.setPrimaryClip(ClipData.newPlainText(context.getString(R.string.message_copy), text))
                     Toast.makeText(context, R.string.message_copied, Toast.LENGTH_SHORT).show()
+                    onDismiss()
+                }
+            }
+            if (text != null && canTranslate) {
+                Option(stringResource(R.string.message_translate), { Icon(painterResource(R.drawable.ic_translate), null) }) {
+                    val app = context.applicationContext as EstuaryApplication
+                    Translation.translate(app, app.appScope, text)
                     onDismiss()
                 }
             }

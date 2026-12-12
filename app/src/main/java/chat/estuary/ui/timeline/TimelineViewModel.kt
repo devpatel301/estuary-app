@@ -10,6 +10,7 @@ import chat.estuary.core.typingFlow
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import chat.estuary.core.ChatRef
+import chat.estuary.core.NetworkKind
 import chat.estuary.core.ChatTimeline
 import chat.estuary.core.CoreException
 import chat.estuary.core.CoreHolder
@@ -151,6 +152,20 @@ class TimelineViewModel(
     }
         .catch { emit(null) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /**
+     * A WhatsApp group where only admins may send messages and the user isn't one: the composer
+     * says so and only runs commands. Read once when the chat opens.
+     */
+    val onlyAdminsPost: StateFlow<Boolean> = flow {
+        if (chat.network != NetworkKind.WHATS_APP || isDirect || threadRoot != null) {
+            emit(false)
+        } else {
+            emit(!holder.get().chatDetails(chat).can.send)
+        }
+    }
+        .catch { emit(false) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     /** Names of the others typing; followed only while the chat is on screen. */
     val typing: StateFlow<List<String>> = flow { emitAll(opened.await().typingFlow()) }
@@ -504,10 +519,19 @@ class TimelineViewModel(
         return _state.value.rows.orEmpty().flatMap { it.messages }.filter { it.eventId in ids }
     }
 
-    fun deleteSelected() {
-        val events = selectedEvents().filter { it.canDelete }
+    /** Deletes the selected messages for everyone (those that can be), or for the user only. */
+    fun deleteSelected(forEveryone: Boolean) {
+        val events = selectedEvents()
         clearSelection()
-        events.forEach(::delete)
+        if (forEveryone) events.filter { it.canDelete }.forEach(::delete) else events.forEach(::deleteForMe)
+    }
+
+    /** Stars the selected messages, or unstars them all if they all are. */
+    fun starSelected(chatName: String) {
+        val events = selectedEvents().filter { it.eventId != null && it.content is EventContent.Message }
+        clearSelection()
+        val allStarred = events.all { it.eventId in _state.value.starred }
+        events.filter { (it.eventId in _state.value.starred) == allStarred }.forEach { star(it, chatName) }
     }
 
     fun startEdit(event: TimelineEvent) {

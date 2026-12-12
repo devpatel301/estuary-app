@@ -7,7 +7,7 @@ use matrix_sdk::ruma::{
     EventId, MilliSecondsSinceUnixEpoch, OwnedUserId, UserId,
     events::{Mentions, room::message::RoomMessageEventContent},
 };
-use matrix_sdk_ui::timeline::Timeline;
+use matrix_sdk_ui::timeline::{Timeline, TimelineDetails};
 use serde_json::{Map, Value};
 
 use super::{convert, forward};
@@ -133,11 +133,20 @@ pub(super) async fn message_info(
                 .flatten()
         })
         .map(convert::millis);
+    // Readable thanks to keys someone shared on inviting the user (MSC4268).
+    let history_shared_by = event.forwarder().map(|user| {
+        let name = match event.forwarder_profile() {
+            Some(TimelineDetails::Ready(profile)) => profile.display_name.clone(),
+            _ => None,
+        };
+        name.unwrap_or_else(|| user.to_string())
+    });
     Ok(MessageInfo {
         sent_ms: convert::millis(event.timestamp()),
         edited_ms,
         read_by,
         delivered_to: Vec::new(),
         tracks_delivery: false,
+        history_shared_by,
     })
 }

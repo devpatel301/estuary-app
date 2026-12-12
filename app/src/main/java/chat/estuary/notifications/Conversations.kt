@@ -32,6 +32,15 @@ data class ChatTarget(val chat: ChatRef, val name: String, val isDirect: Boolean
     /** Shortcut id, locus id and notification tag of the conversation. */
     val key: String get() = "${chat.accountId}/${chat.id}"
 
+    /** The same as [writeTo], for a notification's extras. */
+    fun toBundle(): android.os.Bundle = android.os.Bundle().apply {
+        putString(EXTRA_ACCOUNT, chat.accountId)
+        putString(EXTRA_NETWORK, chat.network.name)
+        putString(EXTRA_CHAT, chat.id)
+        putString(EXTRA_NAME, name)
+        putBoolean(EXTRA_DIRECT, isDirect)
+    }
+
     fun writeTo(intent: Intent): Intent = intent
         .putExtra(EXTRA_ACCOUNT, chat.accountId)
         .putExtra(EXTRA_NETWORK, chat.network.name)
@@ -48,6 +57,21 @@ data class ChatTarget(val chat: ChatRef, val name: String, val isDirect: Boolean
         private const val EXTRA_CHAT = "chat.estuary.extra.CHAT_ID"
         private const val EXTRA_NAME = "chat.estuary.extra.CHAT_NAME"
         private const val EXTRA_DIRECT = "chat.estuary.extra.IS_DIRECT"
+
+        /** From a notification's extras ([toBundle]); `null` for other notifications. */
+        fun from(extras: android.os.Bundle?): ChatTarget? {
+            if (extras == null) return null
+            val account = extras.getString(EXTRA_ACCOUNT) ?: return null
+            val chat = extras.getString(EXTRA_CHAT) ?: return null
+            val network = extras.getString(EXTRA_NETWORK)
+                ?.let { name -> NetworkKind.entries.firstOrNull { it.name == name } }
+                ?: return null
+            return ChatTarget(
+                chat = ChatRef(account, network, chat),
+                name = extras.getString(EXTRA_NAME).orEmpty(),
+                isDirect = extras.getBoolean(EXTRA_DIRECT),
+            )
+        }
 
         fun from(intent: Intent?, action: String = ACTION_OPEN_CHAT): ChatTarget? {
             if (intent?.action != action) return null

@@ -52,6 +52,8 @@ fun ComposerEmojiPanel(
     recentStickers: SendRecentSticker? = null,
     /** WhatsApp: makes a sticker of a photo and sends it. */
     makeSticker: ((android.net.Uri) -> Unit)? = null,
+    /** WhatsApp: sends a sticker of a pack the user added. */
+    sendPackSticker: ((java.io.File) -> Unit)? = null,
     /** Matrix: adds a custom emoji of the packs to the message (the Custom tab; CustomEmoji.kt). */
     onCustomEmoji: ((PackImage) -> Unit)? = null,
     /** The search box has focus (the keyboard is up for it): the panel shrinks above it. */
@@ -72,7 +74,7 @@ fun ComposerEmojiPanel(
             } else if (tab == 1 && stickers != null) {
                 StickerGrid(accountId, stickers, onSticker)
             } else if (tab == 1 && recentStickers != null) {
-                RecentStickerGrid(accountId, recentStickers, makeSticker)
+                RecentStickerGrid(accountId, recentStickers, makeSticker, sendPackSticker)
             } else {
                 // While searching, the results get the room the category icons took.
                 EmojiGrid(onPick = onEmoji, query = query, showSections = !searching)

@@ -26,6 +26,8 @@ data class Playback(
     val playing: Boolean = false,
     val positionMs: Long = 0,
     val durationMs: Long = 0,
+    /** How fast voice notes and audio play: one of [VoicePlayer.SPEEDS]. */
+    val speed: Float = 1f,
 )
 
 /**
@@ -37,7 +39,11 @@ class VoicePlayer(private val context: Context) {
     private val scope = MainScope()
     private var controller: MediaController? = null
 
-    private val _state = MutableStateFlow(Playback())
+    /** The chosen speed, kept across items and restarts (like WhatsApp's 1×/1.5×/2× button). */
+    private val stored = context.getSharedPreferences("voice_player", Context.MODE_PRIVATE)
+    private var speed = stored.getFloat("speed", 1f).takeIf { it in SPEEDS } ?: 1f
+
+    private val _state = MutableStateFlow(Playback(speed = speed))
     val state: StateFlow<Playback> = _state.asStateFlow()
 
     /** Plays [file] as [id], or pauses / resumes it if it is the current one. */
@@ -76,6 +82,14 @@ class VoicePlayer(private val context: Context) {
         publish()
     }
 
+    /** Goes to the next of [SPEEDS] (after the last, back to the first). */
+    fun nextSpeed() {
+        speed = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.size]
+        stored.edit().putFloat("speed", speed).apply()
+        controller?.setPlaybackSpeed(speed)
+        publish()
+    }
+
     private suspend fun controller(): MediaController {
         controller?.let { return it }
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
@@ -96,6 +110,7 @@ class VoicePlayer(private val context: Context) {
             override fun onEvents(player: Player, events: Player.Events) = publish()
         })
         controller = built
+        built.setPlaybackSpeed(speed)
         // Progress while playing.
         scope.launch {
             while (true) {
@@ -113,6 +128,11 @@ class VoicePlayer(private val context: Context) {
             playing = player.isPlaying,
             positionMs = player.currentPosition.coerceAtLeast(0),
             durationMs = player.duration.coerceAtLeast(0),
+            speed = speed,
         )
+    }
+
+    companion object {
+        val SPEEDS = listOf(1f, 1.5f, 2f)
     }
 }

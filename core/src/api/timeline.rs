@@ -19,11 +19,16 @@ const PAGINATION_EVENTS: u16 = 30;
 pub struct ChatTimeline {
     /// Also used by the API's other modules (e.g. `chat_info`).
     pub(super) inner: Arc<dyn NetworkTimeline>,
+    /// `(account, chat)`: the chat its files are noted under (see `storage`).
+    chat: (String, String),
 }
 
 impl ChatTimeline {
-    pub(crate) fn new(inner: Arc<dyn NetworkTimeline>) -> Arc<Self> {
-        Arc::new(Self { inner })
+    pub(crate) fn new(inner: Arc<dyn NetworkTimeline>, chat: &super::types::ChatRef) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            chat: (chat.account_id.clone(), chat.id.clone()),
+        })
     }
 }
 
@@ -32,9 +37,11 @@ impl ChatTimeline {
     /// Streams the items: first a `Reset` with the current items, then incremental diffs.
     pub fn subscribe(&self, listener: Arc<dyn TimelineListener>) -> Arc<TaskHandle> {
         let inner = self.inner.clone();
+        let (account, chat) = self.chat.clone();
         TaskHandle::new(runtime::handle().spawn(async move {
             let mut updates = inner.subscribe().await;
             while let Some(diffs) = updates.next().await {
+                super::storage::note_media(&account, &chat, &diffs);
                 listener.on_diffs(diffs);
             }
         }))

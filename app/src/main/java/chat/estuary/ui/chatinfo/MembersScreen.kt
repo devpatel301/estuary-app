@@ -1,5 +1,6 @@
 package chat.estuary.ui.chatinfo
 
+import chat.estuary.ui.common.MemberTag
 import chat.estuary.ui.common.SheetDialog
 import chat.estuary.ui.common.AppPopup
 import androidx.compose.foundation.clickable
@@ -117,7 +118,17 @@ fun MembersScreen(chat: ChatRef, onBack: () -> Unit, onInvite: () -> Unit, modif
     }
     val member = selected
     if (member != null && details != null) {
-        MemberSheet(member, details, chat, onDismiss = { selected = null }) { action ->
+        val saved = stringResource(R.string.ci_member_tag_saved)
+        MemberSheet(
+            member,
+            details,
+            chat,
+            onDismiss = { selected = null },
+            onSetLabel = { label ->
+                selected = null
+                viewModel.setOwnLabel(label, saved)
+            },
+        ) { action ->
             selected = null
             viewModel.member(member.userId, action)
         }
@@ -134,7 +145,13 @@ fun MemberRow(member: ChatMember, chat: ChatRef, onClick: () -> Unit) {
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(member.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
-            Text(member.userId, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            val id = shownId(member, chat.network)
+            if (member.label != null || id != null) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
+                    member.label?.let { MemberTag(it, member.userId, Modifier.padding(end = 6.dp)) }
+                    id?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1) }
+                }
+            }
         }
         roleLabel(member.role, chat.network)?.let {
             Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
@@ -142,6 +159,55 @@ fun MemberRow(member: ChatMember, chat: ChatRef, onClick: () -> Unit) {
             }
         }
     }
+}
+
+/** Sets or removes the user's tag in the group (WhatsApp keeps them to 30 characters). */
+@Composable
+private fun MemberTagDialog(current: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    var text by remember { mutableStateOf(current) }
+    SheetDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.ci_member_tag)) },
+        text = {
+            Column {
+                Text(stringResource(R.string.ci_member_tag_hint))
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it.take(MAX_MEMBER_TAG) },
+                    singleLine = true,
+                    supportingText = { Text("${text.length}/$MAX_MEMBER_TAG") },
+                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                )
+            }
+        },
+        dismissButton = if (current.isNotEmpty()) {
+            { TextButton(onClick = { onSave("") }) { Text(stringResource(R.string.ci_member_tag_remove)) } }
+        } else {
+            null
+        },
+        confirmButton = {
+            TextButton(enabled = text.isNotBlank() && text.trim() != current, onClick = { onSave(text.trim()) }) {
+                Text(stringResource(R.string.ci_member_tag_save))
+            }
+        },
+    )
+}
+
+private const val MAX_MEMBER_TAG = 30
+
+/**
+ * The line under a member's name: their Matrix ID; on WhatsApp only a phone number, and only
+ * when the name isn't already that number (WhatsApp IDs and the anonymous `@lid` ones mean
+ * nothing to people).
+ */
+private fun shownId(member: ChatMember, network: NetworkKind): String? {
+    if (network != NetworkKind.WHATS_APP) return member.userId
+    // A member known by their anonymous id (`@lid`) has their number as their picture's id.
+    val jid = listOfNotNull(member.userId, member.avatarUrl).firstOrNull { it.endsWith("@s.whatsapp.net") } ?: return null
+    val number = jid.substringBefore('@').substringBefore(':')
+    if (number.isEmpty() || !number.all { it.isDigit() }) return null
+    val shown = "+$number"
+    return shown.takeUnless { member.name.filter { it.isDigit() } == number }
 }
 
 @Composable
@@ -159,13 +225,27 @@ fun roleLabel(role: ChatRole, network: NetworkKind): String? = when (role) {
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MemberSheet(member: ChatMember, details: ChatDetails, chat: ChatRef, onDismiss: () -> Unit, onAction: (MemberAction) -> Unit) {
+private fun MemberSheet(
+    member: ChatMember,
+    details: ChatDetails,
+    chat: ChatRef,
+    onDismiss: () -> Unit,
+    onSetLabel: (String) -> Unit,
+    onAction: (MemberAction) -> Unit,
+) {
     val whatsApp = chat.network == NetworkKind.WHATS_APP
     // You can only act on people below you (Matrix power levels; WhatsApp: admins on members).
     val below = member.level < details.ownLevel
     val mayChangeRole = details.can.changeRoles && below
     var customLevel by remember { mutableStateOf(false) }
     var confirming by remember { mutableStateOf<MemberAction?>(null) }
+    var editingTag by remember { mutableStateOf(false) }
+    if (editingTag) {
+        MemberTagDialog(member.label.orEmpty(), onDismiss = { editingTag = false }) { label ->
+            editingTag = false
+            onSetLabel(label)
+        }
+    }
     AppPopup(onDismissRequest = onDismiss) {
         Column(Modifier.padding(bottom = 24.dp).verticalScroll(rememberScrollState())) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) {
@@ -173,11 +253,28 @@ private fun MemberSheet(member: ChatMember, details: ChatDetails, chat: ChatRef,
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(member.name, style = MaterialTheme.typography.titleMedium)
-                    Text(member.userId, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    member.label?.let {
+                        MemberTag(
+                            it,
+                            member.userId,
+                            background = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.padding(vertical = 2.dp),
+                        )
+                    }
+                    shownId(member, chat.network)?.let {
+                        Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     if (!whatsApp) {
                         Text(stringResource(R.string.ci_level, member.level), style = MaterialTheme.typography.labelMedium)
                     }
                 }
+            }
+            // WhatsApp member tags: the user's own, set here.
+            if (whatsApp && member.isOwn && member.state == MemberState.JOINED) {
+                InfoRow(
+                    title = stringResource(R.string.ci_member_tag),
+                    subtitle = member.label ?: stringResource(R.string.ci_member_tag_add),
+                ) { editingTag = true }
             }
             when (member.state) {
                 MemberState.REQUESTED -> if (details.can.kick || details.can.invite || details.can.changeGroupSettings) {

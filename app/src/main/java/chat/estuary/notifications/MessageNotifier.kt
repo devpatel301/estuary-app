@@ -11,6 +11,8 @@ import chat.estuary.core.EstuaryCore
 import chat.estuary.core.IncomingMessage
 import chat.estuary.core.IncomingReaction
 import chat.estuary.core.IncomingReactionListener
+import chat.estuary.core.RemovedMessage
+import chat.estuary.core.RemovedMessageListener
 import chat.estuary.core.InboxQuery
 import chat.estuary.core.inboxFlow
 import chat.estuary.core.incomingMessages
@@ -70,6 +72,11 @@ class MessageNotifier(
         var chatIcon: IconCompat? = null,
         /** The reactions notified (not counted as unread). */
         val reactionIds: HashSet<String> = HashSet(),
+        /**
+         * Posted by an earlier run of the app: its messages aren't known, but it goes when the
+         * chat is read like any other.
+         */
+        var restored: Boolean = false,
     )
 
     /** Chats with a notification posted by us. */
@@ -121,7 +128,13 @@ class MessageNotifier(
         notifier.notifyMessages(entry.target, entry.lines.toList(), unreadCount = entry.ids.size, chatIcon = entry.chatIcon)
     }
 
-    fun start(scope: CoroutineScope): Job = scope.launch(confined) {
+    private var running: Job? = null
+
+    /** Starts notifying (once: later calls return the running job). */
+    @Synchronized
+    fun start(scope: CoroutineScope): Job = running?.takeIf { it.isActive } ?: launch(scope).also { running = it }
+
+    private fun launch(scope: CoroutineScope): Job = scope.launch(confined) {
         holder.state
             .map { it is CoreState.Running }
             .distinctUntilChanged()
@@ -141,8 +154,13 @@ class MessageNotifier(
     private suspend fun watch(core: EstuaryCore) {
         coroutineScope {
             posting = this
+            // Notifications still up from before the app restarted: watched like the others.
+            for (target in notifier.posted()) {
+                if (target.chat !in shown) entryFor(target.chat, target).restored = true
+            }
             launch { core.incomingMessages().collect { onMessage(it) } }
             launch { core.incomingReactions().collect { onReaction(it) } }
+            launch { core.removedMessages().collect { onRemoved(it) } }
             // Only the chats with a notification: the whole inbox, re-read after every
             // change, cost a lot while catching up on many chats at once.
             launch {
@@ -188,6 +206,7 @@ class MessageNotifier(
                 senderName = sender,
                 senderId = message.senderId,
                 senderIcon = if (locked || message.isDirect) null else notifier.icons.icon(account, message.senderAvatar),
+                eventId = message.eventId,
             ),
         )
         while (entry.lines.size > MAX_LINES) entry.lines.removeFirst()
@@ -253,13 +272,30 @@ class MessageNotifier(
             if (chat.id !in watched) continue
             val summary = byRef[chat]
             val read = summary != null && summary.unreadCount == 0u && !summary.isMarkedUnread
-            if (summary == null || (read && entry.ids.isNotEmpty())) dismiss(chat)
+            if (summary == null || (read && (entry.ids.isNotEmpty() || entry.restored))) dismiss(chat)
         }
     }
 
     private fun dismiss(chat: ChatRef) {
         val entry = forget(chat) ?: return
         notifier.cancelUnlessBubbled(entry.target)
+    }
+
+    /**
+     * A notified message was deleted for everyone: it leaves the notification, which goes once
+     * nothing is left in it (quietly updated otherwise).
+     */
+    private fun onRemoved(removed: RemovedMessage) {
+        val entry = shown[removed.chat] ?: return
+        if (!entry.ids.remove(removed.eventId)) return
+        entry.lines.removeAll { it.eventId == removed.eventId }
+        if (entry.ids.isEmpty() && entry.reactionIds.isEmpty()) {
+            dismiss(removed.chat)
+            return
+        }
+        heldPosts.remove(removed.chat)?.cancel()
+        if (removed.chat in visibleChats.value) return
+        notifier.notifyMessages(entry.target, entry.lines.toList(), unreadCount = entry.ids.size, silent = true, chatIcon = entry.chatIcon)
     }
 
     /** The user replied from the notification: show the reply, quietly, until the chat is read. */
@@ -297,6 +333,16 @@ class MessageNotifier(
         const val MAX_EXCERPT_CHARS = 80
         const val MAX_KEY_CHARS = 32
     }
+}
+
+/** Messages deleted for everyone, from every account. */
+private fun EstuaryCore.removedMessages(): Flow<RemovedMessage> = callbackFlow {
+    val handle = subscribeRemoved(object : RemovedMessageListener {
+        override fun onRemoved(message: RemovedMessage) {
+            trySend(message)
+        }
+    })
+    awaitClose { handle.cancel(); handle.close() }
 }
 
 /** New reactions of others to the user's messages, from every account. */

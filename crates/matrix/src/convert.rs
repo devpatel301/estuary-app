@@ -352,11 +352,14 @@ fn timeline_event(event: &EventTimelineItem, own: Option<&UserId>, names: &Names
     let forwarded = forwarded.as_ref();
     let private_reply = private_reply.as_ref();
     TimelineEvent {
+        sender_label: None,
         thread,
         thread_root,
         local_id: event.transaction_id().map(ToString::to_string),
         link_preview: None,
         is_forwarded: forwarded.is_some(),
+        // The server's push rules said to highlight it (a mention or a keyword).
+        mentions_you: event.is_highlighted() && !event.is_own(),
         forwarded_from: forwarded.and_then(|f| f.origin.clone()),
         reactions,
         // MSC4553: forwards can't be edited.

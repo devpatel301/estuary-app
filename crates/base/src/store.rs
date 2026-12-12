@@ -6,7 +6,7 @@
 //! version `i` to `i + 1`, inside a transaction.
 //!
 //! Files live in the app's private, non-backed-up storage and are not encrypted beyond Android's
-//! file-based encryption (see the README's "Storage and secrets").
+//! file-based encryption (see decisions.md › "Storage and secrets").
 
 use std::{
     path::PathBuf,

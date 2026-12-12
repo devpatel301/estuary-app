@@ -14,6 +14,8 @@ use estuary_base::api::{
 estuary_base::__uniffi_remote_NetworkKind!();
 estuary_base::__uniffi_remote_ChatRef!();
 estuary_base::__uniffi_remote_ChatSummary!();
+estuary_base::__uniffi_remote_ChatList!();
+estuary_base::__uniffi_remote_ImportedStickerPack!();
 estuary_base::__uniffi_remote_SpaceSummary!();
 estuary_base::__uniffi_remote_ChatInvite!();
 estuary_base::__uniffi_remote_ChatPreview!();
@@ -118,6 +120,9 @@ estuary_base::__uniffi_remote_VerificationPhase!();
 estuary_base::__uniffi_remote_IdentityResetAuth!();
 estuary_base::__uniffi_remote_IncomingMessage!();
 estuary_base::__uniffi_remote_IncomingReaction!();
+estuary_base::__uniffi_remote_RemovedMessage!();
+estuary_base::__uniffi_remote_PushTarget!();
+estuary_base::__uniffi_remote_HistoryShare!();
 
 // api::matrix_account
 estuary_base::__uniffi_remote_UserTrust!();

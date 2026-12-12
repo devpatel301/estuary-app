@@ -100,6 +100,8 @@ import chat.estuary.ui.common.networkName
 import chat.estuary.ui.theme.EstuaryTheme
 import chat.estuary.EstuaryApplication
 import chat.estuary.core.CoreException
+import chat.estuary.core.ChatList
+import kotlinx.coroutines.delay
 
 /**
  * The Chats tab: every chat of every account, most recent first, with network and unread filters.
@@ -127,8 +129,22 @@ fun ChatsTab(
     onOpenChatInfo: ((ChatRef) -> Unit)? = null,
     /** A space's screen (its id and name), from the row of its grouped chats. */
     onOpenSpace: ((ChatRef, String) -> Unit)? = null,
+    /** Only a chat list's chats (WhatsApp lists), or none. */
+    onSelectList: (ChatList?) -> Unit = {},
+    /** Read the chat lists again. */
+    onRefreshLists: () -> Unit = {},
 ) {
     val filteredAccount = state.accounts.firstOrNull { it.id == state.account }
+    // Lists change with the chats in them (here or on the phone), and when edited here.
+    LaunchedEffect(state.chats) {
+        delay(800)
+        onRefreshLists()
+    }
+    LaunchedEffect(Unit) {
+        ChatListChanges.changes.collect { onRefreshLists() }
+    }
+    var listOptionsFor by remember { mutableStateOf<ChatList?>(null) }
+    listOptionsFor?.let { list -> ListOptionsSheet(list, onDismiss = { listOptionsFor = null }) }
     val app = androidx.compose.ui.platform.LocalContext.current.applicationContext as EstuaryApplication
     val appPrefs by app.prefs.prefs.collectAsState()
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -193,7 +209,17 @@ fun ChatsTab(
                 showAccount = state.accounts.size > 1,
                 onRelink = onRelinkWhatsApp,
             )
-            FilterRow(state.filters, onToggleFilter, onClearFilters, filteredAccount, onClearAccount)
+            FilterRow(
+                state.filters,
+                onToggleFilter,
+                onClearFilters,
+                filteredAccount,
+                onClearAccount,
+                lists = state.lists,
+                selectedList = state.list,
+                onSelectList = onSelectList,
+                onListOptions = { listOptionsFor = it },
+            )
             val chats = state.chats
             when {
                 chats == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -364,6 +390,10 @@ private fun FilterRow(
     onClear: () -> Unit,
     account: Account? = null,
     onClearAccount: () -> Unit = {},
+    lists: List<ChatList> = emptyList(),
+    selectedList: ChatList? = null,
+    onSelectList: (ChatList?) -> Unit = {},
+    onListOptions: (ChatList) -> Unit = {},
 ) {
     val available = ChatFilter.entries.filter {
         it !in selected && selected.none { s -> s.excludes(it) } &&
@@ -372,7 +402,7 @@ private fun FilterRow(
     }
     val rowState = rememberLazyListState()
     // Selected filters move to the front: show them (and the clear button).
-    LaunchedEffect(selected, account) { rowState.animateScrollToItem(0) }
+    LaunchedEffect(selected, account, selectedList?.id) { rowState.animateScrollToItem(0) }
     LazyRow(
         state = rowState,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -384,7 +414,7 @@ private fun FilterRow(
                 AccountFilterChip(account, onClearAccount, Modifier.animateItem())
             }
         }
-        if (selected.isNotEmpty()) {
+        if (selected.isNotEmpty() || selectedList != null) {
             item(key = "clear") {
                 FilledTonalIconButton(
                     onClick = onClear,
@@ -392,6 +422,12 @@ private fun FilterRow(
                 ) {
                     Icon(Icons.Default.Close, stringResource(R.string.filter_clear), Modifier.size(18.dp))
                 }
+            }
+        }
+        // The list filtered by, up front; the others after the filters.
+        if (selectedList != null) {
+            item(key = "list:${selectedList.accountId}/${selectedList.id}") {
+                ListChip(selectedList, true, { onSelectList(null) }, { onListOptions(selectedList) }, Modifier.animateItem())
             }
         }
         items(selected + available, key = { it.name }) { filter ->
@@ -406,6 +442,12 @@ private fun FilterRow(
                 label = { Text(filterLabel(filter)) },
                 modifier = Modifier.animateItem(),
             )
+        }
+        items(
+            lists.filterNot { it.accountId == selectedList?.accountId && it.id == selectedList?.id },
+            key = { "list:${it.accountId}/${it.id}" },
+        ) { list ->
+            ListChip(list, false, { onSelectList(list) }, {}, Modifier.animateItem())
         }
     }
 }
@@ -476,6 +518,7 @@ internal fun ChatOptionsSheet(
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 modifier = Modifier.clickable { onSetLowPriority(!chat.isLowPriority) },
             )
+            AddToListOption(chat)
             MarkUnreadOption(chat, onDismiss)
             MuteOption(chat, whatsApp)
             LockChatOption(chat.chat, onDismiss)

@@ -15,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -45,6 +46,32 @@ import chat.estuary.ui.media.AvatarViewer
  * Palette of mid-tone hues that read on both light and dark backgrounds.
  */
 fun identityColor(id: String): Color = IDENTITY_COLORS[Math.floorMod(id.hashCode(), IDENTITY_COLORS.size)]
+
+/**
+ * [identityColor] as text on [background]: the same hue, lightened (on dark backgrounds) or
+ * darkened (on light ones) just enough to reach WCAG's 4.5:1, so names stay readable in every
+ * theme, bubble colour and quote.
+ */
+fun identityTextColor(id: String, background: Color): Color = readableOn(identityColor(id), background)
+
+/** [color], mixed towards white or black as little as needed to reach [minContrast] on [background]. */
+fun readableOn(color: Color, background: Color, minContrast: Float = 4.5f): Color {
+    if (contrast(color, background) >= minContrast) return color
+    val target = if (background.luminance() < 0.5f) Color.White else Color.Black
+    var low = 0f
+    var high = 1f
+    repeat(12) {
+        val mid = (low + high) / 2
+        if (contrast(androidx.compose.ui.graphics.lerp(color, target, mid), background) >= minContrast) high = mid else low = mid
+    }
+    return androidx.compose.ui.graphics.lerp(color, target, high)
+}
+
+private fun contrast(a: Color, b: Color): Float {
+    val la = a.luminance() + 0.05f
+    val lb = b.luminance() + 0.05f
+    return maxOf(la, lb) / minOf(la, lb)
+}
 
 private val IDENTITY_COLORS = listOf(
     Color(0xFF2E7D9A), Color(0xFF8E44AD), Color(0xFF2E8B57), Color(0xFFC0392B),

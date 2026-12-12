@@ -247,12 +247,17 @@ impl WhatsAppNetwork {
         }
         .map_err(|e| CoreError::invalid_argument(format!("not a WhatsApp id: {e}")))?;
         let client = self.client()?;
-        let about = client
+        let info = client
             .contacts()
             .get_user_info(std::slice::from_ref(&jid))
             .await
             .ok()
-            .and_then(|mut infos| infos.drain().next().map(|(_, info)| info))
+            .and_then(|mut infos| infos.drain().next().map(|(_, info)| info));
+        let username = info
+            .as_ref()
+            .and_then(|info| info.username.as_ref())
+            .map(ToString::to_string);
+        let about = info
             .and_then(|info| info.status)
             .filter(|s| !s.trim().is_empty());
         let is_blocked = client.blocking().is_blocked(&jid).await.unwrap_or(false);
@@ -272,6 +277,7 @@ impl WhatsAppNetwork {
             avatar_url: None,
             about,
             phone: phone.map(|d| format!("+{d}")),
+            username,
             role,
             level: None,
             is_blocked,

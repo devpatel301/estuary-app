@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 # estuary-core (core/) is the library Android loads; it is built from the crates in crates/, which
-# type-check in parallel. See README.md › "Rust crates".
+# type-check in parallel. See decisions.md › "Rust crates".
 members = [
     "core",
     "crates/base",
@@ -66,6 +66,8 @@ async-trait = "=0.1.92"
 chacha20poly1305 = "=0.11.0"
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 futures-util = "=0.3.34"
+# Shared WhatsApp group history is zlib-compressed (already in the build, through whatsapp-rust).
+flate2 = "=1.1.11"
 getrandom = "=0.4.3"
 hkdf = "=0.13.0"
 qrcode = { version = "=0.15.0", default-features = false }
@@ -105,20 +107,22 @@ rustls-platform-verifier = "=0.7.1"
 #   look up were never cached and kept being looked up one by one (whatsapp-rust #2248).
 # - #2220, #2221, #2222, #2229 (upstream 694e818, ec6158a, d836cc5, ec30606): group call fixes
 #   (relay token in group updates, video in group calls, rekey receipts), for group calls in 0.5.0.
+# - Ours (0432a35, not upstream yet): answers a poll's creator added to their own poll were
+#   dropped (their key's from_me was read as ours, so decryption failed).
 # Every crate of that repository we use comes from the same commit; a mix with crates.io copies
 # would build two of each shared type. Once a release has these fixes: bump the pins above, delete
 # this section, and run `python tools/gen_licenses.py`.
 [patch.crates-io]
-whatsapp-rust = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
-whatsapp-rust-sqlite-storage = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
-whatsapp-rust-tokio-transport = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
-wacore = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
-wacore-appstate = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
-wacore-binary = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
-wacore-derive = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
-wacore-libsignal = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
-wacore-noise = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
-waproto = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0d9c407b5c32ac79fa9a6d7d349169e2ba59a9c8" }
+whatsapp-rust = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0432a35ada468c6d554af47470ce5ed1e87ae8db" }
+whatsapp-rust-sqlite-storage = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0432a35ada468c6d554af47470ce5ed1e87ae8db" }
+whatsapp-rust-tokio-transport = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0432a35ada468c6d554af47470ce5ed1e87ae8db" }
+wacore = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0432a35ada468c6d554af47470ce5ed1e87ae8db" }
+wacore-appstate = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0432a35ada468c6d554af47470ce5ed1e87ae8db" }
+wacore-binary = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0432a35ada468c6d554af47470ce5ed1e87ae8db" }
+wacore-derive = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0432a35ada468c6d554af47470ce5ed1e87ae8db" }
+wacore-libsignal = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0432a35ada468c6d554af47470ce5ed1e87ae8db" }
+wacore-noise = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0432a35ada468c6d554af47470ce5ed1e87ae8db" }
+waproto = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0432a35ada468c6d554af47470ce5ed1e87ae8db" }
 
 # Debug APKs: our own crate stays unoptimised for debugging, but dependencies are
 # optimised so crypto, SQLite and sync code are not unusably slow on a phone.

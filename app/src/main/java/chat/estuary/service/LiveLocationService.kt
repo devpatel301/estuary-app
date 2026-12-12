@@ -12,6 +12,7 @@ import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.os.IBinder
+import android.util.Log
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -54,6 +55,7 @@ class LiveLocationService : Service() {
         private const val CHANNEL = "live_location"
         private const val NOTIFICATION_ID = 4711
         private const val MIN_INTERVAL_MS = 10_000L
+        private const val TAG = "LiveLocation"
 
         private val _active = MutableStateFlow<Map<ChatRef, Long>>(emptyMap())
 
@@ -82,6 +84,8 @@ class LiveLocationService : Service() {
     private val timers = HashMap<ChatRef, Job>()
     private var listener: LocationListener? = null
     private var lastSentMs = 0L
+    private var pending: Location? = null
+    private var flush: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -171,15 +175,25 @@ class LiveLocationService : Service() {
             .maxByOrNull { it.time }
     }
 
+    /**
+     * Sends [location], or, within 10 s of the last one sent, the newest place once the 10 s are up
+     * (a phone that stops moving gets no other update, so its last place must not be dropped).
+     */
     private fun send(location: Location) {
-        val now = System.currentTimeMillis()
-        if (now - lastSentMs < MIN_INTERVAL_MS) return
-        lastSentMs = now
+        pending = location
+        if (flush?.isActive == true) return
+        val wait = (lastSentMs + MIN_INTERVAL_MS - System.currentTimeMillis()).coerceAtLeast(0L)
         val app = application as EstuaryApplication
-        val chats = _active.value.keys
-        scope.launch {
+        flush = scope.launch {
+            delay(wait)
+            val place = pending ?: return@launch
+            pending = null
+            lastSentMs = System.currentTimeMillis()
             val core = app.core.get()
-            chats.forEach { chat -> runCatching { core.updateLiveLocation(chat, location.latitude, location.longitude) } }
+            _active.value.keys.forEach { chat ->
+                runCatching { core.updateLiveLocation(chat, place.latitude, place.longitude) }
+                    .onFailure { Log.w(TAG, "cannot send a live location update: ${it.javaClass.simpleName}") }
+            }
         }
     }
 

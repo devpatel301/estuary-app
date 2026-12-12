@@ -13,8 +13,9 @@ use tokio::sync::watch;
 
 use crate::{
     api::types::{
-        Account, ChatChange, ChatDetails, ChatMember, ChatSummary, CuteEvent, DirectoryPage,
+        Account, ChatChange, ChatDetails, ChatList, ImportedStickerPack, ChatMember, ChatSummary, CuteEvent, DirectoryPage,
         EditVersion, FormattedText, ForwardSource, IncomingCall, IncomingMessage, IncomingReaction, MediaUpload, Member,
+        RemovedMessage,
         MemberAction, Mention, NetworkKind, NewRoom, OwnProfile, PersonResult, PinnedMessage,
         SpaceChildren, TimelineDiff,
     },
@@ -142,6 +143,7 @@ pub trait Network: Send + Sync {
             avatar_url: None,
             about: None,
             phone: None,
+            username: None,
             role: None,
             level: None,
             is_blocked: false,
@@ -204,6 +206,12 @@ pub trait Network: Send + Sync {
     /// Deletes a message for the user only. `Ok(false)`: the network can't, hide it locally.
     async fn delete_for_me(&self, _chat_id: &str, _event_id: &str) -> Result<bool, CoreError> {
         Ok(false)
+    }
+
+    /// The files of all chats' messages as `(chat, media source)`, main files and thumbnails, to
+    /// tell which chat a downloaded file is from. Empty if the network can't list them.
+    async fn media_sources(&self) -> Vec<(String, String)> {
+        Vec::new()
     }
 
     /// A page of the chat's pictures and videos, files or links, newest first.
@@ -308,6 +316,49 @@ pub trait Network: Send + Sync {
         futures_util::stream::empty().boxed()
     }
 
+    /// Messages deleted for everyone as it happens, so their notifications can go.
+    fn removed_messages(&self) -> BoxStream<'static, RemovedMessage> {
+        futures_util::stream::empty().boxed()
+    }
+
+    /// The chats the network itself has locked (WhatsApp's chat lock), as chat ids: now and
+    /// whenever that changes. Networks without a chat lock never report any.
+    fn locked_chats(&self) -> BoxStream<'static, Vec<String>> {
+        futures_util::stream::empty().boxed()
+    }
+
+    /// Adds people to a group and shares its recent messages with them (WhatsApp's history
+    /// sharing); where that isn't possible, only adds them, and says why.
+    async fn invite_sharing_history(
+        &self,
+        chat_id: &str,
+        user_ids: Vec<String>,
+    ) -> Result<crate::api::types::HistoryShare, CoreError> {
+        self.invite(chat_id, user_ids).await?;
+        Ok(crate::api::types::HistoryShare::NotAllowed)
+    }
+
+    /// Has the network's server push to this device at `target` (`None`: not at all), replacing
+    /// earlier registrations of the app ids in `app_ids` (another token, or the other kind of
+    /// push). Networks without push do nothing.
+    async fn set_push(
+        &self,
+        _target: Option<crate::api::types::PushTarget>,
+        _app_ids: Vec<String>,
+    ) -> Result<(), CoreError> {
+        Ok(())
+    }
+
+    /// Sets the user's own tag in a group (WhatsApp member tags); empty removes it.
+    async fn set_member_label(&self, _chat_id: &str, _label: &str) -> Result<(), CoreError> {
+        Err(CoreError::unsupported("member tags aren't supported here"))
+    }
+
+    /// Locks or unlocks a chat on the network too, where it has a chat lock (else nothing).
+    async fn set_chat_locked(&self, _chat_id: &str, _locked: bool) -> Result<(), CoreError> {
+        Ok(())
+    }
+
     /// Calls others start in the user's chats, to ring or notify, as they arrive.
     fn incoming_calls(&self) -> BoxStream<'static, IncomingCall> {
         futures_util::stream::empty().boxed()
@@ -373,6 +424,47 @@ pub trait Network: Send + Sync {
     /// Marks a chat as low priority (Matrix tag, WhatsApp archive) or not.
     async fn set_low_priority(&self, _chat_id: &str, _low: bool) -> Result<(), CoreError> {
         Err(CoreError::unsupported("not available on this network"))
+    }
+
+    /// Fetches the sticker pack a link leads to (WhatsApp: `https://wa.me/stickerpack/<id>`) into
+    /// the folder `dir`: its stickers and icon as files.
+    async fn import_sticker_pack(
+        &self,
+        _link: &str,
+        _dir: &str,
+    ) -> Result<ImportedStickerPack, CoreError> {
+        Err(CoreError::unsupported("this network has no sticker pack links"))
+    }
+
+    /// The user's chat lists (WhatsApp custom lists), in their order. Empty if the network has
+    /// none.
+    async fn chat_lists(&self) -> Result<Vec<ChatList>, CoreError> {
+        Ok(Vec::new())
+    }
+
+    /// Makes a new chat list; returns its id.
+    async fn create_chat_list(&self, _name: &str) -> Result<String, CoreError> {
+        Err(CoreError::unsupported("this network has no chat lists"))
+    }
+
+    /// Renames a chat list.
+    async fn rename_chat_list(&self, _list_id: &str, _name: &str) -> Result<(), CoreError> {
+        Err(CoreError::unsupported("this network has no chat lists"))
+    }
+
+    /// Deletes a chat list (not its chats).
+    async fn delete_chat_list(&self, _list_id: &str) -> Result<(), CoreError> {
+        Err(CoreError::unsupported("this network has no chat lists"))
+    }
+
+    /// Puts a chat in a chat list, or takes it out.
+    async fn set_in_chat_list(
+        &self,
+        _list_id: &str,
+        _chat_id: &str,
+        _member: bool,
+    ) -> Result<(), CoreError> {
+        Err(CoreError::unsupported("this network has no chat lists"))
     }
 
     /// Browses the rooms and sub-spaces of a space, joined or not.

@@ -139,6 +139,7 @@ fun PreferencesScreen(onBack: () -> Unit) {
                     label = { stringResource(reactionNotificationsLabel(it)) },
                     onSelect = { choice -> store.update { it.copy(reactionNotifications = choice) } },
                 )
+                PushRow(prefs, store)
             }
 
             SectionTitle(stringResource(R.string.prefs_section_privacy))
@@ -201,6 +202,45 @@ fun PreferencesScreen(onBack: () -> Unit) {
     }
 }
 
+/** How Matrix messages arrive while Estuary isn't open: Firebase, UnifiedPush or the connection. */
+@Composable
+private fun PushRow(prefs: AppPrefs, store: AppPrefsStore) {
+    val context = LocalContext.current
+    val firebase = remember { chat.estuary.push.Push.firebaseAvailable(context) }
+    val unifiedPush = remember { chat.estuary.push.Push.distributors(context).isNotEmpty() }
+    val options = chat.estuary.prefs.PushDelivery.entries.filter {
+        when (it) {
+            chat.estuary.prefs.PushDelivery.Firebase -> firebase
+            chat.estuary.prefs.PushDelivery.UnifiedPush -> unifiedPush
+            chat.estuary.prefs.PushDelivery.Connection -> true
+        }
+    }
+    val effective = prefs.pushDelivery.takeIf { it in options } ?: chat.estuary.prefs.PushDelivery.Connection
+    ChoiceRow(
+        title = stringResource(R.string.prefs_push),
+        summary = stringResource(
+            when (effective) {
+                chat.estuary.prefs.PushDelivery.Firebase -> R.string.prefs_push_summary_firebase
+                chat.estuary.prefs.PushDelivery.UnifiedPush -> R.string.prefs_push_summary_unified
+                chat.estuary.prefs.PushDelivery.Connection ->
+                    if (effective == prefs.pushDelivery) R.string.prefs_push_summary_connection else R.string.prefs_push_summary_unavailable
+            },
+        ),
+        options = options,
+        selected = effective,
+        label = {
+            stringResource(
+                when (it) {
+                    chat.estuary.prefs.PushDelivery.Firebase -> R.string.prefs_push_firebase
+                    chat.estuary.prefs.PushDelivery.UnifiedPush -> R.string.prefs_push_unified
+                    chat.estuary.prefs.PushDelivery.Connection -> R.string.prefs_push_connection
+                },
+            )
+        },
+        onSelect = { choice -> store.update { it.copy(pushDelivery = choice) } },
+    )
+}
+
 private fun reactionNotificationsLabel(choice: ReactionNotifications) = when (choice) {
     ReactionNotifications.All -> R.string.prefs_reactions_all
     ReactionNotifications.DirectOnly -> R.string.prefs_reactions_direct
@@ -252,6 +292,12 @@ private fun ChatRows(prefs: AppPrefs, store: AppPrefsStore) {
         onChange = { on -> store.update { it.copy(jumpToUnread = on) } },
     )
     SwitchRow(
+        title = stringResource(R.string.prefs_map_previews),
+        summary = stringResource(R.string.prefs_map_previews_summary),
+        checked = prefs.mapPreviews,
+        onChange = { on -> store.update { it.copy(mapPreviews = on) } },
+    )
+    SwitchRow(
         title = stringResource(R.string.prefs_pin_favourites),
         summary = stringResource(R.string.prefs_pin_favourites_summary),
         checked = prefs.pinFavourites,
@@ -296,10 +342,11 @@ private fun ChatRows(prefs: AppPrefs, store: AppPrefsStore) {
 @Composable
 private fun FullScreenCallsRow() {
     val context = LocalContext.current
-    val manager = context.getSystemService(android.app.NotificationManager::class.java)
-    var allowed by remember { mutableStateOf(manager.canUseFullScreenIntent()) }
+    // Android 14's check: calling it on Android 12 or 13 crashed this screen (where full-screen
+    // calls are always allowed anyway).
+    var allowed by remember { mutableStateOf(context.fullScreenCallsAllowed()) }
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-        allowed = manager.canUseFullScreenIntent()
+        allowed = context.fullScreenCallsAllowed()
     }
     if (allowed) return
     ListItem(

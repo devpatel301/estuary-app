@@ -51,6 +51,21 @@ enum class SpaceSort {
  */
 data class AccountLook(val label: String? = null, val color: Int? = null)
 
+/**
+ * How Matrix messages reach the phone while Estuary isn't open. WhatsApp always needs the
+ * background connection (it has no push for linked devices).
+ */
+enum class PushDelivery {
+    /** Google's Firebase Cloud Messaging (needs Google Play services). */
+    Firebase,
+
+    /** A UnifiedPush distributor the user installed (ntfy and others). */
+    UnifiedPush,
+
+    /** No push: the background connection, always on. */
+    Connection,
+}
+
 /** What swiping a chat in the list does (like swiping mail in an email app). */
 enum class SwipeAction {
     None,
@@ -115,6 +130,10 @@ data class AppPrefs(
     val markForwarded: Boolean = true,
     /** Opening a chat with unread messages starts at the first unread one (else at the newest). */
     val jumpToUnread: Boolean = true,
+    /** Shared places show a small map (OpenStreetMap's tiles, fetched from its servers). */
+    val mapPreviews: Boolean = true,
+    /** How Matrix messages arrive while Estuary isn't open ([PushDelivery]). */
+    val pushDelivery: PushDelivery = PushDelivery.Firebase,
 
     // --- Media ---
     val autoDownloadPhotos: AutoDownload = AutoDownload.Always,
@@ -257,6 +276,9 @@ class AppPrefsStore(context: Context) {
             largeEmoji = bool("large_emoji", defaults.largeEmoji),
             markForwarded = bool("mark_forwarded", defaults.markForwarded),
             jumpToUnread = bool("jump_to_unread", defaults.jumpToUnread),
+            mapPreviews = bool("map_previews", defaults.mapPreviews),
+            pushDelivery = stored.getString("push_delivery", null)
+                ?.let { name -> PushDelivery.entries.firstOrNull { it.name == name } } ?: defaults.pushDelivery,
             autoDownloadPhotos = auto("auto_photos", defaults.autoDownloadPhotos),
             autoDownloadVideos = auto("auto_videos", defaults.autoDownloadVideos),
             autoDownloadFiles = auto("auto_files", defaults.autoDownloadFiles),
@@ -332,6 +354,8 @@ class AppPrefsStore(context: Context) {
         putBoolean("large_emoji", p.largeEmoji)
         putBoolean("mark_forwarded", p.markForwarded)
         putBoolean("jump_to_unread", p.jumpToUnread)
+        putBoolean("map_previews", p.mapPreviews)
+        putString("push_delivery", p.pushDelivery.name)
         putString("auto_photos", p.autoDownloadPhotos.name)
         putString("auto_videos", p.autoDownloadVideos.name)
         putString("auto_files", p.autoDownloadFiles.name)

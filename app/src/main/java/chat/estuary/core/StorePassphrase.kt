@@ -34,6 +34,12 @@ internal class StorePassphrase(context: Context) {
         return secret
     }
 
+    /** Puts [secret] in place of the current one (restoring a backup made on another phone). */
+    fun replace(secret: ByteArray) {
+        require(secret.size == SECRET_BYTES) { "not a store key" }
+        write(secret)
+    }
+
     private fun readExisting(): ByteArray? {
         if (!file.baseFile.exists()) return null
         return try {

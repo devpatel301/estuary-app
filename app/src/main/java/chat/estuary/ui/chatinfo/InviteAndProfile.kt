@@ -1,5 +1,6 @@
 package chat.estuary.ui.chatinfo
 
+import chat.estuary.core.HistoryShare
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -57,6 +58,7 @@ import chat.estuary.EstuaryApplication
 import chat.estuary.R
 import chat.estuary.core.ChatRef
 import chat.estuary.core.CoreException
+import chat.estuary.core.HistoryVisibility
 import chat.estuary.core.NetworkKind
 import chat.estuary.core.OwnProfile
 import chat.estuary.core.PersonResult
@@ -79,6 +81,24 @@ fun InviteScreen(chat: ChatRef, onDone: () -> Unit, modifier: Modifier = Modifie
     val snackbar = remember { SnackbarHostState() }
     var sending by remember { mutableStateOf(false) }
     val picked = remember { mutableStateListOf<PersonResult>() }
+    // WhatsApp groups: share the group's recent messages with the people added.
+    val canShareHistory = chat.network == NetworkKind.WHATS_APP && chat.id.endsWith("@g.us")
+    var shareHistory by remember { mutableStateOf(false) }
+    // Matrix: encrypted rooms whose members may read all of the history. Inviting shares the
+    // keys to the earlier messages with the people invited (MSC4268, done by the SDK).
+    var sharesKeys by remember { mutableStateOf(false) }
+    if (chat.network == NetworkKind.MATRIX) {
+        LaunchedEffect(chat) {
+            sharesKeys = try {
+                val details = app.core.get().chatDetails(chat)
+                details.isEncrypted && details.historyVisibility.let {
+                    it == null || it == HistoryVisibility.SHARED || it == HistoryVisibility.WORLD_READABLE
+                }
+            } catch (_: CoreException) {
+                false
+            }
+        }
+    }
     Scaffold(
         modifier = modifier,
         topBar = {
@@ -95,7 +115,17 @@ fun InviteScreen(chat: ChatRef, onDone: () -> Unit, modifier: Modifier = Modifie
                     sending = true
                     scope.launch {
                         try {
-                            app.core.get().invite(chat, picked.map { it.address })
+                            if (canShareHistory && shareHistory) {
+                                val note = when (app.core.get().inviteSharingHistory(chat, picked.map { it.address })) {
+                                    HistoryShare.SHARED -> R.string.ci_share_history_done
+                                    HistoryShare.NOT_ALLOWED -> R.string.ci_share_history_not_allowed
+                                    HistoryShare.NOTHING -> R.string.ci_share_history_nothing
+                                    HistoryShare.NOT_SENT -> R.string.ci_share_history_not_sent
+                                }
+                                android.widget.Toast.makeText(app, note, android.widget.Toast.LENGTH_LONG).show()
+                            } else {
+                                app.core.get().invite(chat, picked.map { it.address })
+                            }
                             onDone()
                         } catch (e: CoreException) {
                             snackbar.showSnackbar(e.userMessage())
@@ -110,12 +140,31 @@ fun InviteScreen(chat: ChatRef, onDone: () -> Unit, modifier: Modifier = Modifie
             }
         },
     ) { padding ->
-        PeoplePicker(
-            accountId = chat.accountId,
-            network = chat.network,
-            picked = picked,
-            modifier = Modifier.padding(padding).verticalScroll(rememberScrollState()),
-        )
+        androidx.compose.foundation.layout.Column(Modifier.padding(padding).verticalScroll(rememberScrollState())) {
+            if (canShareHistory) {
+                androidx.compose.material3.ListItem(
+                    headlineContent = { Text(stringResource(R.string.ci_share_history)) },
+                    supportingContent = { Text(stringResource(R.string.ci_share_history_hint)) },
+                    trailingContent = {
+                        androidx.compose.material3.Switch(checked = shareHistory, onCheckedChange = { shareHistory = it })
+                    },
+                    modifier = Modifier.clickable { shareHistory = !shareHistory },
+                )
+            }
+            if (sharesKeys) {
+                Text(
+                    stringResource(R.string.ci_invite_shares_history),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                )
+            }
+            PeoplePicker(
+                accountId = chat.accountId,
+                network = chat.network,
+                picked = picked,
+            )
+        }
     }
 }
 
@@ -306,6 +355,22 @@ fun ProfileScreen(accountId: String, network: NetworkKind, onBack: () -> Unit, m
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
+            // WhatsApp: the username and its key, set in the phone app (linked devices can't).
+            p?.username?.let { username ->
+                androidx.compose.material3.ListItem(
+                    headlineContent = {
+                        androidx.compose.foundation.text.selection.SelectionContainer { Text("@$username") }
+                    },
+                    overlineContent = { Text(stringResource(R.string.profile_username)) },
+                    supportingContent = {
+                        Text(
+                            p.usernameKey?.let { stringResource(R.string.profile_username_key, it) }
+                                ?: stringResource(R.string.profile_username_hint),
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             Button(
                 enabled = !busy && name.isNotBlank(),
                 onClick = {

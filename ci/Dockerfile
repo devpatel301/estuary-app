@@ -84,7 +84,7 @@ FROM eclipse-temurin:25-jdk-noble
 # Links the package on ghcr.io to the repository (and its access).
 LABEL org.opencontainers.image.source=https://github.com/estuary-chat/android
 
-# Keep these in step with gradle/libs.versions.toml (ndk) and the README's prerequisites.
+# Keep these in step with gradle/libs.versions.toml (ndk) and readme.md › "Prerequisites".
 ARG ANDROID_NDK_VERSION=27.1.12297006
 # Platforms have minor versions now: the package is "platforms;android-37.0".
 ARG ANDROID_PLATFORM=android-37.0

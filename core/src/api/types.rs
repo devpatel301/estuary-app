@@ -73,6 +73,18 @@ pub trait IncomingReactionListener: Send + Sync {
     fn on_reaction(&self, reaction: IncomingReaction);
 }
 
+/// Told which chats an account's network has locked (WhatsApp's chat lock), now and on change.
+#[uniffi::export(foreign)]
+pub trait LockedChatsListener: Send + Sync {
+    fn on_locked(&self, account_id: String, chat_ids: Vec<String>);
+}
+
+/// Told about every message deleted for everyone, in every account.
+#[uniffi::export(foreign)]
+pub trait RemovedMessageListener: Send + Sync {
+    fn on_removed(&self, message: RemovedMessage);
+}
+
 /// Told when another session of a Matrix account asks to verify this device.
 #[uniffi::export(foreign)]
 pub trait IncomingVerificationListener: Send + Sync {

@@ -44,6 +44,8 @@ fun AddAccountScreen(
     onMatrix: () -> Unit,
     onWhatsApp: () -> Unit,
     modifier: Modifier = Modifier,
+    /** On a phone without accounts yet: restore a backup instead. */
+    onRestore: (() -> Unit)? = null,
 ) {
     AuthScaffold(
         network = null,
@@ -64,6 +66,11 @@ fun AddAccountScreen(
             description = stringResource(R.string.add_account_whatsapp_summary),
             onClick = onWhatsApp,
         )
+        if (onRestore != null) {
+            androidx.compose.material3.TextButton(onClick = onRestore, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.add_account_restore))
+            }
+        }
     }
 }
 

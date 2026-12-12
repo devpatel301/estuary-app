@@ -46,7 +46,6 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
-import androidx.media3.exoplayer.ExoPlayer
 import chat.estuary.R
 import chat.estuary.core.MediaInfo
 import coil3.compose.AsyncImage
@@ -68,7 +67,7 @@ fun InlinePlayer(
 ) {
     val context = LocalContext.current
     val player = remember(file) {
-        ExoPlayer.Builder(context).build().apply {
+        chat.estuary.media.Players.exoPlayer(context).apply {
             setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
             repeatMode = Player.REPEAT_MODE_ONE
             volume = 0f

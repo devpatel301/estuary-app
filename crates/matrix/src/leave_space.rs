@@ -63,7 +63,10 @@ impl MatrixNetwork {
                 name: summary.display_name.clone(),
                 avatar_url: summary.avatar_url.as_ref().map(ToString::to_string),
                 is_space: summary.room_type == Some(RoomType::Space),
-                only_in_this_space: parents.iter().all(|parent| leaving.contains(&**parent)),
+                // The user's chat lists are spaces to the SDK, but not to the user.
+                only_in_this_space: parents.iter().all(|parent| {
+                    leaving.contains(&**parent) || self.lists.hides_id(&self.client, parent)
+                }),
                 is_last_admin: room.is_last_owner,
             });
         }

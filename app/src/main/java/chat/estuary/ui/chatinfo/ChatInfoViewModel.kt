@@ -85,6 +85,9 @@ class ChatInfoViewModel(private val holder: CoreHolder, val chat: ChatRef) : Vie
 
     fun block(userId: String, blocked: Boolean) = act { holder.get().block(chat.accountId, userId, blocked) }
 
+    /** The user's own tag in the group (WhatsApp member tags); empty removes it. */
+    fun setOwnLabel(label: String, done: String) = act(done) { holder.get().setMemberLabel(chat, label) }
+
     fun report(reason: String, done: String) = act(done) { holder.get().report(chat, null, reason) }
 
     fun leave() = act {

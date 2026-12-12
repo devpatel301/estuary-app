@@ -28,11 +28,28 @@ android {
 
     defaultConfig {
         applicationId = "chat.estuary"
+        // Firebase (Matrix push): its settings from app/google-services.json, the strings Google's
+        // plugin would make. Without the file the app builds without Firebase push.
+        val googleServices = file("google-services.json")
+        if (googleServices.exists()) {
+            @Suppress("UNCHECKED_CAST")
+            val json = groovy.json.JsonSlurper().parse(googleServices) as Map<String, Any?>
+            val project = json["project_info"] as Map<String, Any?>
+            @Suppress("UNCHECKED_CAST")
+            val client = (json["client"] as List<Map<String, Any?>>).first {
+                val info = it["client_info"] as Map<*, *>
+                (info["android_client_info"] as Map<*, *>)["package_name"] == "chat.estuary"
+            }
+            resValue("string", "google_app_id", (client["client_info"] as Map<*, *>)["mobilesdk_app_id"] as String)
+            resValue("string", "google_api_key", ((client["api_key"] as List<*>).first() as Map<*, *>)["current_key"] as String)
+            resValue("string", "gcm_defaultSenderId", project["project_number"] as String)
+            resValue("string", "project_id", project["project_id"] as String)
+        }
         minSdk = 31
         targetSdk = 37
         // 5 was the 0.3.99 update test.
-        versionCode = 12
-        versionName = "0.5.0"
+        versionCode = 13
+        versionName = "0.6.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -80,6 +97,8 @@ android {
     }
     buildFeatures {
         compose = true
+        // Firebase's settings, from google-services.json (below).
+        resValues = true
     }
 }
 
@@ -91,19 +110,21 @@ composeCompiler {
 // ---------------------------------------------------------------------------------------------
 // Rust core: for every variant, cross-compile core/ with cargo-ndk into a generated jniLibs
 // directory, then generate the Kotlin bindings from that library with UniFFI.
-// Task classes live in buildSrc/; see README.md for the knobs (estuary.abis, estuary.cargo).
+// Task classes live in buildSrc/; see decisions.md for the knobs (estuary.abis, estuary.cargo).
 // ---------------------------------------------------------------------------------------------
 val rustCargo = cargoExecutable()
 val rustAbiSelection = rustAbis()
 val rustSources = rustWorkspaceSources()
 
-// The rustls-platform-verifier AAR must match its Rust crate exactly or TLS fails at runtime.
+// rustls-platform-verifier's Kotlin half is our own copy (app/src/main/java/org/rustls/
+// platformverifier/), which must match the Rust crate exactly or TLS fails at runtime.
 run {
     val inCargoLock = cargoLockedVersion("rustls-platform-verifier-android").get()
-    val inCatalog = libs.versions.rustlsPlatformVerifier.get()
-    check(inCargoLock == inCatalog) {
-        "rustlsPlatformVerifier in gradle/libs.versions.toml is $inCatalog but Cargo.lock has " +
-            "rustls-platform-verifier-android $inCargoLock. Set the catalog version to $inCargoLock."
+    val copied = libs.versions.rustlsPlatformVerifier.get()
+    check(inCargoLock == copied) {
+        "Cargo.lock has rustls-platform-verifier-android $inCargoLock, but the Kotlin copy in " +
+            "app/src/main/java/org/rustls/platformverifier/ is from $copied. Update the copy from " +
+            "that release (keeping Estuary's changes), then rustlsPlatformVerifier in gradle/libs.versions.toml."
     }
 }
 
@@ -174,7 +195,6 @@ dependencies {
     implementation(libs.androidx.navigation3.runtime)
     implementation(libs.androidx.navigation3.ui)
     implementation(libs.androidx.lifecycle.viewmodel.navigation3)
-    implementation(libs.rustls.platform.verifier)
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.ui.tooling.preview)
@@ -193,6 +213,12 @@ dependencies {
     implementation(libs.lottie.compose)
     implementation(libs.richeditor.compose)
     implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.firebase.messaging)
+    implementation(libs.maplibre.android)
+    implementation(libs.unifiedpush.connector) {
+        exclude(group = "com.google.crypto.tink", module = "tink")
+    }
+    implementation(libs.tink.android)
     implementation(libs.androidx.media3.ui)
     implementation(libs.androidx.media3.session)
     implementation(libs.androidx.media3.transformer)

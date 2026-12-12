@@ -186,6 +186,43 @@ fn conversation_to_chat(conversation: &wa::Conversation, own_id: &str) -> Option
     })
 }
 
+/// Adds the recent messages someone shared when adding the user to `group` (a WhatsApp history
+/// bundle) to the group's chat, leaving the chat's own state (pinned, archived, timer) as it is.
+/// How many were new to it.
+pub(crate) async fn import_shared(
+    store: &MessageStore,
+    group: &str,
+    messages: &[wa::WebMessageInfo],
+    own_id: &str,
+) -> Result<usize, CoreError> {
+    let current = store.chat(group).await?;
+    let (pinned, archived) = current.as_ref().map_or((false, false), |c| (c.pinned, c.archived));
+    let new: Vec<NewMessage> = messages
+        .iter()
+        .filter_map(|info| history_message(info, group, true, own_id))
+        .collect();
+    let count = new.len();
+    if count == 0 {
+        return Ok(0);
+    }
+    store
+        .import(vec![ImportedChat {
+            forms: vec![group.to_owned()],
+            name: None,
+            push_name: None,
+            is_group: true,
+            last_activity_ms: None,
+            unread_count: 0,
+            pinned,
+            archived,
+            messages: new,
+            timer: None,
+            expiries: Vec::new(),
+        }])
+        .await?;
+    Ok(count)
+}
+
 /// When a message from history disappears, if it does: `(id, Unix ms)`.
 fn expiry(info: &wa::WebMessageInfo) -> Option<(String, i64)> {
     let id = info
@@ -274,6 +311,7 @@ fn history_message(
             sender: quote.participant,
             from_me: false,
             body: quote.body,
+            chat: quote.chat.filter(|group| group != wire_chat),
         }),
         forwarded: super::message_info::forwarding_score(message),
     })

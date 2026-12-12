@@ -17,11 +17,17 @@ use whatsapp_rust::{
 use super::{WhatsAppNetwork, person_label};
 use estuary_base::{
     api::types::{
-        ChatAbilities, ChatChange, ChatDetails, ChatMember, ChatRef, ChatRole, MemberAction,
-        MemberState, NetworkKind, NotificationLevel, OwnProfile,
+        ChatAbilities, ChatChange, ChatDetails, ChatMember, ChatRef, ChatRole, HistoryShare,
+        MemberAction, MemberState, NetworkKind, NotificationLevel, OwnProfile,
     },
     error::CoreError,
 };
+
+/// How far back the messages shared with people added to a group go (WhatsApp: 14 days).
+const SHARED_HISTORY_WINDOW_MS: i64 = 14 * 24 * 60 * 60 * 1000;
+
+/// The most messages shared with people added to a group (WhatsApp: 100).
+const SHARED_HISTORY_MAX: u32 = 100;
 
 fn jid_of(id: &str) -> Result<Jid, CoreError> {
     if !id.contains('@') {
@@ -40,7 +46,7 @@ fn failed<E: std::fmt::Display>(action: &'static str) -> impl Fn(E) -> CoreError
 }
 
 impl WhatsAppNetwork {
-    fn is_own(&self, jid: &Jid) -> bool {
+    pub(crate) fn is_own(&self, jid: &Jid) -> bool {
         let Some(client) = self.client_opt() else {
             return false;
         };
@@ -106,6 +112,7 @@ impl WhatsAppNetwork {
             only_admins_add: None,
             approval_required: None,
             disappearing_seconds: None,
+            peer_username: None,
         };
         let client = self.client()?;
         if !jid.is_group() {
@@ -117,12 +124,18 @@ impl WhatsAppNetwork {
                 Some(digits) => format!("{digits}@s.whatsapp.net").parse().unwrap_or(jid),
                 None => jid,
             };
-            details.topic = client
+            // Their username too, if they have one.
+            let info = client
                 .contacts()
                 .get_user_info(std::slice::from_ref(&wire))
                 .await
                 .ok()
-                .and_then(|mut infos| infos.drain().next().map(|(_, info)| info))
+                .and_then(|mut infos| infos.drain().next().map(|(_, info)| info));
+            details.peer_username = info
+                .as_ref()
+                .and_then(|info| info.username.as_ref())
+                .map(ToString::to_string);
+            details.topic = info
                 .and_then(|info| info.status)
                 .map(|about| about.trim().to_owned())
                 .filter(|about| !about.is_empty());
@@ -165,6 +178,18 @@ impl WhatsAppNetwork {
         details.is_space = meta.is_parent_group;
         details.topic = meta.description.clone().filter(|d| !d.is_empty());
         details.member_count = meta.participants.len() as u64;
+        if meta.is_parent_group {
+            // A community's own group lists only its admins: its size is its announcement
+            // group's, recorded with the groups list.
+            if let Ok(communities) = self.store.communities().await
+                && let Some(count) = communities
+                    .iter()
+                    .find(|c| c.jid == chat)
+                    .and_then(|c| c.member_count)
+            {
+                details.member_count = details.member_count.max(u64::from(count));
+            }
+        }
         details.created_ms = meta.creation_time.map(|s| s * 1000);
         details.only_admins_send = Some(meta.is_announcement);
         details.only_admins_edit_info = Some(meta.is_locked);
@@ -194,6 +219,7 @@ impl WhatsAppNetwork {
             .await
             .map_err(failed("cannot load the members"))?;
         let mut members = Vec::with_capacity(meta.participants.len());
+        let labels = self.store.member_labels(chat).await.unwrap_or_default();
         for p in &meta.participants {
             let id = self
                 .identity(&p.jid.to_non_ad(), p.phone_number.as_ref())
@@ -220,6 +246,14 @@ impl WhatsAppNetwork {
                 ParticipantType::Admin => (ChatRole::Admin, 50),
                 _ => (ChatRole::Member, 0),
             };
+            // Their tag: as last set (stored from their messages), else as WhatsApp lists it.
+            let label = labels.get(&id).cloned().or_else(|| {
+                p.details
+                    .as_ref()
+                    .and_then(|d| d.participant_label.as_ref())
+                    .map(|l| l.trim().to_owned())
+                    .filter(|l| !l.is_empty())
+            });
             members.push((
                 own,
                 ChatMember {
@@ -229,6 +263,8 @@ impl WhatsAppNetwork {
                     role,
                     level,
                     state: MemberState::Joined,
+                    label,
+                    is_own: own,
                 },
             ));
         }
@@ -252,6 +288,8 @@ impl WhatsAppNetwork {
                         role: ChatRole::Member,
                         level: 0,
                         state: MemberState::Requested,
+                        label: None,
+                        is_own: false,
                     },
                 ));
             }
@@ -516,6 +554,76 @@ impl WhatsAppNetwork {
             .map_err(failed("cannot add them"))
     }
 
+    /// Adds people to a group and shares its recent messages with them, as WhatsApp offers when
+    /// adding people (its server decides how many and how far back: about 100 messages from the
+    /// last 14 days). Only plain text that isn't disappearing goes; the adding stands even if
+    /// the sharing doesn't happen.
+    pub(crate) async fn invite_sharing_history_impl(
+        &self,
+        chat: &str,
+        users: Vec<String>,
+    ) -> Result<HistoryShare, CoreError> {
+        use whatsapp_rust::prelude::wa;
+        let jid = jid_of(chat)?;
+        if !jid.is_group() {
+            self.invite_impl(chat, users).await?;
+            return Ok(HistoryShare::NotAllowed);
+        }
+        let people: Vec<Jid> = users.iter().map(|u| jid_of(u)).collect::<Result<_, _>>()?;
+        let since_ms = chrono::Utc::now().timestamp_millis() - SHARED_HISTORY_WINDOW_MS;
+        let messages = self
+            .store
+            .shareable_history(chat, since_ms, SHARED_HISTORY_MAX)
+            .await?;
+        if messages.is_empty() {
+            self.invite_impl(chat, users).await?;
+            return Ok(HistoryShare::Nothing);
+        }
+        let history: Vec<wa::WebMessageInfo> = messages
+            .into_iter()
+            .map(|m| {
+                let mut key = wa::MessageKey::default();
+                key.remote_jid = Some(jid.to_string());
+                key.from_me = Some(m.from_me);
+                key.id = Some(m.id);
+                if !m.from_me {
+                    key.participant = Some(m.wire_sender.clone());
+                }
+                let mut message = wa::Message::default();
+                message.conversation = Some(m.text);
+                let mut info = wa::WebMessageInfo::default();
+                info.key = key.into();
+                info.message = message.into();
+                info.message_timestamp = u64::try_from(m.timestamp_ms / 1000).ok();
+                info.status = Some(if m.from_me {
+                    wa::web_message_info::Status::SERVER_ACK
+                } else {
+                    wa::web_message_info::Status::DELIVERY_ACK
+                });
+                if !m.from_me {
+                    info.participant = Some(m.wire_sender);
+                }
+                info
+            })
+            .collect();
+        self.forget_group_members(chat);
+        let result = self
+            .client()?
+            .groups()
+            .add_participants_with_history(jid, &people, &people, &history)
+            .await
+            .map_err(failed("cannot add them"))?;
+        tracing::info!(outcome = ?result.history_share, "shared a WhatsApp group's recent messages");
+        use whatsapp_rust::{GroupHistoryShareOutcome as Outcome, GroupHistorySkipReason as Skip};
+        Ok(match result.history_share {
+            Outcome::Shared { .. } => HistoryShare::Shared,
+            Outcome::Skipped(Skip::SharingDisabled | Skip::SenderNotAuthorized | Skip::UnsupportedGroup) => {
+                HistoryShare::NotAllowed
+            }
+            _ => HistoryShare::NotSent,
+        })
+    }
+
     pub(crate) async fn leave_impl(&self, chat: &str) -> Result<(), CoreError> {
         let jid = jid_of(chat)?;
         if !jid.is_group() {
@@ -567,6 +675,22 @@ impl WhatsAppNetwork {
 
     pub(crate) async fn own_profile_impl(&self) -> Result<OwnProfile, CoreError> {
         let account = self.account.borrow().clone();
+        // The user's username and its key, if they set one (in the phone app: linked devices
+        // can't set them).
+        let own_username = match self.client_opt() {
+            Some(client) => match client.mex().get_username().await {
+                Ok(found) => found,
+                Err(e) => {
+                    warn!("cannot read your WhatsApp username: {e}");
+                    None
+                }
+            },
+            None => None,
+        };
+        let (username, username_key) = match own_username {
+            Some(own) => (own.username.filter(|u| !u.is_empty()), own.key.filter(|k| !k.is_empty())),
+            None => (None, None),
+        };
         Ok(OwnProfile {
             name: account.display_name.clone(),
             avatar_url: self
@@ -574,6 +698,8 @@ impl WhatsAppNetwork {
                 .and_then(|c| c.pn())
                 .map(|pn| pn.to_non_ad().to_string()),
             about: None,
+            username,
+            username_key,
         })
     }
 

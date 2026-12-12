@@ -8,3 +8,14 @@
 # Keeping Kotlin's package names keeps every class in its package; R8 still removes and renames
 # classes.
 -keeppackagenames kotlin.**
+
+# rustls-platform-verifier's Kotlin half (our copy, org/rustls/platformverifier): Rust calls it
+# through JNI by name. Same rules as the library's own; -dontobfuscate was in them too, and the
+# app's release builds have relied on it since (keep it until obfuscation is checked separately).
+-keepattributes SourceFile,LineNumberTable
+-dontobfuscate
+-keep class org.rustls.platformverifier.CertificateVerifier {
+    verifyCertificateChain(android.content.Context, java.lang.String, java.lang.String, java.lang.String[], byte[], long, byte[][]);
+}
+-keep class org.rustls.platformverifier.StatusCode { *; }
+-keep class org.rustls.platformverifier.VerificationResult { *; }

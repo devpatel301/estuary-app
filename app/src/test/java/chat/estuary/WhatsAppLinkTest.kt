@@ -58,6 +58,20 @@ class WhatsAppLinkTest {
     }
 
     @Test
+    fun readsStickerPackLinks() {
+        assertEquals(
+            WhatsAppLink.StickerPack("https://wa.me/stickerpack/IntrovertLife"),
+            parseWhatsAppLink("https://wa.me/stickerpack/IntrovertLife"),
+        )
+        assertEquals(
+            WhatsAppLink.StickerPack("https://wa.me/stickerpack/Biscuit"),
+            parseWhatsAppLink("https://api.whatsapp.com/stickerpack/Biscuit/"),
+        )
+        assertNull(parseWhatsAppLink("https://wa.me/stickerpack/"))
+        assertNull(parseWhatsAppLink("https://wa.me/stickerpack/a%20b"))
+    }
+
+    @Test
     fun leavesOtherLinks() {
         assertNull(parseWhatsAppLink("https://wa.me/"))
         assertNull(parseWhatsAppLink("https://wa.me/0123456789"))

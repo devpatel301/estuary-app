@@ -85,6 +85,7 @@ fun Resources.messageBodyText(body: MessageBody): String = when (body) {
         ?.let { getString(R.string.content_location_named, it) }
         ?: getString(R.string.content_location)
     is MessageBody.Contact -> getString(R.string.content_contact, body.contacts.joinToString(", ") { it.name })
+    is MessageBody.StickerPack -> getString(R.string.content_sticker_pack, body.name)
     is MessageBody.Redacted -> getString(R.string.content_redacted)
     is MessageBody.UnableToDecrypt -> getString(R.string.content_unable_to_decrypt)
     is MessageBody.Unsupported -> whatsAppPlaceholder(body.eventType) ?: getString(R.string.content_unsupported)

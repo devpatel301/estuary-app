@@ -103,6 +103,8 @@ interface ChatInfoNavigation {
     fun createIn(chat: ChatRef) {}
     /** Media, links and docs. */
     fun gallery(chat: ChatRef) {}
+    /** The chat's downloaded files, to clear them. */
+    fun storage(chat: ChatRef, title: String) {}
     fun starred(chat: ChatRef) {}
     /** Matrix: the room's threads. */
     fun threads(chat: ChatRef) {}
@@ -139,6 +141,8 @@ fun ChatInfoScreen(chat: ChatRef, nav: ChatInfoNavigation, modifier: Modifier = 
     var confirm by remember { mutableStateOf<Confirm?>(null) }
     var showPack by remember { mutableStateOf(false) }
     if (showPack) RoomPackPopup(chat) { showPack = false }
+    var exporting by remember { mutableStateOf(false) }
+    if (exporting) state.details?.let { ExportChatSheet(chat, it.name) { exporting = false } }
     var leavingSpace by remember { mutableStateOf(false) }
     val bubbleHint = stringResource(R.string.bubble_needs_approval)
     val pickAvatar = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -303,6 +307,8 @@ fun ChatInfoScreen(chat: ChatRef, nav: ChatInfoNavigation, modifier: Modifier = 
                 item {
                     Card(null) {
                         InfoRow(painterIcon = R.drawable.ic_image, title = stringResource(R.string.gallery_title)) { nav.gallery(chat) }
+                        InfoRow(painterIcon = R.drawable.ic_storage, title = stringResource(R.string.storage_chat_row)) { nav.storage(chat, details.name) }
+                        InfoRow(painterIcon = R.drawable.ic_file, title = stringResource(R.string.export_title)) { exporting = true }
                         InfoRow(Icons.Default.Star, stringResource(R.string.starred_title)) { nav.starred(chat) }
                         if (!whatsApp && !details.isDirect) {
                             InfoRow(painterIcon = R.drawable.ic_thread, title = stringResource(R.string.threads_title)) { nav.threads(chat) }
@@ -317,7 +323,21 @@ fun ChatInfoScreen(chat: ChatRef, nav: ChatInfoNavigation, modifier: Modifier = 
             if (!details.isDirect) {
                 item {
                     if (whatsApp) {
-                        WhatsAppSettings(details, enabled = details.can.changeGroupSettings && !state.busy, viewModel, onDisappearing = { choosing = Choice.Disappearing })
+                        // The admins' switches have a screen of their own (as on WhatsApp).
+                        Card(stringResource(R.string.ci_section_group_settings)) {
+                            InfoRow(Icons.Default.Lock, stringResource(R.string.ci_group_permissions), stringResource(R.string.ci_group_permissions_hint)) {
+                                nav.permissions(chat)
+                            }
+                            if (!details.isSpace) {
+                                InfoRow(
+                                    painterIcon = R.drawable.ic_history,
+                                    title = stringResource(R.string.ci_disappearing),
+                                    subtitle = disappearingLabel(details.disappearingSeconds ?: 0u),
+                                    enabled = details.can.changeGroupSettings && !state.busy,
+                                    onClick = { choosing = Choice.Disappearing },
+                                )
+                            }
+                        }
                     } else {
                         Card(stringResource(R.string.ci_section_settings)) {
                             InfoRow(Icons.Default.Lock, stringResource(R.string.ci_permissions), stringResource(R.string.ci_permissions_hint)) { nav.permissions(chat) }
@@ -505,6 +525,9 @@ private fun Header(details: ChatDetails, onChangeAvatar: (() -> Unit)?, onEditTo
         details.canonicalAlias?.let {
             Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
         }
+        details.peerUsername?.let {
+            Text("@$it", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+        }
         details.topic?.let { topic ->
             var expanded by remember { mutableStateOf(false) }
             Text(
@@ -544,9 +567,42 @@ private fun QuickAction(icon: ImageVector, label: String, onClick: () -> Unit) {
     }
 }
 
+/** A WhatsApp group's (or community's) permissions: who may edit it, send, add people; approval. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-private fun WhatsAppSettings(details: ChatDetails, enabled: Boolean, viewModel: ChatInfoViewModel, onDisappearing: () -> Unit) {
-    Card(stringResource(R.string.ci_section_group_settings)) {
+fun WhatsAppPermissionsScreen(chat: ChatRef, onBack: () -> Unit, modifier: Modifier = Modifier) {
+    val viewModel = chatInfoViewModel(chat)
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val snackbar = remember { androidx.compose.material3.SnackbarHostState() }
+    LaunchedEffect(viewModel) { viewModel.messages.collect { snackbar.showSnackbar(it) } }
+    androidx.compose.material3.Scaffold(
+        modifier = modifier,
+        topBar = {
+            androidx.compose.material3.TopAppBar(
+                navigationIcon = {
+                    androidx.compose.material3.IconButton(onClick = onBack) {
+                        Icon(androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back))
+                    }
+                },
+                title = { Text(stringResource(R.string.ci_group_permissions)) },
+            )
+        },
+        snackbarHost = { androidx.compose.material3.SnackbarHost(snackbar) },
+    ) { padding ->
+        val details = state.details
+        if (details == null) {
+            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) { androidx.compose.material3.CircularProgressIndicator() }
+            return@Scaffold
+        }
+        Column(Modifier.padding(padding).verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+            WhatsAppSettings(details, enabled = details.can.changeGroupSettings && !state.busy, viewModel)
+        }
+    }
+}
+
+@Composable
+private fun WhatsAppSettings(details: ChatDetails, enabled: Boolean, viewModel: ChatInfoViewModel) {
+    Card(null) {
         SwitchRow(stringResource(R.string.ci_only_admins_edit), stringResource(R.string.ci_only_admins_edit_hint), details.onlyAdminsEditInfo == true, enabled) {
             viewModel.change(ChatChange.OnlyAdminsEditInfo(it))
         }
@@ -560,15 +616,6 @@ private fun WhatsAppSettings(details: ChatDetails, enabled: Boolean, viewModel: 
         }
         SwitchRow(stringResource(R.string.ci_approval), stringResource(R.string.ci_approval_hint), details.approvalRequired == true, enabled) {
             viewModel.change(ChatChange.ApprovalRequired(it))
-        }
-        if (!details.isSpace) {
-            InfoRow(
-                painterIcon = R.drawable.ic_history,
-                title = stringResource(R.string.ci_disappearing),
-                subtitle = disappearingLabel(details.disappearingSeconds ?: 0u),
-                enabled = enabled,
-                onClick = onDisappearing,
-            )
         }
         if (!enabled) {
             Text(

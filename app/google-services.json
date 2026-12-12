@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "662507307967",
+    "project_id": "estuary-chat",
+    "storage_bucket": "estuary-chat.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:662507307967:android:8affb68949af72cbd1170a",
+        "android_client_info": {
+          "package_name": "chat.estuary"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCs1wq3Nz-fiJAxyzd0geCJwGDnovY8cSw"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

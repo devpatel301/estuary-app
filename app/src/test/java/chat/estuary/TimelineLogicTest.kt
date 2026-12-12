@@ -22,6 +22,7 @@ class TimelineLogicTest {
                 eventId = "\$$id",
                 senderId = sender,
                 senderName = sender.removePrefix("@"),
+                senderLabel = null,
                 isOwn = sender == "@me",
                 timestampMs = atMs.toULong(),
                 content = EventContent.Message(MessageBody.Text("hi $id", html = null)),
@@ -39,6 +40,7 @@ class TimelineLogicTest {
                 localId = null,
                 linkPreview = null,
                 isForwarded = false,
+                mentionsYou = false,
             ),
         ),
     )

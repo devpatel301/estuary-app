@@ -21,6 +21,7 @@ mod forward;
 mod index;
 pub mod keys;
 mod leave_space;
+mod lists;
 pub mod login;
 mod mentions;
 mod message_info;
@@ -217,6 +218,8 @@ pub struct MatrixNetwork {
     /// `None` until the spaces have loaded.
     spaces: watch::Receiver<Option<Vec<NetworkSpace>>>,
     space_service: Arc<SpaceService>,
+    /// Which spaces are the user's chat lists (kept out of spaces and chats).
+    lists: Arc<lists::ListMarks>,
     index: MessageIndex,
     /// Verification requests from the user's other sessions and from other people.
     verification_requests: broadcast::Sender<VerificationRequest>,
@@ -224,6 +227,8 @@ pub struct MatrixNetwork {
     incoming: broadcast::Sender<estuary_base::api::types::IncomingMessage>,
     /// New reactions to the user's messages, to notify.
     reactions: broadcast::Sender<estuary_base::api::types::IncomingReaction>,
+    /// Messages redacted, for their notifications to go.
+    removed: broadcast::Sender<estuary_base::api::types::RemovedMessage>,
     /// Calls others start, to ring or notify.
     calls: broadcast::Sender<estuary_base::api::types::IncomingCall>,
     /// Rooms with a call going on.
@@ -298,6 +303,7 @@ impl MatrixNetwork {
         let sync_service = Arc::new(sync_service);
         let index = MessageIndex::open(handle.dir().join(index::SEARCH_DB)).await?;
         let space_service = Arc::new(SpaceService::new(client.clone()).await);
+        let lists = lists::ListMarks::load(&client).await;
 
         // Another session of the user asks to verify this one (e.g. "verify this session"), or
         // another person asks to verify the user (see `trust`).
@@ -350,6 +356,34 @@ impl MatrixNetwork {
             },
         );
 
+        // Messages redacted in any room the sync covers, so their notifications can go.
+        let (removed, _) = broadcast::channel(32);
+        let removed_tx = removed.clone();
+        let removed_account = handle.id().to_string();
+        client.add_event_handler(
+            move |event: matrix_sdk::ruma::events::room::redaction::OriginalSyncRoomRedactionEvent,
+                  room: Room| {
+                let removed = removed_tx.clone();
+                let account_id = removed_account.clone();
+                async move {
+                    if removed.receiver_count() == 0 {
+                        return;
+                    }
+                    let Some(target) = event.redacts.or(event.content.redacts) else {
+                        return;
+                    };
+                    let _ = removed.send(estuary_base::api::types::RemovedMessage {
+                        chat: estuary_base::api::types::ChatRef {
+                            account_id,
+                            network: estuary_base::api::types::NetworkKind::Matrix,
+                            id: room.room_id().to_string(),
+                        },
+                        event_id: target.to_string(),
+                    });
+                }
+            },
+        );
+
         let (chats_tx, chats) = watch::channel(None);
         let (spaces_tx, spaces) = watch::channel(None);
         let (account_tx, account) = watch::channel(describe_account(&client, &handle));
@@ -360,13 +394,24 @@ impl MatrixNetwork {
         let reads = Arc::new(reads::Reads::default());
         let people = people::People::new();
         let tasks = vec![
-            runtime::spawn_guarded(mirror_spaces(space_service.clone(), spaces_tx)),
+            runtime::spawn_guarded(mirror_spaces(
+                space_service.clone(),
+                client.clone(),
+                lists.clone(),
+                spaces_tx,
+            )),
+            runtime::spawn_guarded(
+                lists
+                    .clone()
+                    .check_new_spaces(client.clone(), space_service.clone()),
+            ),
             runtime::spawn_guarded(mirror_room_list(
                 sync_service.room_list_service(),
                 handle.id().clone(),
                 chats_tx,
                 reads.clone(),
                 people.clone(),
+                lists.clone(),
             )),
             runtime::spawn_guarded({
                 let (reads, client) = (reads.clone(), client.clone());
@@ -402,10 +447,12 @@ impl MatrixNetwork {
             chats,
             spaces,
             space_service,
+            lists,
             index,
             verification_requests,
             incoming,
             reactions,
+            removed,
             calls,
             active_calls,
             typing,
@@ -461,6 +508,60 @@ impl Network for MatrixNetwork {
 
     fn incoming_reactions(&self) -> BoxStream<'static, estuary_base::api::types::IncomingReaction> {
         estuary_base::util::broadcast_stream(self.reactions.subscribe())
+    }
+
+    fn removed_messages(&self) -> BoxStream<'static, estuary_base::api::types::RemovedMessage> {
+        estuary_base::util::broadcast_stream(self.removed.subscribe())
+    }
+
+    /// Pushers: the homeserver calls the push gateway with only room and event ids
+    /// (`event_id_only`); the phone then fetches the message itself. Each account appends its
+    /// pusher, so accounts sharing the device's push address don't replace each other's.
+    async fn set_push(
+        &self,
+        target: Option<estuary_base::api::types::PushTarget>,
+        app_ids: Vec<String>,
+    ) -> Result<(), CoreError> {
+        use matrix_sdk::ruma::{
+            api::client::push::{PusherIds, PusherInit, PusherKind, get_pushers},
+            push::{HttpPusherData, PushFormat},
+        };
+        let existing = self
+            .client
+            .send(get_pushers::v3::Request::new())
+            .await
+            .map_err(|e| CoreError::network(format!("cannot read the push settings: {e}")))?;
+        for pusher in existing.pushers {
+            let ours = app_ids.contains(&pusher.ids.app_id);
+            let current = target
+                .as_ref()
+                .is_some_and(|t| t.app_id == pusher.ids.app_id && t.pushkey == pusher.ids.pushkey);
+            if ours && !current {
+                self.client
+                    .pusher()
+                    .delete(pusher.ids.clone())
+                    .await
+                    .map_err(|e| CoreError::network(format!("cannot remove an old push setting: {e}")))?;
+            }
+        }
+        if let Some(target) = target {
+            let mut data = HttpPusherData::new(target.gateway_url);
+            data.format = Some(PushFormat::EventIdOnly);
+            let pusher = PusherInit {
+                ids: PusherIds::new(target.pushkey, target.app_id),
+                kind: PusherKind::Http(data),
+                app_display_name: "Estuary".to_owned(),
+                device_display_name: target.device_name,
+                profile_tag: None,
+                lang: "en".to_owned(),
+            };
+            self.client
+                .pusher()
+                .set(pusher.into(), true)
+                .await
+                .map_err(|e| CoreError::network(format!("cannot turn on push: {e}")))?;
+        }
+        Ok(())
     }
 
     fn incoming_calls(&self) -> BoxStream<'static, estuary_base::api::types::IncomingCall> {
@@ -877,11 +978,21 @@ impl Network for MatrixNetwork {
                     }
                 }
             }
-            ChatAddress::Room { id, via } => self
-                .client
-                .join_room_by_id_or_alias(&id, &via)
-                .await
-                .map_err(|e| room_error(&format!("cannot join {id}"), e))?,
+            ChatAddress::Room { id, via } => {
+                // A room the user is in already: just open it.
+                let joined = <&RoomId>::try_from(&*id)
+                    .ok()
+                    .and_then(|room_id| self.client.get_room(room_id))
+                    .filter(|room| room.state() == RoomState::Joined);
+                match joined {
+                    Some(room) => room,
+                    None => self
+                        .client
+                        .join_room_by_id_or_alias(&id, &via)
+                        .await
+                        .map_err(|e| room_error(&format!("cannot join {id}"), e))?,
+                }
+            }
         };
         // Compute the name now; a brand-new room has no cached name until the next sync.
         let _ = room.display_name().await;
@@ -913,6 +1024,31 @@ impl Network for MatrixNetwork {
             .set_is_low_priority(low, None)
             .await
             .map_err(|e| room_error("cannot change the low-priority tag", e))
+    }
+
+    async fn chat_lists(&self) -> Result<Vec<estuary_base::api::types::ChatList>, CoreError> {
+        self.chat_lists_impl().await
+    }
+
+    async fn create_chat_list(&self, name: &str) -> Result<String, CoreError> {
+        self.create_chat_list_impl(name).await
+    }
+
+    async fn rename_chat_list(&self, list_id: &str, name: &str) -> Result<(), CoreError> {
+        self.rename_chat_list_impl(list_id, name).await
+    }
+
+    async fn delete_chat_list(&self, list_id: &str) -> Result<(), CoreError> {
+        self.delete_chat_list_impl(list_id).await
+    }
+
+    async fn set_in_chat_list(
+        &self,
+        list_id: &str,
+        chat_id: &str,
+        member: bool,
+    ) -> Result<(), CoreError> {
+        self.set_in_chat_list_impl(list_id, chat_id, member).await
     }
 
     async fn open_space(&self, space_id: &str) -> Result<Arc<dyn NetworkSpaceView>, CoreError> {
@@ -1038,6 +1174,10 @@ impl Network for MatrixNetwork {
             .create_room(request)
             .await
             .map_err(|e| room_error("cannot create the room", e))?;
+        if new.is_space {
+            // Not a chat list: shown as a space at once, without asking the server.
+            self.lists.set(&self.client, room.room_id(), Some(false)).await;
+        }
         if let Some(parent) = new.parent.as_deref()
             && let Ok(parent_id) = matrix_sdk::ruma::RoomId::parse(parent)
             && let Some(space) = self.client.get_room(&parent_id)
@@ -1097,6 +1237,10 @@ impl Network for MatrixNetwork {
                     member_count: room.num_joined_members.into(),
                     is_space: room.room_type == Some(RoomType::Space),
                     server: listed_by.clone(),
+                    is_joined: self
+                        .client
+                        .get_room(&room.room_id)
+                        .is_some_and(|r| r.state() == RoomState::Joined),
                 })
                 .collect(),
             next_batch: response.next_batch,
@@ -1253,9 +1397,12 @@ async fn mirror_room_list(
     tx: watch::Sender<Option<Vec<ChatSummary>>>,
     reads: Arc<reads::Reads>,
     people: Arc<people::People>,
+    lists: Arc<lists::ListMarks>,
 ) {
     loop {
-        if let Err(e) = mirror_room_list_once(&service, &account_id, &tx, &reads, &people).await {
+        if let Err(e) =
+            mirror_room_list_once(&service, &account_id, &tx, &reads, &people, &lists).await
+        {
             warn!("room list stopped: {e}");
         }
         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -1268,8 +1415,10 @@ async fn mirror_room_list_once(
     tx: &watch::Sender<Option<Vec<ChatSummary>>>,
     reads: &reads::Reads,
     people: &Arc<people::People>,
+    lists: &lists::ListMarks,
 ) -> Result<(), CoreError> {
     let mut learned = people.learned();
+    let mut list_marks = lists.subscribe();
     let list = service
         .all_rooms()
         .await
@@ -1298,6 +1447,8 @@ async fn mirror_room_list_once(
             }
             // Read here: show it at once.
             () = reads.changed.notified() => {}
+            // A chat list made here: out of the chats at once (see below).
+            Ok(()) = list_marks.changed() => {}
             // The name of someone the store doesn't know: the sender of a chat's latest message?
             // (`people` keeps the channel open.)
             learned = learned.recv() => {
@@ -1317,6 +1468,8 @@ async fn mirror_room_list_once(
         }
         let mut shown = rows.clone();
         reads.apply(&mut shown);
+        // Spaces are filtered out above, but a list just made isn't known as one until it syncs.
+        lists.drop_lists(&mut shown);
         tx.send_replace(Some(shown));
     }
     Ok(())
@@ -1582,30 +1735,65 @@ fn shown_preview(
 }
 
 /// Keeps `tx` equal to the account's joined spaces (top level and one level below), each with the
-/// rooms it contains.
-async fn mirror_spaces(service: Arc<SpaceService>, tx: watch::Sender<Option<Vec<NetworkSpace>>>) {
+/// rooms it contains. The user's chat lists (spaces to the SDK) are left out, as spaces and as
+/// rooms in spaces.
+async fn mirror_spaces(
+    service: Arc<SpaceService>,
+    client: Client,
+    lists: Arc<lists::ListMarks>,
+    tx: watch::Sender<Option<Vec<NetworkSpace>>>,
+) {
     let (initial, mut updates) = service.subscribe_to_space_filters().await;
     let mut filters: Vector<SpaceFilter> = initial;
+    let mut list_marks = lists.subscribe();
     loop {
-        tx.send_replace(Some(filters.iter().map(network_space).collect()));
-        let Some(diffs) = updates.next().await else {
-            return;
-        };
-        for diff in diffs {
-            diff.apply(&mut filters);
+        let hides = |id: &RoomId| lists.hides_id(&client, id);
+        let entries: Vec<(&str, u8)> = filters
+            .iter()
+            .map(|filter| (filter.space_room.room_id.as_str(), filter.level))
+            .collect();
+        let hidden: std::collections::HashSet<&str> = filters
+            .iter()
+            .map(|filter| &filter.space_room.room_id)
+            .filter(|id| hides(id))
+            .map(|id| id.as_str())
+            .collect();
+        let shown = lists::shown_spaces(&entries, |id| hidden.contains(id))
+            .into_iter()
+            .map(|(index, is_top_level)| network_space(&filters[index], is_top_level, &hides))
+            .collect();
+        tx.send_replace(Some(shown));
+        tokio::select! {
+            diffs = updates.next() => {
+                let Some(diffs) = diffs else { return };
+                for diff in diffs {
+                    diff.apply(&mut filters);
+                }
+            }
+            // Learned whether a space is a list.
+            Ok(()) = list_marks.changed() => {}
         }
     }
 }
 
-fn network_space(filter: &SpaceFilter) -> NetworkSpace {
+fn network_space(
+    filter: &SpaceFilter,
+    is_top_level: bool,
+    hides: &impl Fn(&RoomId) -> bool,
+) -> NetworkSpace {
     let room = &filter.space_room;
     NetworkSpace {
         id: room.room_id.to_string(),
         name: room.display_name.clone(),
         avatar_url: room.avatar_url.as_ref().map(ToString::to_string),
         member_count: room.num_joined_members,
-        children: filter.descendants.iter().map(ToString::to_string).collect(),
-        is_top_level: filter.level == 0,
+        children: filter
+            .descendants
+            .iter()
+            .filter(|id| !hides(id))
+            .map(ToString::to_string)
+            .collect(),
+        is_top_level,
     }
 }
 

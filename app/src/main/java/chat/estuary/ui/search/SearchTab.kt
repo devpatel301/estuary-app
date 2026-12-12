@@ -1,5 +1,6 @@
 package chat.estuary.ui.search
 
+import chat.estuary.ui.inbox.rememberPinWithLimit
 import chat.estuary.privacy.ChatLock
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.platform.LocalContext
@@ -296,6 +297,8 @@ private fun SearchResults(
     bottomClearance: Dp,
 ) {
     var optionsFor by remember { mutableStateOf<ChatSummary?>(null) }
+    val pinApp = LocalContext.current.applicationContext as EstuaryApplication
+    val pin = rememberPinWithLimit { c, on -> changeChat(pinApp) { setFavourite(c.chat, on) } }
     // A chat's long-press options, as in the Chats list (the row stays current as its
     // tags change).
     optionsFor?.let { held ->
@@ -304,7 +307,7 @@ private fun SearchResults(
         ChatOptionsSheet(
             chat = current,
             onDismiss = { optionsFor = null },
-            onSetFavourite = { on -> changeChat(app) { setFavourite(current.chat, on) } },
+            onSetFavourite = { on -> pin(current, on) },
             onSetLowPriority = { on -> changeChat(app) { setLowPriority(current.chat, on) } },
             space = spaceOf(current),
         )
@@ -347,7 +350,7 @@ private fun SearchResults(
                             app,
                             chat,
                             action,
-                            onSetFavourite = { c, on -> changeChat(app) { setFavourite(c.chat, on) } },
+                            onSetFavourite = pin,
                             onSetLowPriority = { c, on -> changeChat(app) { setLowPriority(c.chat, on) } },
                         )
                     },

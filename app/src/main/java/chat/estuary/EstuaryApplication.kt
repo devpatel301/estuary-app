@@ -21,6 +21,12 @@ import chat.estuary.notifications.MessageNotifier
 import chat.estuary.share.SharePayload
 import chat.estuary.service.SyncService
 import chat.estuary.core.CoreState
+import chat.estuary.core.LockedChatsListener
+import chat.estuary.core.NetworkKind
+import kotlinx.coroutines.flow.combine
+import android.util.Log
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -149,12 +155,50 @@ class EstuaryApplication : Application(), SingletonImageLoader.Factory {
         return taken
     }
 
+    /**
+     * WhatsApp's chat lock and Estuary's locked chats in step: chats locked there lock here, and
+     * locking a WhatsApp chat here locks it there.
+     */
+    private fun followNetworkChatLocks() {
+        chatLock.onChange = { chat, locked ->
+            if (chat.network == NetworkKind.WHATS_APP) {
+                appScope.launch {
+                    runCatching { core.get().setChatLocked(chat, locked) }
+                        .onFailure { Log.w("ChatLock", "cannot change the chat's lock on WhatsApp", it) }
+                }
+            }
+        }
+        appScope.launch {
+            core.state
+                .map { it is CoreState.Running }
+                .distinctUntilChanged()
+                .collectLatest { running ->
+                    if (!running) return@collectLatest
+                    val handle = core.get().subscribeLockedChats(object : LockedChatsListener {
+                        override fun onLocked(accountId: String, chatIds: List<String>) {
+                            chatLock.followNetwork(accountId, chatIds)
+                        }
+                    })
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        handle.cancel()
+                        handle.close()
+                    }
+                }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
+        chat.estuary.diagnostics.MemoryReport.install(this)
+        // A backup being restored goes in place before anything opens the data it replaces.
+        chat.estuary.backup.Backup.applyPendingRestore(this)
         notifier.createChannels()
         // Watches the process from the start: the app opens locked when the lock is on.
         appLock = AppLock(this, prefs)
         chatLock = ChatLock(this)
+        followNetworkChatLocks()
         phonebook.start(appScope)
         CorePrefsSync(core, prefs).start(appScope)
         // Matrix calls others start (rings only while Matrix calls are on).
@@ -162,14 +206,36 @@ class EstuaryApplication : Application(), SingletonImageLoader.Factory {
         // Alarms don't survive a reboot (or an app update): set the next scheduled message's.
         ScheduledSender.arm(this)
         appScope.launch { ScheduledSender.sendDue(this@EstuaryApplication) }
-        // Keep the connections open whenever there is an account (e.g. right after the first
-        // sign-in). Starting it only works while the app is in the foreground; boot and the
-        // system's restarts of the sticky service cover the rest.
+        // Notifications run with the app, not only with the background connection: push (Matrix)
+        // can wake the app without it.
+        messageNotifier.start(appScope)
+        // Push for Matrix, as the preference says, set up again when the accounts change.
         appScope.launch {
-            core.state
-                .map { it is CoreState.Running && it.accounts.isNotEmpty() }
+            combine(
+                core.state.map { state -> (state as? CoreState.Running)?.accounts.orEmpty().filter { it.network == NetworkKind.MATRIX }.map { it.id }.toSet() },
+                prefs.prefs.map { it.pushDelivery },
+            ) { matrix, delivery -> matrix to delivery }
                 .distinctUntilChanged()
-                .collect { if (it) SyncService.start(this@EstuaryApplication) }
+                .collectLatest { (matrix, _) ->
+                    if (matrix.isNotEmpty()) runCatching { chat.estuary.push.Push.sync(this@EstuaryApplication) }
+                }
+        }
+        // Keep the connections open while needed: any WhatsApp account (it has no push), or
+        // Matrix without working push (e.g. right after the first sign-in). Starting it only works
+        // while the app is in the foreground; boot and the system's restarts of the sticky service
+        // cover the rest.
+        appScope.launch {
+            combine(core.state, chat.estuary.push.Push.ready) { state, _ ->
+                (state as? CoreState.Running)?.accounts?.let { chat.estuary.push.Push.connectionNeeded(it) }
+            }
+                .distinctUntilChanged()
+                .collect { needed ->
+                    when (needed) {
+                        true -> SyncService.start(this@EstuaryApplication)
+                        false -> SyncService.stop(this@EstuaryApplication)
+                        null -> {}
+                    }
+                }
         }
     }
 }

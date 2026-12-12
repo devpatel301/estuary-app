@@ -46,8 +46,6 @@ class SyncService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val app get() = application as EstuaryApplication
 
-    /** WhatsApp linking keeps the service up before the account exists. */
-    private val held = MutableStateFlow(false)
     private var releaseJob: Job? = null
     private var started = false
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -203,6 +201,9 @@ class SyncService : Service() {
         .build()
 
     companion object {
+        /** WhatsApp linking keeps the service up before the account exists (and [stop] off). */
+        private val held = MutableStateFlow(false)
+
         private const val TAG = "SyncService"
         private const val NOTIFICATION_ID = 0x5e1
         private const val ACTION_START = "chat.estuary.action.START_SYNC"
@@ -212,6 +213,12 @@ class SyncService : Service() {
 
         /** Starts the service (if not running). Allowed from the foreground, at boot, and with the battery exemption. */
         fun start(context: Context) = send(context, ACTION_START)
+
+        /** Stops it: push brings the messages now (Matrix only, push working). */
+        fun stop(context: Context) {
+            if (held.value) return
+            runCatching { context.stopService(Intent(context, SyncService::class.java)) }
+        }
 
         /** Keeps the service up even without accounts, until [release] (WhatsApp linking). */
         fun keepAlive(context: Context) = send(context, ACTION_KEEP_ALIVE)

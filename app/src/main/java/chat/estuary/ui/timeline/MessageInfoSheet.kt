@@ -113,6 +113,16 @@ fun MessageInfoSheet(
                             )
                         }
                     }
+                    shown.historySharedBy?.let { by ->
+                        item(key = "shared") {
+                            Text(
+                                stringResource(R.string.message_info_history_shared, by),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
                     item(key = "read-header") {
                         HorizontalDivider(Modifier.padding(top = 8.dp))
                         SectionTitle(stringResource(R.string.message_info_read_by))

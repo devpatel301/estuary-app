@@ -18,6 +18,9 @@ sealed interface WhatsAppLink {
 
     /** A group or community invite, as `https://chat.whatsapp.com/<code>`. */
     data class Invite(val link: String) : WhatsAppLink
+
+    /** One of WhatsApp's sticker packs (`wa.me/stickerpack/<id>`), to add to the user's stickers. */
+    data class StickerPack(val link: String) : WhatsAppLink
 }
 
 /**
@@ -29,6 +32,7 @@ sealed interface WhatsAppLink {
  *   (`wa.me/c/<number>`) or product (`wa.me/p/<id>/<number>`), which open the chat;
  * - `https://wa.me/?text=…`: text to send to a chat the user picks;
  * - `https://wa.me/qr/<code>`, `https://wa.me/message/<code>`;
+ * - `https://wa.me/stickerpack/<id>` (also on `api.whatsapp.com`): a sticker pack to add;
  * - `https://api.whatsapp.com/send?phone=…&text=…` (and `/send/`), `web.whatsapp.com/send?…`,
  *   `api.whatsapp.com/message/<code>`;
  * - `https://chat.whatsapp.com/<code>` (and `/invite/<code>`) group invites;
@@ -59,6 +63,7 @@ fun parseWhatsAppLink(url: String): WhatsAppLink? {
             parts[0].equals("send", ignoreCase = true) && parts.size == 1 -> sendLink(query)
             parts[0].equals("qr", ignoreCase = true) || parts[0].equals("message", ignoreCase = true) ->
                 coded(parts, host)
+            parts[0].equals("stickerpack", ignoreCase = true) && parts.size == 2 -> stickerPackOf(parts[1])
             parts[0].equals("c", ignoreCase = true) && parts.size == 2 -> numberOf(parts[1])?.let { WhatsAppLink.Person(it) }
             parts[0].equals("p", ignoreCase = true) && parts.size == 3 -> numberOf(parts[2])?.let { WhatsAppLink.Person(it) }
             parts.size == 1 -> numberOf(parts[0])?.let { WhatsAppLink.Person(it, textOf(query)) }
@@ -69,6 +74,8 @@ fun parseWhatsAppLink(url: String): WhatsAppLink? {
             parts.isEmpty() || (parts.size == 1 && parts[0].equals("send", ignoreCase = true)) -> sendLink(query)
             parts[0].equals("message", ignoreCase = true) || parts[0].equals("qr", ignoreCase = true) ->
                 coded(parts, host)
+            parts[0].equals("stickerpack", ignoreCase = true) && parts.size == 2 && host == "api.whatsapp.com" ->
+                stickerPackOf(parts[1])
             else -> null
         }
         "chat.whatsapp.com" -> when {
@@ -79,6 +86,11 @@ fun parseWhatsAppLink(url: String): WhatsAppLink? {
         else -> null
     }
 }
+
+/** A sticker pack link, if [id] looks like a pack id (plain letters, digits, `_`, `-`, `.`). */
+private fun stickerPackOf(id: String): WhatsAppLink? =
+    id.takeIf { it.isNotEmpty() && it.length <= 128 && it.all { c -> c.isLetterOrDigit() && c.code < 128 || c in "_-." } }
+        ?.let { WhatsAppLink.StickerPack("https://wa.me/stickerpack/$it") }
 
 /** Whether [url] is on one of WhatsApp's link domains (open or not by Estuary). */
 fun isWhatsAppHost(url: String): Boolean {
@@ -141,4 +153,5 @@ private fun queryOf(query: String): Map<String, String> {
 }
 
 private fun decode(text: String): String =
-    runCatching { URLDecoder.decode(text, Charsets.UTF_8) }.getOrElse { text }
+    // The Charset overload is Android 13+; the name one works everywhere.
+    runCatching { URLDecoder.decode(text, "UTF-8") }.getOrElse { text }

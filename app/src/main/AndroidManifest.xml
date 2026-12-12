@@ -56,6 +56,10 @@
         <intent>
             <action android:name="android.intent.action.DIAL" />
         </intent>
+        <!-- Translating messages in a translation app (Translation.kt). -->
+        <intent>
+            <action android:name="android.intent.action.TRANSLATE" />
+        </intent>
     </queries>
 
     <application
@@ -186,10 +190,13 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
-        <!-- A Matrix call (and the incoming-call screen). Its own task, so the call stays in
-             picture-in-picture while the app is used; configuration changes don't restart it. -->
+        <!-- A call (and the incoming-call screen). Its own task, so the call stays in
+             picture-in-picture while the app is used; configuration changes don't restart it.
+             The task leaves the recent apps once the call is over: opened from there, it would
+             only show an old call (and once called again). -->
         <activity
             android:name=".calls.CallActivity"
+            android:autoRemoveFromRecents="true"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
             android:excludeFromRecents="false"
             android:exported="false"
@@ -199,6 +206,29 @@
             android:supportsPictureInPicture="true"
             android:taskAffinity="chat.estuary.call"
             android:theme="@style/Theme.Estuary" />
+        <!-- Matrix push through Firebase (Estuary's gateway). No token is made unless Firebase
+             push is the chosen delivery; nothing is sent to Firebase Analytics. -->
+        <service
+            android:name=".push.FirebasePushService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+        <meta-data
+            android:name="firebase_messaging_auto_init_enabled"
+            android:value="false" />
+        <meta-data
+            android:name="firebase_analytics_collection_enabled"
+            android:value="false" />
+        <!-- Matrix push through a UnifiedPush distributor (ntfy and others). -->
+        <service
+            android:name=".push.UnifiedPushService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="org.unifiedpush.android.connector.PUSH_EVENT" />
+            </intent-filter>
+        </service>
         <!-- Keeps a call's microphone and camera going in the background. -->
         <service
             android:name=".calls.CallService"

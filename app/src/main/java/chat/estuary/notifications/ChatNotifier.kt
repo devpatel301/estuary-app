@@ -33,6 +33,8 @@ data class NotificationLine(
     val senderIcon: IconCompat? = null,
     /** What shows instead of [text] when message text is hidden; "New message" when `null`. */
     val hiddenText: CharSequence? = null,
+    /** The message shown (not set for reactions and replies), to take it out if it's deleted. */
+    val eventId: String? = null,
 )
 
 /** What happened when the user asked to open a chat as a bubble. */
@@ -95,6 +97,19 @@ class ChatNotifier(private val context: Context) {
 
     fun cancel(target: ChatTarget) {
         manager.cancel(target.key, NOTIFICATION_ID)
+    }
+
+    /**
+     * The chats whose notifications are still up, posted by an earlier run of the app (whose
+     * memory of them is gone): from what each notification carries (see [post]).
+     */
+    fun posted(): List<ChatTarget> = try {
+        platform.activeNotifications
+            .filter { it.id == NOTIFICATION_ID }
+            .mapNotNull { ChatTarget.from(it.notification.extras) }
+    } catch (e: RuntimeException) {
+        Log.w(TAG, "cannot list the posted notifications", e)
+        emptyList()
     }
 
     /** Cancels the chat's notification, unless it backs a bubble (cancelling would close it). */
@@ -244,6 +259,8 @@ class ChatNotifier(private val context: Context) {
             .setSilent(silent)
             .apply { if (!openBubble) actions(target).forEach(::addAction) }
             .apply { shown.lastOrNull()?.let { setWhen(it.timestampMs) } }
+            // Which chat, for [posted] after the app restarts.
+            .addExtras(target.toBundle())
             .build()
         try {
             manager.notify(target.key, NOTIFICATION_ID, notification)

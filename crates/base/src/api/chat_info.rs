@@ -18,4 +18,8 @@ pub struct MessageInfo {
     /// The network reports who a message reached (WhatsApp, own messages). Matrix doesn't, so
     /// it has no "delivered to".
     pub tracks_delivery: bool,
+    /// Matrix: the user could read this message only because someone shared the room's earlier
+    /// messages with them when they were invited (MSC4268); this is who (a name, else a user id).
+    #[uniffi(default = None)]
+    pub history_shared_by: Option<String>,
 }

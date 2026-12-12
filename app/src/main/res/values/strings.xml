@@ -77,6 +77,16 @@
     <string name="filter_favourites">Favourites</string>
     <string name="filter_low_priority">Low priority</string>
     <string name="filter_invites">Invites</string>
+    <string name="lists_options">List options</string>
+    <string name="lists_add_to">Add to list</string>
+    <string name="lists_none">No lists yet.</string>
+    <string name="lists_new">New list</string>
+    <string name="lists_name">List name</string>
+    <string name="lists_rename">Rename list</string>
+    <string name="lists_delete">Delete list</string>
+    <string name="lists_delete_title">Delete “%1$s”?</string>
+    <string name="lists_delete_text">The chats in it stay. The list goes from your other devices too.</string>
+    <string name="lists_synced">Lists are the same on your other devices. On WhatsApp they are its lists; on Matrix they are private spaces only you are in, which other apps show as spaces.</string>
     <string name="filter_clear">Clear filters</string>
     <string name="chat_option_favourite">Favourite</string>
     <string name="chat_option_favourite_matrix">Kept with your favourites on all your Matrix apps</string>
@@ -233,8 +243,8 @@
         <item quantity="other">%d files</item>
     </plurals>
     <string name="new_chat_summary">Message a person, a phone number or a room</string>
-    <string name="new_chat_search_hint">Name, @user:server or phone number</string>
-    <string name="new_chat_hint">Search people by name in your Matrix server\'s directory and your WhatsApp contacts, or type a Matrix ID (@alice:matrix.org), a room address (#room:server) or a phone number with its country code.</string>
+    <string name="new_chat_search_hint">Name, @user:server, phone number or @username</string>
+    <string name="new_chat_hint">Search people by name in your Matrix server\'s directory and your WhatsApp contacts, or type a Matrix ID (@alice:matrix.org), a room address (#room:server), a phone number with its country code, or a WhatsApp @username (with its username key after it, if they have one).</string>
     <string name="new_chat_with">Message %1$s</string>
     <string name="new_chat_existing">Your chats</string>
     <string name="new_chat_people">People</string>
@@ -282,6 +292,7 @@
     <string name="space_more_groups">Groups you\'re not in</string>
     <string name="space_load_more">Show more</string>
     <string name="space_join">Join</string>
+    <string name="directory_open">Open</string>
     <plurals name="space_rooms">
         <item quantity="one">%1$d room</item>
         <item quantity="other">%1$d rooms</item>
@@ -337,6 +348,53 @@
     <string name="timeline_reply_loading">Loading the message…</string>
     <string name="timeline_reply_unknown">Someone</string>
     <string name="composer_placeholder">Message</string>
+    <string name="add_account_restore">Restore from a backup</string>
+    <string name="prefs_push">Matrix messages arrive by</string>
+    <string name="prefs_push_firebase">Google (Firebase)</string>
+    <string name="prefs_push_unified">UnifiedPush</string>
+    <string name="prefs_push_connection">Background connection</string>
+    <string name="prefs_push_summary_firebase">Google wakes Estuary when a message comes. Only the chat\'s and message\'s ids pass through Google and Estuary\'s push server; the message itself comes from your homeserver. WhatsApp always uses the background connection.</string>
+    <string name="prefs_push_summary_unified">Your UnifiedPush app (like ntfy) wakes Estuary when a message comes. WhatsApp always uses the background connection.</string>
+    <string name="prefs_push_summary_connection">Estuary stays connected in the background, with an ongoing notification.</string>
+    <string name="prefs_push_summary_unavailable">Push isn\'t available on this phone, so Estuary stays connected in the background.</string>
+    <string name="backup_title">Backup</string>
+    <string name="backup_intro">Save everything in Estuary to one file: your accounts and their keys, your chats and your settings. It\'s locked with a passphrase you choose. Keep the file somewhere safe, like your cloud storage.</string>
+    <string name="backup_export">Back up now</string>
+    <string name="backup_restore_intro">On a new phone, restore a backup to carry on where you left off.</string>
+    <string name="backup_restore">Restore a backup</string>
+    <string name="backup_restore_warning">This replaces everything in Estuary on this phone with the backup. Your WhatsApp link and Matrix sessions move here: stop using Estuary on the old phone (uninstall it there), or the two will clash.</string>
+    <string name="backup_passphrase_new">Choose a passphrase. You\'ll need it to restore, and it can\'t be recovered.</string>
+    <string name="backup_passphrase">Passphrase</string>
+    <string name="backup_passphrase_again">Passphrase again</string>
+    <string name="backup_passphrase_short">At least %d characters</string>
+    <string name="backup_continue">Continue</string>
+    <string name="backup_saving">Saving the backup…</string>
+    <string name="backup_opening">Opening the backup…</string>
+    <string name="backup_saved">Backup saved</string>
+    <string name="backup_wrong_passphrase">Wrong passphrase, or not an Estuary backup</string>
+    <string name="backup_failed">Couldn\'t finish: %s</string>
+    <string name="backup_restart_title">Restart to finish</string>
+    <string name="backup_restart_text">Estuary restarts and opens with the restored backup.</string>
+    <string name="backup_restart">Restart now</string>
+    <string name="settings_backup">Backup</string>
+    <string name="settings_backup_summary">Save everything to a file, or restore one</string>
+    <string name="ci_share_history">Share recent messages</string>
+    <string name="ci_share_history_hint">The people you add see up to 100 of the group\'s recent text messages, from the last 14 days.</string>
+    <!-- After adding people with "Share recent messages" on. -->
+    <string name="ci_share_history_done">Added, with the group\'s recent messages</string>
+    <string name="ci_share_history_not_allowed">Added. WhatsApp doesn\'t let linked devices share this group\'s messages yet, so share them from WhatsApp on your phone if you want to.</string>
+    <string name="ci_share_history_nothing">Added. There were no recent messages to share.</string>
+    <string name="ci_share_history_not_sent">Added, but the recent messages couldn\'t be sent</string>
+    <string name="prefs_map_previews">Map previews</string>
+    <string name="prefs_map_previews_summary">Shared places show a small map in chats. It comes from OpenFreeMap, whose servers see the area and your IP address.</string>
+    <string name="ci_member_tag">Your tag in this group</string>
+    <string name="ci_member_tag_hint">A few words by your name in this group, like a role or a nickname. Everyone in the group sees it.</string>
+    <string name="ci_member_tag_add">Add a tag</string>
+    <string name="ci_member_tag_save">Save</string>
+    <string name="ci_member_tag_remove">Remove</string>
+    <string name="ci_member_tag_saved">Tag updated</string>
+    <string name="composer_only_admins_hint">Only admins can send messages</string>
+    <string name="composer_only_admins">Only admins can send messages in this group. Commands like /help still work.</string>
     <string name="composer_send">Send</string>
     <string name="timeline_open_bubble">Open as bubble</string>
     <string name="bubble_needs_approval">To let this chat float as a bubble, tap the bubble button on the notification that just came in.</string>
@@ -595,11 +653,25 @@
     <string name="message_more_reactions">More reactions</string>
     <string name="message_reply">Reply</string>
     <string name="message_copy">Copy</string>
+    <string name="message_translate">Translate</string>
+    <string name="translate_title">Translation</string>
+    <string name="translate_from">Translated on this phone from %1$s</string>
+    <string name="translate_on_phone">Translated on this phone</string>
+    <string name="translate_same">This is already in %1$s.</string>
+    <string name="translate_failed">This phone could not translate it.</string>
+    <string name="translate_unavailable">No app on this phone can translate</string>
     <string name="message_copied">Copied</string>
     <string name="message_edit">Edit</string>
     <string name="message_delete">Delete</string>
     <string name="message_delete_title">Delete for everyone?</string>
     <string name="message_delete_text">The message will be removed for everyone in this chat.</string>
+    <plurals name="selection_delete_title">
+        <item quantity="one">Delete %d message?</item>
+        <item quantity="other">Delete %d messages?</item>
+    </plurals>
+    <string name="selection_delete_text">For everyone removes them from this chat for everyone; for me only hides them here.</string>
+    <string name="selection_delete_text_mine">Some of them can\'t be deleted for everyone (only your own, sent recently, can). They\'ll be hidden here.</string>
+    <string name="selection_delete_everyone">Delete for everyone</string>
     <string name="composer_editing">Editing message</string>
     <string name="typing_direct">typing…</string>
     <string name="typing_one">%1$s is typing…</string>
@@ -609,6 +681,7 @@
     <string name="media_retry">Try again</string>
     <string name="media_play">Play</string>
     <string name="media_pause">Pause</string>
+    <string name="media_speed">Playback speed %1$s</string>
     <string name="media_voice">Voice message</string>
     <string name="media_share">Share</string>
     <string name="media_save">Save to device</string>
@@ -700,6 +773,8 @@
     <string name="ci_reset_link_hint">The old link stops working</string>
     <string name="ci_reset_link_text">Anyone with the current link won\'t be able to join with it any more.</string>
     <string name="ci_section_settings">Settings</string>
+    <string name="ci_group_permissions">Group permissions</string>
+    <string name="ci_group_permissions_hint">Who can edit the group, send messages and add people</string>
     <string name="ci_section_group_settings">Group settings</string>
     <string name="ci_permissions">Roles and permissions</string>
     <string name="ci_permissions_hint">Who can do what in this chat</string>
@@ -772,6 +847,7 @@
     <string name="ci_invite_n">Invite (%1$d)</string>
     <string name="ci_invite_hint_matrix">Name or @user:server</string>
     <string name="ci_invite_hint_wa">Name or phone number</string>
+    <string name="ci_invite_shares_history">The people you invite can also read this chat\'s earlier messages: Estuary sends them the keys (your account has to be verified).</string>
     <string name="perm_intro">The level needed for each action. 0, 50 and 100 are usually members, moderators and admins, but any number works. You can\'t set anything above your own level.</string>
     <string name="perm_section_users">Users</string>
     <string name="perm_users_default">Default level for new members</string>
@@ -848,6 +924,9 @@
     <string name="profile_remove_photo">Remove photo</string>
     <string name="profile_name">Your name</string>
     <string name="profile_about">About</string>
+    <string name="profile_username">Username</string>
+    <string name="profile_username_key">Username key: %1$s. People who find you by your username need it. You can change both in the WhatsApp app on your phone.</string>
+    <string name="profile_username_hint">You can change it in the WhatsApp app on your phone.</string>
     <string name="profile_status">Status</string>
     <string name="profile_status_hint">Shown with your presence, where your server shares it</string>
     <string name="ci_add_topic">Add a topic</string>
@@ -869,4 +948,8 @@
         <item quantity="one">%d asking to join</item>
         <item quantity="other">%d asking to join</item>
     </plurals>
+    <!-- Pinning a 4th WhatsApp chat -->
+    <string name="pin_limit_title">WhatsApp shows 3 pinned chats</string>
+    <string name="pin_limit_text">This account already has %1$d pinned chats. Estuary keeps them all pinned, but WhatsApp on your phone shows only the 3 you pinned last (up to 20 with WhatsApp Plus).</string>
+    <string name="pin_limit_pin">Pin anyway</string>
 </resources>

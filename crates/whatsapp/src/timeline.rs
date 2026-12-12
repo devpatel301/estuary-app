@@ -154,6 +154,19 @@ impl NetworkTimeline for WhatsAppTimeline {
             Some(network) => network.own_id().await.ok(),
             None => None,
         };
+        // The user's phone-number and LID user parts: mentions use either.
+        let own_users: Vec<String> = self
+            .network
+            .upgrade()
+            .and_then(|network| network.client_opt())
+            .map(|client| {
+                [client.pn(), client.lid()]
+                    .into_iter()
+                    .flatten()
+                    .map(|jid| jid.user.to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
         let task = runtime::spawn_guarded(async move {
             let mut changes = store.changes();
             let mut items: Vec<TimelineItem> = Vec::new();
@@ -192,7 +205,11 @@ impl NetworkTimeline for WhatsAppTimeline {
                             std::iter::once(&r.body)
                                 .chain(r.reply_to.as_ref().and_then(|q| q.body.as_ref()))
                         }));
-                        let names = mentions::names_for(&store, wanted).await;
+                        let mut names = mentions::names_for(&store, wanted).await;
+                        if is_group {
+                            names.member_labels =
+                                store.member_labels(&chat).await.unwrap_or_default();
+                        }
                         let mut new_items = build_items(
                             &chat,
                             &rows,
@@ -204,6 +221,7 @@ impl NetworkTimeline for WhatsAppTimeline {
                         );
                         count_votes(&mut new_items, &votes, own.as_deref());
                         mark_own_answers(&mut new_items, own.as_deref());
+                        mark_mentions_you(&mut new_items, &rows, &own_users);
                         let diffs = if first {
                             vec![TimelineDiff::Reset {
                                 items: new_items.clone(),
@@ -733,6 +751,40 @@ pub(crate) fn own_answer(
     }
 }
 
+/// Flags the messages that mention the user (by phone number or LID, or everyone) or reply to
+/// one of their messages, as WhatsApp's @ button goes through them.
+fn mark_mentions_you(items: &mut [TimelineItem], rows: &[MessageRow], own_users: &[String]) {
+    let mentioning: HashSet<&str> = rows
+        .iter()
+        .filter(|row| !row.from_me)
+        .filter(|row| {
+            let replies_to_me = row.reply_to.as_ref().is_some_and(|reply| reply.from_me);
+            let mentioned = mentions::text_of(&row.body).is_some_and(|(_, mentions)| {
+                mentions.everyone
+                    || mentions.people.iter().any(|jid| {
+                        let user = jid.split('@').next().unwrap_or_default();
+                        own_users.iter().any(|own| own == user)
+                    })
+            });
+            replies_to_me || mentioned
+        })
+        .map(|row| row.id.as_str())
+        .collect();
+    if mentioning.is_empty() {
+        return;
+    }
+    for item in items {
+        if let TimelineItemContent::Event { event } = &mut item.content
+            && event
+                .event_id
+                .as_deref()
+                .is_some_and(|id| mentioning.contains(id))
+        {
+            event.mentions_you = true;
+        }
+    }
+}
+
 /// WhatsApp lets senders edit a message for 15 minutes.
 const EDIT_WINDOW_MS: i64 = 15 * 60 * 1000;
 
@@ -766,9 +818,14 @@ fn event(
     };
     TimelineEvent {
         is_forwarded: row.forwarded > 0,
+        // Set by `mark_mentions_you`, which knows the user's ids.
+        mentions_you: false,
         forwarded_from: None,
         event_id: Some(row.id.clone()),
         sender_id: row.sender.clone(),
+        sender_label: (is_group && !row.from_me)
+            .then(|| names.member_labels.get(&row.sender).cloned())
+            .flatten(),
         sender_name,
         is_own: row.from_me,
         timestamp_ms: millis(row.timestamp_ms),
@@ -808,7 +865,11 @@ fn event(
             content: reply.body.as_ref().map(|body| EventContent::Message {
                 body: mentions::shown_body(body, None, names),
             }),
-            from_chat: None,
+            // "Reply privately": the group the quoted message is in, to open it there.
+            from_chat: reply.chat.as_ref().map(|group| estuary_base::api::types::ReplyChat {
+                id: group.clone(),
+                name: None,
+            }),
         }),
         can_reply: !matches!(row.status, Status::Sending | Status::Failed) && shown,
         read_by,

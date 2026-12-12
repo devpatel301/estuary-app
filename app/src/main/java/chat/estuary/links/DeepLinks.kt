@@ -30,7 +30,7 @@ import kotlinx.coroutines.withContext
  *   (joined if needed) or message;
  * - WhatsApp: every link [parseWhatsAppLink] reads (a chat with a number, with text for the
  *   composer; text to share; contact QR and business message links; group invites, previewed in
- *   a sheet before joining). Other WhatsApp links (channels, call links) open in the browser;
+ *   a sheet before joining; sticker packs, added from a sheet). Other WhatsApp links (channels, call links) open in the browser;
  * - `estuary://` with any of those after it: `estuary://matrix.to/#/@alice:example.org`,
  *   `estuary://wa.me/91…`, or `estuary://matrix/u/alice:example.org` for a `matrix:` URI.
  *
@@ -137,6 +137,7 @@ object DeepLinks {
                 withContext(Dispatchers.Main) { Toast.makeText(app, e.userMessage(), Toast.LENGTH_LONG).show() }
             }
             is WhatsAppLink.Invite -> _prompt.value = LinkPrompt.Invite(account, link.link)
+            is WhatsAppLink.StickerPack -> _prompt.value = LinkPrompt.StickerPack(account, link.link)
             is WhatsAppLink.Share -> Unit
         }
     }
@@ -188,4 +189,7 @@ sealed interface LinkPrompt {
 
     /** A group invite to look at before joining, from [accountId]. */
     data class Invite(val accountId: String, val link: String) : LinkPrompt
+
+    /** A WhatsApp sticker pack to add to [accountId]'s stickers. */
+    data class StickerPack(val accountId: String, val link: String) : LinkPrompt
 }

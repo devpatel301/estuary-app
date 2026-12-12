@@ -18,4 +18,20 @@
     <string name="stickers_recent_none">Stickers you send or receive show up here.</string>
     <string name="stickers_recent">Recent stickers</string>
     <string name="sticker_send_failed">Couldn\'t send the sticker</string>
+    <!-- Sticker packs (WhatsApp) -->
+    <string name="content_sticker_pack">Sticker pack: %1$s</string>
+    <string name="sticker_pack">Sticker pack</string>
+    <plurals name="sticker_pack_count">
+        <item quantity="one">%1$d sticker</item>
+        <item quantity="other">%1$d stickers</item>
+    </plurals>
+    <string name="sticker_pack_add">Add to my stickers</string>
+    <string name="sticker_pack_in_yours">In your stickers</string>
+    <string name="sticker_pack_added">Added to your stickers</string>
+    <string name="sticker_pack_failed">Couldn’t add this pack.</string>
+    <string name="sticker_pack_add_link">Add a sticker pack</string>
+    <string name="sticker_pack_link_text">Paste a link to one of WhatsApp’s sticker packs, like wa.me/stickerpack/… Packs someone sends you in a chat can be added from the chat.</string>
+    <string name="sticker_pack_remove_title">Remove "%1$s"?</string>
+    <string name="sticker_pack_remove_text">It goes from your stickers on this phone. Add it again from the chat it was shared in.</string>
+    <string name="sticker_pack_remove">Remove</string>
 </resources>

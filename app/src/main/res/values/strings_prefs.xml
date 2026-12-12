@@ -21,7 +21,7 @@
     <string name="prefs_large_emoji">Large emoji</string>
     <string name="prefs_large_emoji_summary">A message of only a few emoji shows them big, without a bubble</string>
     <string name="prefs_mark_forwarded">Mark forwarded messages</string>
-    <string name="prefs_mark_forwarded_summary">Messages you forward say “Forwarded”. You can still change it each time you forward.</string>
+    <string name="prefs_mark_forwarded_summary">Messages you forward from others say “Forwarded” (your own don\'t). You can still change it each time you forward.</string>
 
     <!-- Media -->
     <string name="prefs_auto_photos">Download photos</string>
@@ -108,4 +108,46 @@
     <string name="prefs_reactions_direct">Notify in direct chats only</string>
     <string name="prefs_reactions_off">Don\'t notify</string>
     <string name="prefs_show_chat_space_summary">Chats in a Matrix space or WhatsApp community show which one, like WhatsApp</string>
+    <!-- Settings › Storage -->
+    <string name="storage_title">Storage</string>
+    <string name="storage_settings_summary">See and clear what chats\' files take</string>
+    <string name="storage_intro">Space Estuary uses on this phone for files from chats, profile pictures and maps. Your messages aren\'t counted, and clearing never deletes them.</string>
+    <string name="storage_media">Files from chats</string>
+    <string name="storage_media_summary">Photos, videos, voice messages and documents you opened</string>
+    <string name="storage_avatars">Profile pictures</string>
+    <string name="storage_avatars_summary">Loaded again when needed</string>
+    <string name="storage_sending">Copies of sent files</string>
+    <string name="storage_sending_summary">Made to send them; deleted after a week</string>
+    <string name="storage_maps">Maps</string>
+    <string name="storage_maps_summary">Map previews and map tiles</string>
+    <string name="storage_maps_clear_title">Clear maps?</string>
+    <string name="storage_maps_clear_text">Map previews and tiles load again from OpenFreeMap the next time a map shows.</string>
+    <string name="storage_clear">Clear</string>
+    <string name="storage_by_chat">By chat</string>
+    <string name="storage_other_files">Other files</string>
+    <string name="storage_other_files_summary">%1$s from before Estuary kept track of chats</string>
+    <string name="storage_gone_chat">A chat no longer in your list</string>
+    <plurals name="storage_files">
+        <item quantity="one">%1$d file</item>
+        <item quantity="other">%1$d files</item>
+    </plurals>
+    <string name="storage_chat_row">Storage</string>
+    <string name="storage_chat_empty">No files from this chat are on this phone.</string>
+    <string name="storage_select_all">Select all</string>
+    <string name="storage_clear_all">Clear all</string>
+    <string name="storage_clear_these">Clear these</string>
+    <string name="storage_delete_selected">Delete %1$d · %2$s</string>
+    <string name="storage_delete">Delete</string>
+    <plurals name="storage_delete_title">
+        <item quantity="one">Delete %1$d file (%2$s)?</item>
+        <item quantity="other">Delete %1$d files (%2$s)?</item>
+    </plurals>
+    <string name="storage_delete_text">Only the copies on this phone go. The messages stay, and you can download the files again while the network keeps them.</string>
+    <string name="storage_freed">Freed %1$s</string>
+    <string name="storage_kind_all">All</string>
+    <string name="storage_kind_photos">Photos</string>
+    <string name="storage_kind_videos">Videos</string>
+    <string name="storage_kind_audio">Audio</string>
+    <string name="storage_kind_documents">Documents</string>
+    <string name="storage_kind_other">Other</string>
 </resources>

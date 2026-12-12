@@ -41,6 +41,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -264,17 +266,40 @@ private fun AudioPlayer(media: MediaInfo, accountId: String) {
                 onSeek = { fraction -> if (current) player.seek(media.source, fraction) },
             )
             val shown = if (current && playback.playing) playback.positionMs else media.durationMs?.toLong() ?: playback.durationMs
-            Text(
-                formatDuration(shown),
-                style = MaterialTheme.typography.labelSmall,
-                color = content.copy(alpha = 0.7f),
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    formatDuration(shown),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = content.copy(alpha = 0.7f),
+                    modifier = Modifier.weight(1f),
+                )
+                // The speed, while this one is playing or paused: tap for the next one.
+                if (current) SpeedButton(playback.speed, content) { player.nextSpeed() }
+            }
         }
     }
     (handle?.state as? MediaLoad.Failed)?.let {
         Text(it.message, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
     }
     if (media.isVoice) VoiceTranscript(media, handle?.file)
+}
+
+/** "1×", "1.5×" or "2×" in a small pill; tapping it goes to the next speed. */
+@Composable
+private fun SpeedButton(speed: Float, color: Color, onClick: () -> Unit) {
+    val label = if (speed % 1f == 0f) "${speed.toInt()}×" else "$speed×"
+    val description = stringResource(R.string.media_speed, label)
+    Text(
+        label,
+        style = MaterialTheme.typography.labelSmall,
+        color = color,
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(color.copy(alpha = 0.12f))
+            .semantics { contentDescription = description }
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+    )
 }
 
 /** A voice note's text, made on the phone when asked for (Android 13+ with on-device speech). */

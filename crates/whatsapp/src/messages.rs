@@ -207,6 +207,20 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (chat, id)
     ) WITHOUT ROWID;
 ",
+    r"
+    -- 0.5.1: chats locked on WhatsApp (its chat lock), kept in step with Estuary's locked chats.
+    ALTER TABLE chats ADD COLUMN locked INTEGER NOT NULL DEFAULT 0;
+    -- 0.5.1: member tags: the label each member gave themselves in a group.
+    CREATE TABLE member_labels (
+        chat TEXT NOT NULL,
+        -- Identity id of the member.
+        member TEXT NOT NULL,
+        label TEXT NOT NULL,
+        -- When they set it: an older change never replaces a newer one.
+        at_ms INTEGER NOT NULL,
+        PRIMARY KEY (chat, member)
+    ) WITHOUT ROWID;
+",
 ];
 
 /// The link preview a text message came with.
@@ -403,6 +417,18 @@ pub(crate) enum StoredBody {
     Unsupported {
         kind: String,
     },
+    /// A shared sticker pack (its file loads from the message's media reference).
+    StickerPack {
+        id: String,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        publisher: Option<String>,
+        count: u32,
+        #[serde(default)]
+        animated: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tray: Option<String>,
+    },
     /// A change to the group (people added, leaving, a new subject, …), shown as a room event.
     /// The sender is who made it. Not a message: it isn't unread, doesn't notify, doesn't move
     /// the chat up the list and isn't its preview.
@@ -515,6 +541,17 @@ pub(crate) enum StoredMedia {
     Contact,
 }
 
+/// A message that can be shared with people added to a group ([`MessageStore::shareable_history`]).
+#[derive(Debug, Clone)]
+pub(crate) struct ShareableMessage {
+    pub(crate) id: String,
+    pub(crate) from_me: bool,
+    /// The sender exactly as WhatsApp addressed them.
+    pub(crate) wire_sender: String,
+    pub(crate) text: String,
+    pub(crate) timestamp_ms: i64,
+}
+
 /// The message a reply quotes, as quoted.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct StoredReply {
@@ -524,6 +561,9 @@ pub(crate) struct StoredReply {
     #[serde(default)]
     pub(crate) from_me: bool,
     pub(crate) body: Option<StoredBody>,
+    /// The group the quoted message is in, when it isn't this chat ("Reply privately").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) chat: Option<String>,
 }
 
 /// A group from the server's list of the groups we're in.
@@ -857,6 +897,12 @@ impl MessageStore {
 
     fn changed(&self, chat: &str) {
         let _ = self.changes.send(Arc::from(chat));
+    }
+
+    /// Tells whoever follows [`Self::changes`] that `chat` changed in a way the store doesn't
+    /// hold (e.g. it was put in a chat list).
+    pub(crate) fn touch(&self, chat: &str) {
+        self.changed(chat);
     }
 
     /// The database itself, for queries kept next to their feature (`media_extra`).
@@ -1385,6 +1431,16 @@ impl MessageStore {
 
     /// Sets a chat's pinned and/or archived flag (from the phone, or our own change).
     /// The oldest stored message of `chat`: (wire chat JID, id, from me, timestamp).
+    /// `(chat, id)` of every message with a file.
+    pub(crate) async fn media_ids(&self) -> Result<Vec<(String, String)>, CoreError> {
+        self.db
+            .call(move |conn| {
+                let mut stmt = conn.prepare("SELECT chat, id FROM messages WHERE media IS NOT NULL")?;
+                stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+            })
+            .await
+    }
+
     pub(crate) async fn oldest(
         &self,
         chat: &str,
@@ -1543,6 +1599,112 @@ impl MessageStore {
             self.changed(jid);
         }
         Ok(forgotten.len())
+    }
+
+    /// The chat's recent plain-text messages that can be shared with people added to it
+    /// (WhatsApp's group history sharing): sent or received since `since_ms`, not disappearing,
+    /// newest first, at most `limit`.
+    pub(crate) async fn shareable_history(
+        &self,
+        chat: &str,
+        since_ms: i64,
+        limit: u32,
+    ) -> Result<Vec<ShareableMessage>, CoreError> {
+        let chat = chat.to_owned();
+        self.db
+            .call(move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT id, from_me, wire_sender, json_extract(body, '$.text'), timestamp_ms
+                     FROM messages
+                     WHERE chat = ?1 AND timestamp_ms >= ?2
+                       AND json_extract(body, '$.type') = 'text'
+                       AND json_extract(body, '$.expires_ms') IS NULL
+                       AND status IN (1, 2, 3, 10)
+                     ORDER BY timestamp_ms DESC LIMIT ?3",
+                )?;
+                stmt.query_map(params![chat, since_ms, limit], |r| {
+                    Ok(ShareableMessage {
+                        id: r.get(0)?,
+                        from_me: r.get(1)?,
+                        wire_sender: r.get(2)?,
+                        text: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                        timestamp_ms: r.get(4)?,
+                    })
+                })?
+                .filter(|m| m.as_ref().map_or(true, |m| !m.text.is_empty()))
+                .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .await
+    }
+
+    /// Locks or unlocks a chat (WhatsApp's chat lock); `true` if that changed it.
+    pub(crate) async fn set_locked(&self, jid: &str, locked: bool) -> Result<bool, CoreError> {
+        let jid = jid.to_owned();
+        let changed = self
+            .db
+            .call(move |conn| {
+                conn.execute(
+                    "UPDATE chats SET locked = ?2 WHERE jid = ?1 AND locked IS NOT ?2",
+                    params![jid, locked],
+                )
+            })
+            .await?;
+        Ok(changed > 0)
+    }
+
+    /// The chats locked on WhatsApp.
+    pub(crate) async fn locked_chats(&self) -> Result<Vec<String>, CoreError> {
+        self.db
+            .call(|conn| {
+                let mut stmt = conn.prepare("SELECT jid FROM chats WHERE locked = 1 ORDER BY jid")?;
+                stmt.query_map([], |r| r.get(0))?
+                    .collect::<rusqlite::Result<Vec<String>>>()
+            })
+            .await
+    }
+
+    /// `member`'s tag in group `chat` as of `at_ms` (empty: they removed it), unless a newer
+    /// change is stored already. `true` if it changed.
+    pub(crate) async fn set_member_label(
+        &self,
+        chat: &str,
+        member: &str,
+        label: &str,
+        at_ms: i64,
+    ) -> Result<bool, CoreError> {
+        let (chat_owned, member, label) = (chat.to_owned(), member.to_owned(), label.trim().to_owned());
+        let changed = self
+            .db
+            .call(move |conn| {
+                conn.execute(
+                    "INSERT INTO member_labels (chat, member, label, at_ms) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT (chat, member) DO UPDATE SET label = excluded.label, at_ms = excluded.at_ms
+                     WHERE excluded.at_ms >= member_labels.at_ms AND excluded.label IS NOT member_labels.label",
+                    params![chat_owned, member, label, at_ms],
+                )
+            })
+            .await?;
+        if changed > 0 {
+            self.changed(chat);
+        }
+        Ok(changed > 0)
+    }
+
+    /// The members' tags in group `chat` (identity id → tag), without empty ones.
+    pub(crate) async fn member_labels(
+        &self,
+        chat: &str,
+    ) -> Result<std::collections::HashMap<String, String>, CoreError> {
+        let chat = chat.to_owned();
+        self.db
+            .call(move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT member, label FROM member_labels WHERE chat = ?1 AND label != ''",
+                )?;
+                stmt.query_map([chat], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<std::collections::HashMap<String, String>>>()
+            })
+            .await
     }
 
     /// Marks a chat as unread (or not).

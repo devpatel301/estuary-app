@@ -26,6 +26,7 @@
 uniffi::setup_scaffolding!();
 
 pub mod api;
+mod backup;
 mod error;
 mod inbox;
 mod logging;

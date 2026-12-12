@@ -46,3 +46,7 @@ Desktop.ini
 
 # Claude Code per-user settings
 .claude/settings.local.json
+
+# Firebase service-account keys (only ever on the push server; see deploy/push in the
+# estuary-chat/site repository).
+*-firebase-adminsdk-*.json

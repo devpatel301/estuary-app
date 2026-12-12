@@ -140,6 +140,11 @@ sealed interface Route {
     data object About : Route
 
     data object Preferences : Route
+    data object Backup : Route
+
+    /** Settings › Storage, and one chat's downloads (`chatId` null: files of no known chat). */
+    data object Storage : Route
+    data class ChatStorage(val accountId: String, val chatId: String?, val title: String) : Route
 
     data object Licenses : Route
     data class Chat(val chat: ChatRef, val name: String, val isDirect: Boolean) : Route
@@ -386,6 +391,7 @@ fun MainNavigation(modifier: Modifier = Modifier) {
                         override fun rooms(chat: ChatRef) = nav.push(Route.SpaceRooms(chat))
                         override fun createIn(chat: ChatRef) = nav.push(Route.CreateRoom(isSpace = false, parent = chat))
                         override fun gallery(chat: ChatRef) = nav.push(Route.Gallery(chat))
+                        override fun storage(chat: ChatRef, title: String) = nav.push(Route.ChatStorage(chat.accountId, chat.id, title))
                         override fun starred(chat: ChatRef) = nav.push(Route.Starred(chat))
                         override fun threads(chat: ChatRef) = nav.push(Route.Threads(chat, ""))
                         override fun verifyUser(accountId: String, userId: String, name: String) =
@@ -405,7 +411,11 @@ fun MainNavigation(modifier: Modifier = Modifier) {
                 MembersScreen(route.chat, onBack = nav::pop, onInvite = { nav.push(Route.ChatInvite(route.chat)) })
             }
             entry<Route.ChatPermissions>(metadata = ListDetailSceneStrategy.detailPane()) { route ->
-                PermissionsScreen(route.chat, onBack = nav::pop)
+                if (route.chat.network == NetworkKind.WHATS_APP) {
+                    chat.estuary.ui.chatinfo.WhatsAppPermissionsScreen(route.chat, onBack = nav::pop)
+                } else {
+                    PermissionsScreen(route.chat, onBack = nav::pop)
+                }
             }
             entry<Route.ChatAccess>(metadata = ListDetailSceneStrategy.detailPane()) { route ->
                 AccessScreen(route.chat, onBack = nav::pop)
@@ -442,7 +452,18 @@ fun MainNavigation(modifier: Modifier = Modifier) {
                     onOpenPacks = { nav.push(Route.Packs) },
                     onOpenAbout = { nav.push(Route.About) },
                     onOpenPreferences = { nav.push(Route.Preferences) },
+                    onOpenBackup = { nav.push(Route.Backup) },
+                    onOpenStorage = { nav.push(Route.Storage) },
                 )
+            }
+            entry<Route.Storage> {
+                chat.estuary.ui.settings.StorageScreen(
+                    onBack = nav::pop,
+                    onOpenChat = { account, chatId, title -> nav.push(Route.ChatStorage(account, chatId, title)) },
+                )
+            }
+            entry<Route.ChatStorage> { route ->
+                chat.estuary.ui.settings.ChatStorageScreen(route.accountId, route.chatId, route.title, onBack = nav::pop)
             }
             entry<Route.Preferences> {
                 PreferencesScreen(onBack = nav::pop)
@@ -554,7 +575,12 @@ private fun EntryProviderScope<Route>.addAccountEntries(nav: NavViewModel, canLe
             onBack = if (canLeave) nav::pop else null,
             onMatrix = { nav.push(Route.MatrixLogin) },
             onWhatsApp = { nav.push(Route.WhatsAppLink()) },
+            // First run: a backup from the old phone can be restored instead.
+            onRestore = if (canLeave) null else { { nav.push(Route.Backup) } },
         )
+    }
+    entry<Route.Backup> {
+        chat.estuary.ui.settings.BackupScreen(onBack = nav::pop)
     }
     entry<Route.MatrixLogin> {
         LoginScreen(

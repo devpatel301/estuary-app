@@ -135,7 +135,7 @@ class CallActivity : EstuaryActivity() {
         pending = null
         if (granted[Manifest.permission.RECORD_AUDIO] == false) {
             Toast.makeText(this, R.string.call_needs_microphone, Toast.LENGTH_LONG).show()
-            if (ActiveCall.state.value == null) finish()
+            if (ActiveCall.state.value == null) finishAndRemoveTask()
             return@registerForActivityResult
         }
         // Without the camera, voice (or the video call answered with voice).
@@ -166,7 +166,7 @@ class CallActivity : EstuaryActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (savedInstanceState == null) handle(intent)
         if (ringing == null && ActiveCall.state.value == null && pending == null) {
-            finish()
+            finishAndRemoveTask()
             return
         }
         onBackPressedDispatcher.addCallback(
@@ -174,7 +174,7 @@ class CallActivity : EstuaryActivity() {
             object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
                     // The call goes on: small with video, else as the system's call pill.
-                    if (!enterPip()) finish()
+                    if (!enterPip()) finishAndRemoveTask()
                 }
             },
         )
@@ -211,7 +211,18 @@ class CallActivity : EstuaryActivity() {
                     phase.message?.let { Toast.makeText(this@CallActivity, it, Toast.LENGTH_LONG).show() }
                     delay(600)
                     ActiveCall.dismissEnded()
-                    finish()
+                    finishAndRemoveTask()
+                }
+            }
+        }
+        // Ringing here, then not any more without being answered here: answered or declined on
+        // another device, given up by the caller, or timed out. The screen goes with it.
+        lifecycleScope.launch {
+            CallNotifier.ringingChats.collect { chats ->
+                val ring = ringing ?: return@collect
+                if (ring.target.chat !in chats) {
+                    ringing = null
+                    if (ActiveCall.state.value == null && pending == null) finishAndRemoveTask()
                 }
             }
         }
@@ -242,6 +253,9 @@ class CallActivity : EstuaryActivity() {
     }
 
     private fun handle(intent: Intent?) {
+        // Opened again from the recent apps: that intent is the call as it was started, long
+        // over. Acting on it would call again.
+        if (intent != null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         when (intent?.action) {
             ACTION_INCOMING -> ChatTarget.from(intent, ACTION_INCOMING)?.let { target ->
                 setShowWhenLocked(true)
@@ -273,7 +287,7 @@ class CallActivity : EstuaryActivity() {
     private fun decline(ring: Ringing) {
         ringing = null
         CallNotifier.decline(app, ring.target.chat, ring.eventId)
-        if (ActiveCall.state.value == null) finish()
+        if (ActiveCall.state.value == null) finishAndRemoveTask()
     }
 
     /**

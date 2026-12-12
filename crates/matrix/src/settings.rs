@@ -184,6 +184,7 @@ pub(super) async fn details(
         only_admins_add: None,
         approval_required: None,
         disappearing_seconds: None,
+        peer_username: None,
     })
 }
 
@@ -243,6 +244,8 @@ pub(super) async fn members(client: &Client, room: &Room) -> Result<Vec<ChatMemb
         .map(|m| {
             let level = level_of(m.power_level());
             ChatMember {
+                label: None,
+                is_own: own == Some(m.user_id()),
                 user_id: m.user_id().to_string(),
                 name: m
                     .display_name()
@@ -691,6 +694,8 @@ pub(super) async fn own_profile(client: &Client) -> Result<OwnProfile, CoreError
             .flatten()
             .map(|u| u.to_string()),
         about: status,
+        username: None,
+        username_key: None,
     })
 }
 

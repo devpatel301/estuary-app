@@ -155,6 +155,7 @@ impl WhatsAppNetwork {
                     sender: Some(quoted.sender),
                     from_me: quoted.from_me,
                     body: Some(quoted.body),
+                    chat: None,
                 })
             }
             None => None,
@@ -266,7 +267,7 @@ fn recent_from_rows(rows: Vec<(String, String, i64, Vec<u8>)>) -> Vec<RecentStic
         let Some(sticker) = message.get_base_message().sticker_message.as_option() else {
             continue;
         };
-        // Lottie stickers need a player Estuary doesn't have.
+        // Lottie stickers stay out: the recent grid shows pictures (packs play them).
         if sticker.is_lottie == Some(true) {
             continue;
         }

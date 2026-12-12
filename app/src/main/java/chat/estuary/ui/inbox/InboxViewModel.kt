@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import chat.estuary.core.Account
 import chat.estuary.core.ChatKind
+import chat.estuary.core.ChatList
 import chat.estuary.core.ChatRef
 import chat.estuary.core.ChatSummary
 import chat.estuary.core.ConnectionState
@@ -97,6 +98,10 @@ data class InboxUiState(
     val connectionIssue: Account? = null,
     /** Invitations with an accept/decline request in flight. */
     val respondingInvites: Set<ChatRef> = emptySet(),
+    /** The user's chat lists (WhatsApp lists, Matrix list spaces), for the filter row. */
+    val lists: List<ChatList> = emptyList(),
+    /** Only this list's chats. */
+    val list: ChatList? = null,
 )
 
 /** [favouritesFirst]: Settings › Preferences › Chats › Favourites at the top. */
@@ -106,13 +111,25 @@ class InboxViewModel(private val holder: CoreHolder, favouritesFirst: Flow<Boole
     private val filters = MutableStateFlow<List<ChatFilter>>(emptyList())
     private val account = MutableStateFlow<String?>(null)
 
+    /** All chat lists, as last read (see [refreshLists]). */
+    private val lists = MutableStateFlow<List<ChatList>>(emptyList())
+
+    /** The list filtered by: its account and id. */
+    private val listKey = MutableStateFlow<Pair<String, String>?>(null)
+
+    /** The list filtered by, as it is now (its chats change). */
+    private val list: Flow<ChatList?> = combine(listKey, lists) { key, lists ->
+        key?.let { (accountId, id) -> lists.firstOrNull { it.accountId == accountId && it.id == id } }
+    }.distinctUntilChanged()
+
     /** How many chats to load; grows by [PAGE_SIZE] as the list is scrolled down. */
     private val limit = MutableStateFlow(PAGE_SIZE)
 
     /** The core filters and pages the inbox; a new query or limit is a new subscription. */
     private val page: Flow<InboxPage?> =
-        combine(filters, limit, account, favouritesFirst.distinctUntilChanged()) { filters, limit, account, pinned ->
-            filters.toSet().toQuery().copy(accountId = account, favouritesFirst = pinned) to limit
+        combine(filters, limit, account, favouritesFirst.distinctUntilChanged(), list) { filters, limit, account, pinned, list ->
+            val query = filters.toSet().toQuery().copy(accountId = account, favouritesFirst = pinned)
+            (if (list != null) query.copy(accountId = list.accountId, chatIds = list.chatIds) else query) to limit
         }
             .flatMapLatest { (query, limit) -> flow<InboxPage?> { emitAll(holder.get().inboxFlow(query, limit)) } }
             .onStart { emit(null) }
@@ -120,16 +137,23 @@ class InboxViewModel(private val holder: CoreHolder, favouritesFirst: Flow<Boole
     private val responding = MutableStateFlow<Set<ChatRef>>(emptySet())
 
     val state: StateFlow<InboxUiState> =
-        combine(page, filters, account, holder.state, responding) { page, filters, account, core, responding ->
-            InboxUiState(
-                chats = page?.chats,
-                hasMore = page != null && page.chats.size.toUInt() < page.total,
-                filters = filters,
-                account = account,
-                accounts = (core as? CoreState.Running)?.accounts.orEmpty(),
-                connectionIssue = (core as? CoreState.Running)?.accounts?.let(::worstConnection),
-                respondingInvites = responding,
-            )
+        combine(
+            combine(page, filters, account, holder.state, responding) { page, filters, account, core, responding ->
+                InboxUiState(
+                    chats = page?.chats,
+                    hasMore = page != null && page.chats.size.toUInt() < page.total,
+                    filters = filters,
+                    account = account,
+                    accounts = (core as? CoreState.Running)?.accounts.orEmpty(),
+                    connectionIssue = (core as? CoreState.Running)?.accounts?.let(::worstConnection),
+                    respondingInvites = responding,
+                )
+            },
+            lists,
+            list,
+        ) { state, lists, list ->
+            // With one account picked, only its lists.
+            state.copy(lists = lists.filter { state.account == null || it.accountId == state.account }, list = list)
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), InboxUiState())
 
     private val _messages = Channel<String>(Channel.BUFFERED)
@@ -154,11 +178,35 @@ class InboxViewModel(private val holder: CoreHolder, favouritesFirst: Flow<Boole
         if (id == account.value) return
         account.value = id
         if (id != null) filters.update { it - ChatFilter.Matrix - ChatFilter.WhatsApp }
+        if (id != null && listKey.value?.first != id) listKey.value = null
         limit.value = PAGE_SIZE
+    }
+
+    /** Only [list]'s chats, or no list for `null`. */
+    fun selectList(list: ChatList?) {
+        listKey.value = list?.let { it.accountId to it.id }
+        limit.value = PAGE_SIZE
+    }
+
+    /** Reads the chat lists again (they change here, on the phone, and with the chats in them). */
+    fun refreshLists() {
+        viewModelScope.launch {
+            try {
+                val read = holder.get().chatLists()
+                lists.value = read
+                // A list deleted (here or elsewhere) stops filtering.
+                listKey.value?.let { (accountId, id) ->
+                    if (read.none { it.accountId == accountId && it.id == id }) listKey.value = null
+                }
+            } catch (_: CoreException) {
+                // Not running yet: the next refresh catches up.
+            }
+        }
     }
 
     fun clearFilters() {
         filters.value = emptyList()
+        listKey.value = null
         limit.value = PAGE_SIZE
     }
 

@@ -15,7 +15,7 @@ use super::messages::{
 use estuary_base::api::types::{MediaInfo, MediaKind, MessageBody, PollAnswer, PollInfo};
 
 /// Separates the parts of a WhatsApp media source: `[t␟]chat␟id`.
-const SEP: char = '\u{1f}';
+pub(crate) const SEP: char = '\u{1f}';
 
 /// `(thumbnail, chat, id)` of a media source from [`message_body`].
 pub(crate) fn parse_media_source(source: &str) -> Option<(bool, &str, &str)> {
@@ -267,6 +267,8 @@ pub(crate) enum Incoming {
     /// The chat's disappearing-messages timer was set to `seconds` (0: off) at `at_ms` (Unix
     /// ms, 0 if unknown).
     Timer { seconds: u32, at_ms: i64 },
+    /// The sender set their tag in the group (empty: removed it); `at_ms` 0 if not said.
+    MemberLabel { label: String, at_ms: i64 },
     /// Reactions, receipts in disguise, key distribution, history sync notices, …
     Ignore,
 }
@@ -290,6 +292,13 @@ pub(crate) fn incoming(message: &wa::Message) -> Incoming {
                         Incoming::Edit { target, body }
                     }
                     _ => Incoming::Ignore,
+                },
+                None => Incoming::Ignore,
+            },
+            (Some(Type::GroupMemberLabelChange), _) => match protocol.member_label.as_option() {
+                Some(label) => Incoming::MemberLabel {
+                    label: label.label.clone().unwrap_or_default(),
+                    at_ms: label.label_timestamp.unwrap_or(0).saturating_mul(1000),
                 },
                 None => Incoming::Ignore,
             },
@@ -382,6 +391,8 @@ pub(crate) struct Quote {
     /// The quoted message's sender (a JID as WhatsApp addressed them).
     pub(crate) participant: Option<String>,
     pub(crate) body: Option<StoredBody>,
+    /// A group the quoted message is in, if it's another chat ("Reply privately").
+    pub(crate) chat: Option<String>,
 }
 
 /// The quote of a reply. Replies are text, media and other messages carrying a context (button
@@ -393,6 +404,10 @@ pub(crate) fn quote(message: &wa::Message) -> Option<Quote> {
         id,
         participant: context.participant.clone().filter(|p| !p.is_empty()),
         body: context.quoted_message.as_option().and_then(body),
+        chat: context
+            .remote_jid
+            .clone()
+            .filter(|jid| jid.ends_with("@g.us")),
     })
 }
 
@@ -423,6 +438,7 @@ pub(crate) fn quote_text(body: &StoredBody) -> String {
             .and_then(|c| c.name.clone())
             .map_or_else(|| "Contact".to_owned(), |n| format!("Contact: {n}")),
         StoredBody::ViewOnce { kind, .. } => super::view_once::label(*kind).to_owned(),
+        StoredBody::StickerPack { name, .. } => format!("Sticker pack: {name}"),
         StoredBody::Pending
         | StoredBody::Revoked
         | StoredBody::Unsupported { .. }
@@ -506,6 +522,19 @@ pub(crate) fn body(message: &wa::Message) -> Option<StoredBody> {
     }
     if base.sticker_message.is_set() {
         return media(StoredMedia::Sticker, None);
+    }
+    if let Some(m) = base.sticker_pack_message.as_option() {
+        let text = |t: &Option<String>| t.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(ToOwned::to_owned);
+        if m.direct_path.as_deref().is_some_and(|p| !p.is_empty()) {
+            return Some(StoredBody::StickerPack {
+                id: text(&m.sticker_pack_id).unwrap_or_default(),
+                name: text(&m.name).unwrap_or_default(),
+                publisher: text(&m.publisher),
+                count: u32::try_from(m.stickers.len()).unwrap_or(u32::MAX),
+                animated: m.stickers.iter().any(|s| s.is_animated.unwrap_or(false)),
+                tray: text(&m.tray_icon_file_name),
+            });
+        }
     }
     if let Some(m) = base.location_message.as_option() {
         if let (Some(latitude), Some(longitude)) = (m.degrees_latitude, m.degrees_longitude) {
@@ -946,6 +975,22 @@ pub(crate) fn message_body(body: &StoredBody, at: Option<(&str, &str)>) -> Messa
         StoredBody::Unsupported { kind } => MessageBody::Unsupported {
             event_type: kind.clone(),
         },
+        StoredBody::StickerPack {
+            id: pack,
+            name,
+            publisher,
+            count,
+            animated,
+            tray,
+        } => MessageBody::StickerPack {
+            id: pack.clone(),
+            name: name.clone(),
+            publisher: publisher.clone(),
+            count: *count,
+            animated: *animated,
+            tray: tray.clone(),
+            source: at.map(|(chat, id)| media_source(chat, id)).unwrap_or_default(),
+        },
         // Shown as room events (timeline), never as a message.
         StoredBody::Group { .. } => MessageBody::Unsupported {
             event_type: "group".to_owned(),
@@ -973,6 +1018,7 @@ pub(crate) fn media_reference(message: &wa::Message, body: &StoredBody) -> Optio
         // Polls and events: the whole message, for the secret that votes and answers are
         // encrypted with.
         StoredBody::Poll { .. } | StoredBody::Event { .. } => Some(message.encode_to_vec()),
+        StoredBody::StickerPack { .. } => Some(message.get_base_message().encode_to_vec()),
         _ => None,
     }
 }
@@ -992,6 +1038,27 @@ pub(crate) fn phone_label(jid: &Jid) -> String {
     } else {
         jid.user.to_string()
     }
+}
+
+/// Parses a WhatsApp username typed to start a chat: `@handle`, optionally followed by the
+/// account's username key (digits), e.g. `@some.one 1234`. Returns the handle (lowercase, no
+/// `@`) and the key. The server checks the rest (length, which handles exist).
+pub(crate) fn parse_username(input: &str) -> Option<(String, Option<String>)> {
+    let rest = input.trim().strip_prefix('@')?;
+    let mut parts = rest.split_whitespace();
+    let handle = parts.next()?;
+    let key = parts.next();
+    if parts.next().is_some()
+        || handle.is_empty()
+        || !handle
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
+        || !handle.chars().any(|c| c.is_ascii_alphabetic())
+        || key.is_some_and(|k| !k.chars().all(|c| c.is_ascii_digit()))
+    {
+        return None;
+    }
+    Some((handle.to_ascii_lowercase(), key.map(str::to_owned)))
 }
 
 /// Parses what the user typed to start a chat: a phone number in international format (any
@@ -1024,6 +1091,20 @@ pub(crate) fn parse_phone_number(input: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_usernames_with_an_optional_key() {
+        assert_eq!(parse_username("@Some.One"), Some(("some.one".into(), None)));
+        assert_eq!(
+            parse_username("  @some_one 1234 "),
+            Some(("some_one".into(), Some("1234".into())))
+        );
+        assert_eq!(parse_username("some.one"), None);
+        assert_eq!(parse_username("@1234"), None);
+        assert_eq!(parse_username("@a b c"), None);
+        assert_eq!(parse_username("@someone key"), None);
+        assert_eq!(parse_username("@some-one"), None);
+    }
 
     #[test]
     fn phone_numbers() {

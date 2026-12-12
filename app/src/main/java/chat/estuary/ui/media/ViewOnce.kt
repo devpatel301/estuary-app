@@ -47,7 +47,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.media3.common.MediaItem
-import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
 import chat.estuary.EstuaryApplication
@@ -176,7 +175,7 @@ private fun ViewOnceViewer(file: File, isVideo: Boolean, caption: String, onClos
 @Composable
 private fun OnceVideo(file: File) {
     val context = LocalContext.current
-    val player = remember { ExoPlayer.Builder(context).build() }
+    val player = remember { chat.estuary.media.Players.exoPlayer(context) }
     DisposableEffect(file) {
         player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
         player.prepare()

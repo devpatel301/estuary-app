@@ -161,6 +161,8 @@ fun SettingsScreen(
     onOpenPacks: () -> Unit = {},
     onOpenAbout: () -> Unit = {},
     onOpenPreferences: () -> Unit = {},
+    onOpenBackup: () -> Unit = {},
+    onOpenStorage: () -> Unit = {},
 ) {
     val viewModel = coreViewModel { SettingsViewModel(it) }
     val accounts by viewModel.accounts.collectAsStateWithLifecycle()
@@ -232,6 +234,20 @@ fun SettingsScreen(
                     leadingContent = { Icon(Icons.Default.Settings, contentDescription = null) },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     modifier = Modifier.clickable(onClick = onOpenPreferences),
+                )
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.settings_backup)) },
+                    supportingContent = { Text(stringResource(R.string.settings_backup_summary)) },
+                    leadingContent = { Icon(painterResource(R.drawable.ic_backup), contentDescription = null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable(onClick = onOpenBackup),
+                )
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.storage_title)) },
+                    supportingContent = { Text(stringResource(R.string.storage_settings_summary)) },
+                    leadingContent = { Icon(painterResource(R.drawable.ic_storage), contentDescription = null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable(onClick = onOpenStorage),
                 )
             }
 

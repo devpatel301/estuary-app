@@ -255,19 +255,24 @@ pub async fn message_link(
     Ok(room_id.matrix_to_event_uri_via(event_id, own).to_string())
 }
 
-/// The account's joined rooms and spaces (not direct chats or replaced rooms) whose name or
-/// address contains `query`, at most `limit`: for "#" suggestions in the composer. Names starting
-/// with it first, then addresses starting with it, then the rest; recently active rooms first.
+/// The account's joined rooms and spaces (not direct chats, replaced rooms or chat lists) whose
+/// name or address contains `query`, at most `limit`: for "#" suggestions in the composer. Names
+/// starting with it first, then addresses starting with it, then the rest; recently active rooms
+/// first.
 pub fn room_suggestions(
     network: &dyn Network,
     query: &str,
     limit: usize,
 ) -> Result<Vec<MatrixRoomSuggestion>, CoreError> {
-    let client = client(network)?;
+    let matrix = network
+        .as_any()
+        .downcast_ref::<MatrixNetwork>()
+        .ok_or_else(|| CoreError::invalid_argument("not a Matrix account"))?;
+    let client = matrix.client();
     let query = query.trim().trim_start_matches('#').to_lowercase();
     let mut found = Vec::new();
     for room in client.joined_rooms() {
-        if room.direct_targets_length() > 0 || room.is_tombstoned() {
+        if room.direct_targets_length() > 0 || room.is_tombstoned() || matrix.lists.hides(&room) {
             continue;
         }
         let alias = room.canonical_alias();

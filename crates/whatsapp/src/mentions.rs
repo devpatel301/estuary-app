@@ -139,7 +139,7 @@ fn mentions_everyone(context: Option<&wa::ContextInfo>) -> bool {
 }
 
 /// The text of `body` that can mention someone (a text, a caption), and who it mentions.
-fn text_of(body: &StoredBody) -> Option<(&str, &StoredMentions)> {
+pub(crate) fn text_of(body: &StoredBody) -> Option<(&str, &StoredMentions)> {
     match body {
         StoredBody::Text { text, mentions, .. } => Some((text, mentions)),
         StoredBody::Media {
@@ -227,6 +227,8 @@ struct KnownPerson {
 pub(crate) struct MentionNames {
     /// By JID asked about (phone-number and LID forms).
     people: HashMap<String, KnownPerson>,
+    /// In a group: the members' tags (identity id → tag), shown by their names.
+    pub(crate) member_labels: HashMap<String, String>,
     /// Our group chats, by JID: their subject, if known.
     groups: HashMap<String, Option<String>>,
 }
@@ -540,6 +542,7 @@ pub(crate) async fn names_for(store: &MessageStore, wanted: Wanted) -> MentionNa
     }
     match store.mention_lookup(people, groups).await {
         Ok(rows) => MentionNames {
+            member_labels: HashMap::new(),
             people: rows
                 .people
                 .into_iter()
@@ -739,6 +742,7 @@ mod tests {
 
     fn names(people: &[(&str, KnownPerson)], groups: &[(&str, Option<&str>)]) -> MentionNames {
         MentionNames {
+            member_labels: HashMap::new(),
             people: people
                 .iter()
                 .map(|(jid, known)| ((*jid).to_owned(), known.clone()))

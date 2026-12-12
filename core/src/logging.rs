@@ -81,7 +81,10 @@ pub(crate) fn init() {
                 f.with_target(*t, ours)
             })
             .with_target("matrix_sdk_ui::sync_service", LevelFilter::INFO)
-            .with_target("matrix_sdk::oauth", LevelFilter::INFO);
+            .with_target("matrix_sdk::oauth", LevelFilter::INFO)
+            // Its failed requests are logged with their whole URL, which can hold what the user
+            // wrote (a link preview's link, with the text of a wa.me link). The errors reach us.
+            .with_target("matrix_sdk::http_client", LevelFilter::OFF);
         // WhatsApp calls' media and signalling (relay, SRTP, codec checks), in debug builds only.
         let filter = if cfg!(debug_assertions) {
             filter
@@ -105,7 +108,8 @@ pub(crate) fn init() {
             .fold(Targets::new().with_default(LevelFilter::WARN), |f, t| {
                 f.with_target(*t, LevelFilter::INFO)
             })
-            .with_target("matrix_sdk_ui::sync_service", LevelFilter::INFO);
+            .with_target("matrix_sdk_ui::sync_service", LevelFilter::INFO)
+            .with_target("matrix_sdk::http_client", LevelFilter::OFF);
         let file = tracing_subscriber::fmt::layer()
             .with_ansi(false)
             .with_writer(|| FileWriter)

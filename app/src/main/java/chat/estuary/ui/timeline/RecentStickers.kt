@@ -107,7 +107,107 @@ object StickerFavorites {
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun RecentStickerGrid(accountId: String, onSend: SendRecentSticker, onMake: ((Uri) -> Unit)? = null) {
+fun RecentStickerGrid(
+    accountId: String,
+    onSend: SendRecentSticker,
+    onMake: ((Uri) -> Unit)? = null,
+    /** Sends a sticker of an added pack; `null`: packs aren't shown. */
+    onSendFile: ((java.io.File) -> Unit)? = null,
+) {
+    val context = LocalContext.current
+    val packs by StickerPacks.flow(context).collectAsStateWithLifecycle()
+    val mine = packs.filter { it.accountId == accountId }
+    // The pack shown (its id); `null`: the recent ones.
+    var shown by remember(accountId) { mutableStateOf<String?>(null) }
+    var removing by remember { mutableStateOf<InstalledPack?>(null) }
+    var addingLink by remember { mutableStateOf(false) }
+    val pack = mine.firstOrNull { it.id == shown }
+    Column(Modifier.fillMaxSize()) {
+        if (onSendFile != null) {
+            androidx.compose.foundation.lazy.LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                item(key = "recent") {
+                    PackTab(selected = pack == null, label = stringResource(R.string.stickers_recent), onClick = { shown = null }) {
+                        Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_history), null)
+                    }
+                }
+                items(mine.size, key = { mine[it].id }) { i ->
+                    val p = mine[i]
+                    PackTab(
+                        selected = pack?.id == p.id,
+                        label = p.name,
+                        onClick = { shown = p.id },
+                        onLongClick = { removing = p },
+                    ) {
+                        (p.tray ?: p.stickers.firstOrNull())?.let { PackSticker(it, Modifier.fillMaxSize()) }
+                    }
+                }
+                // Adding a pack by its link (wa.me/stickerpack/…).
+                item(key = "add") {
+                    PackTab(selected = false, label = stringResource(R.string.sticker_pack_add_link), onClick = { addingLink = true }) {
+                        Icon(androidx.compose.material.icons.Icons.Default.Add, stringResource(R.string.sticker_pack_add_link))
+                    }
+                }
+            }
+        }
+        Box(Modifier.weight(1f)) {
+            if (pack != null && onSendFile != null) {
+                LazyVerticalGrid(columns = GridCells.Adaptive(80.dp), contentPadding = PaddingValues(8.dp), modifier = Modifier.fillMaxSize()) {
+                    items(pack.stickers, key = { it.name }) { file ->
+                        PackSticker(
+                            file,
+                            Modifier
+                                .padding(4.dp)
+                                .aspectRatio(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClickLabel = stringResource(R.string.media_sticker)) { onSendFile(file) },
+                        )
+                    }
+                }
+            } else {
+                RecentGrid(accountId, onSend, onMake)
+            }
+        }
+    }
+    if (addingLink) AddStickerPackSheet(accountId, link = null, onDismiss = { addingLink = false })
+    removing?.let { doomed ->
+        chat.estuary.ui.common.SheetDialog(
+            onDismissRequest = { removing = null },
+            title = { Text(stringResource(R.string.sticker_pack_remove_title, doomed.name)) },
+            text = { Text(stringResource(R.string.sticker_pack_remove_text)) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    removing = null
+                    if (shown == doomed.id) shown = null
+                    StickerPacks.remove(doomed)
+                }) { Text(stringResource(R.string.sticker_pack_remove)) }
+            },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { removing = null }) { Text(stringResource(R.string.action_cancel)) } },
+        )
+    }
+}
+
+/** A tab of the sticker panel: the recent stickers, or a pack (long-press to remove it). */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PackTab(selected: Boolean, label: String, onClick: () -> Unit, onLongClick: (() -> Unit)? = null, icon: @Composable () -> Unit) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(44.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick, onClickLabel = label)
+            .padding(6.dp),
+    ) { icon() }
+}
+
+/** The recent and favourite stickers, and making one of a photo. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun RecentGrid(accountId: String, onSend: SendRecentSticker, onMake: ((Uri) -> Unit)? = null) {
     val context = LocalContext.current
     val app = context.applicationContext as EstuaryApplication
     val favorites by StickerFavorites.flow(context).collectAsStateWithLifecycle()

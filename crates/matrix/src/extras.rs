@@ -287,6 +287,7 @@ pub(super) async fn user_info(
             .and_then(|m| m.avatar_url().map(ToString::to_string)),
         about: status,
         phone: None,
+        username: None,
         role: level.map(super::settings::role_of),
         level,
         is_blocked: client.is_user_ignored(&user).await,
@@ -315,15 +316,36 @@ pub(super) async fn blocked(client: &Client) -> Result<Vec<BlockedPerson>, CoreE
         .unwrap_or_default())
 }
 
+/// The share each room's live location updates belong to (`(user, room)` → its `beacon_info`
+/// event), from when it was started here. The SDK finds it in the room's state instead, which
+/// holds an older share of ours until the new one is back from the server: updates then went to
+/// the old share, and the new one showed no place.
+static SHARES: std::sync::LazyLock<
+    std::sync::Mutex<HashMap<(OwnedUserId, OwnedRoomId), matrix_sdk::ruma::OwnedEventId>>,
+> = std::sync::LazyLock::new(Default::default);
+
+fn shares() -> std::sync::MutexGuard<
+    'static,
+    HashMap<(OwnedUserId, OwnedRoomId), matrix_sdk::ruma::OwnedEventId>,
+> {
+    SHARES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn share_key(room: &Room) -> (OwnedUserId, OwnedRoomId) {
+    (room.own_user_id().to_owned(), room.room_id().to_owned())
+}
+
 pub(super) async fn start_live_location(
     room: &Room,
     duration_ms: u64,
     description: Option<String>,
 ) -> Result<(), CoreError> {
-    room.start_live_location_share(duration_ms, description)
+    let response = room
+        .start_live_location_share(duration_ms, description)
         .await
-        .map(drop)
-        .map_err(failed("cannot start sharing your location"))
+        .map_err(failed("cannot start sharing your location"))?;
+    shares().insert(share_key(room), response.event_id);
+    Ok(())
 }
 
 pub(super) async fn update_live_location(
@@ -331,13 +353,26 @@ pub(super) async fn update_live_location(
     latitude: f64,
     longitude: f64,
 ) -> Result<(), CoreError> {
-    room.send_location_beacon(format!("geo:{latitude},{longitude}"))
+    use matrix_sdk::{config::RequestConfig, ruma::events::beacon::BeaconEventContent};
+    let geo = format!("geo:{latitude},{longitude}");
+    let share = shares().get(&share_key(room)).cloned();
+    if let Some(share) = share {
+        return room
+            .send(BeaconEventContent::new(share, geo, None))
+            .with_request_config(RequestConfig::new().retry_limit(6))
+            .await
+            .map(drop)
+            .map_err(failed("cannot send your location"));
+    }
+    // A share from before the app restarted: the SDK's, from the room's state.
+    room.send_location_beacon(geo)
         .await
         .map(drop)
         .map_err(failed("cannot send your location"))
 }
 
 pub(super) async fn stop_live_location(room: &Room) -> Result<(), CoreError> {
+    shares().remove(&share_key(room));
     room.stop_live_location_share()
         .await
         .map(drop)

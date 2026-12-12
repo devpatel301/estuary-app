@@ -51,6 +51,15 @@ object CallNotifier {
     /** Calls ringing now, with the job that stops them. */
     private val ringing = ConcurrentHashMap<ChatRef, Job>()
 
+    private val _ringingChats = kotlinx.coroutines.flow.MutableStateFlow<Set<ChatRef>>(emptySet())
+
+    /** The chats with a call ringing now, for the ringing screen to close when it stops. */
+    val ringingChats: kotlinx.coroutines.flow.StateFlow<Set<ChatRef>> = _ringingChats
+
+    private fun ringingChanged() {
+        _ringingChats.value = ringing.keys.toSet()
+    }
+
     fun start(app: EstuaryApplication) {
         val manager = app.getSystemService(NotificationManager::class.java)
         val ring = NotificationChannel(CHANNEL_RINGING, app.getString(R.string.call_channel_ringing), NotificationManager.IMPORTANCE_HIGH).apply {
@@ -133,6 +142,7 @@ object CallNotifier {
             .build()
             .apply { flags = flags or Notification.FLAG_INSISTENT }
         post(app, code, notification)
+        ringingChanged()
         // Until the caller gives up (the call ends), the user answers on another device, or the
         // time is up.
         ringing[call.chat] = app.appScope.launch {
@@ -151,6 +161,7 @@ object CallNotifier {
             } ?: false
             // Not answered here (answering or declining cancels this first).
             ringing.remove(call.chat)
+            ringingChanged()
             NotificationManagerCompat.from(app).cancel(code)
             if (!answeredElsewhere && OngoingCall.chat.value != call.chat) missed(app, call, target)
         }
@@ -209,6 +220,7 @@ object CallNotifier {
     /** The call in [chat] was answered (or declined): stop ringing, without a missed call. */
     fun stopRinging(app: EstuaryApplication, chat: ChatRef) {
         val job = ringing.remove(chat)
+        ringingChanged()
         NotificationManagerCompat.from(app).cancel(id(chat))
         job?.cancel()
     }

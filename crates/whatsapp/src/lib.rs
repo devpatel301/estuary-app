@@ -24,6 +24,7 @@ mod group_events;
 mod history;
 mod http;
 mod links;
+mod lists;
 mod markup;
 mod media_extra;
 mod mentions;
@@ -47,6 +48,7 @@ pub(crate) struct PollExtras {
 }
 mod rich;
 mod settings;
+mod sticker_import;
 mod timeline;
 mod view_once;
 
@@ -111,6 +113,13 @@ pub trait WhatsAppLinkListener: Send + Sync {
 /// How long to let store writes settle before rebuilding the chat list (history sync writes a
 /// lot at once).
 const CHAT_LIST_DEBOUNCE: Duration = Duration::from_millis(250);
+
+/// The longest member tag WhatsApp phones accept.
+const MAX_MEMBER_LABEL_CHARS: usize = 30;
+
+/// Shared group history (at most a hundred or so messages) never comes near this; anything
+/// bigger is cut off rather than filling memory.
+const MAX_SHARED_HISTORY_BYTES: u64 = 16 * 1024 * 1024;
 
 /// How this device appears in WhatsApp's Linked devices list.
 const DEVICE_NAME: &str = "Estuary";
@@ -258,6 +267,10 @@ pub struct WhatsAppNetwork {
     incoming: tokio::sync::broadcast::Sender<estuary_base::api::types::IncomingMessage>,
     /// New reactions to the user's messages, to notify.
     reactions: tokio::sync::broadcast::Sender<estuary_base::api::types::IncomingReaction>,
+    /// Messages deleted for everyone, for their notifications to go.
+    removed: tokio::sync::broadcast::Sender<estuary_base::api::types::RemovedMessage>,
+    /// The chats locked on WhatsApp (chat ids), for Estuary's locked chats to follow.
+    locked_chats: watch::Sender<Vec<String>>,
     /// Who is typing where.
     typing: tokio::sync::broadcast::Sender<Typing>,
     /// Voice calls: offers ringing, and the call going on.
@@ -347,6 +360,8 @@ impl WhatsAppNetwork {
             history: history_tx,
             incoming: tokio::sync::broadcast::channel(64).0,
             reactions: tokio::sync::broadcast::channel(32).0,
+            removed: tokio::sync::broadcast::channel(32).0,
+            locked_chats: watch::channel(Vec::new()).0,
             typing: tokio::sync::broadcast::channel(32).0,
             calls: calls::Calls::new(),
             open_chats: std::sync::atomic::AtomicUsize::new(0),
@@ -363,6 +378,14 @@ impl WhatsAppNetwork {
             )),
             runtime::spawn_guarded(import_history(network.me.clone(), history_rx)),
             runtime::spawn_guarded(disappearing::sweep_expired(network.store.clone())),
+            runtime::spawn_guarded({
+                let network = Arc::downgrade(&network);
+                async move {
+                    if let Some(network) = network.upgrade() {
+                        network.publish_locked_chats().await;
+                    }
+                }
+            }),
         ]);
         Ok(network)
     }
@@ -799,6 +822,24 @@ impl WhatsAppNetwork {
             }
             Event::Messages(batch) => {
                 for message in batch.iter() {
+                    // Someone added the user to a group and shared its recent messages: they come
+                    // as a file to fetch, read and add to the group (in the background).
+                    use whatsapp_rust::prelude::MessageExt as _;
+                    if let Some(bundle) = message
+                        .message
+                        .get_base_message()
+                        .message_history_bundle
+                        .as_option()
+                    {
+                        let (this, bundle) = (self.clone(), bundle.clone());
+                        let group = message.info.source.chat.to_non_ad();
+                        runtime::handle().spawn(async move {
+                            if let Err(e) = this.import_shared_history(&group, &bundle).await {
+                                warn!("cannot read the messages shared with a WhatsApp group: {e}");
+                            }
+                        });
+                        continue;
+                    }
                     let content = incoming(&message.message);
                     let media = match &content {
                         Incoming::New(body) => media_reference(&message.message, body),
@@ -973,6 +1014,46 @@ impl WhatsAppNetwork {
                     warn!("cannot store a WhatsApp mute change: {e}");
                 }
             }
+            // Read (or marked unread) on the phone without opening it: the chat list's action.
+            Event::MarkChatAsReadUpdate(update) => {
+                let chat = if update.jid.is_group() {
+                    Ok(update.jid.to_non_ad().to_string())
+                } else {
+                    self.identity(&update.jid.to_non_ad(), None).await
+                };
+                let result = match (chat, update.action.read) {
+                    (Ok(chat), Some(true)) => self.store.mark_read(&chat).await.map(drop),
+                    (Ok(chat), Some(false)) => self.store.set_marked_unread(&chat, true).await,
+                    (Ok(_), None) => Ok(()),
+                    (Err(e), _) => Err(e),
+                };
+                if let Err(e) = result {
+                    warn!("cannot store a WhatsApp read change: {e}");
+                }
+            }
+            // Locked or unlocked on the phone (WhatsApp's chat lock).
+            Event::LockChatUpdate(update) if update.action.locked.is_some() => {
+                let locked = update.action.locked.unwrap_or(false);
+                let chat = if update.jid.is_group() {
+                    Ok(update.jid.to_non_ad().to_string())
+                } else {
+                    self.identity(&update.jid.to_non_ad(), None).await
+                };
+                match chat {
+                    Ok(chat) => match self.store.set_locked(&chat, locked).await {
+                        Ok(true) => self.publish_locked_chats().await,
+                        Ok(false) => {}
+                        Err(e) => warn!("cannot store a WhatsApp chat lock: {e}"),
+                    },
+                    Err(e) => warn!("cannot store a WhatsApp chat lock: {e}"),
+                }
+            }
+            // A chat put in or taken out of a list (here or on another device): the Chats list
+            // is told, so a list filter shown there catches up.
+            Event::LabelAssociationUpdate(update) => match self.chat_id_of(&update.chat_jid).await {
+                Ok(chat) => self.store.touch(&chat),
+                Err(e) => warn!("cannot place a chat of a WhatsApp list: {e}"),
+            },
             Event::PinUpdate(update) => {
                 let pinned = update.action.pinned.unwrap_or(false);
                 self.apply_chat_flags(&update.jid, Some(pinned), None).await;
@@ -1104,8 +1185,8 @@ impl WhatsAppNetwork {
         }
     }
 
-    /// A reply's quote as we store it, with the quoted sender resolved to an identity.
-    async fn stored_reply(&self, quote: Quote) -> StoredReply {
+    /// A reply's quote as we store it (in `chat`), with the quoted sender resolved to an identity.
+    async fn stored_reply(&self, quote: Quote, chat: &str) -> StoredReply {
         let sender = match quote
             .participant
             .as_deref()
@@ -1120,6 +1201,7 @@ impl WhatsAppNetwork {
             id: quote.id,
             sender,
             body: quote.body,
+            chat: quote.chat.filter(|group| group != chat),
         }
     }
 
@@ -1199,7 +1281,7 @@ impl WhatsAppNetwork {
                 }
                 self.learn_mentioned(&body).await;
                 let reply_to = match quote {
-                    Some(quote) => Some(self.stored_reply(quote).await),
+                    Some(quote) => Some(self.stored_reply(quote, &chat).await),
                     None => None,
                 };
                 // Mentions the user, or answers one of their messages.
@@ -1262,8 +1344,31 @@ impl WhatsAppNetwork {
             Incoming::Edit { target, body } => {
                 self.store.edit(&chat, &target, body).await?;
             }
+            Incoming::MemberLabel { label, at_ms } if is_group => {
+                let member = if source.is_from_me {
+                    self.own_id().await?
+                } else {
+                    self.identity(&source.sender, source.sender_alt.as_ref())
+                        .await?
+                };
+                let at_ms = if at_ms > 0 { at_ms } else { info.timestamp.as_millis() };
+                self.store
+                    .set_member_label(&chat, &member, &label, at_ms)
+                    .await?;
+            }
+            Incoming::MemberLabel { .. } => {}
             Incoming::Revoke { target } => {
                 self.store.edit(&chat, &target, StoredBody::Revoked).await?;
+                if self.removed.receiver_count() > 0 {
+                    let _ = self.removed.send(estuary_base::api::types::RemovedMessage {
+                        chat: ChatRef {
+                            account_id: self.handle.id().to_string(),
+                            network: NetworkKind::WhatsApp,
+                            id: chat.clone(),
+                        },
+                        event_id: target.clone(),
+                    });
+                }
             }
             Incoming::Pin { target, pinned } => {
                 self.store
@@ -1731,6 +1836,41 @@ impl WhatsAppNetwork {
             let jid = group.id.to_non_ad().to_string();
             self.note_timer(&jid, seconds.unwrap_or(0), now).await;
         }
+        // A community's own group lists only its admins; everyone in the community is in its
+        // announcement group, so that one's size is the community's (as WhatsApp shows it).
+        let announcement_sizes: HashMap<String, u32> = overviews
+            .iter()
+            .filter_map(|group| match &group.hierarchy {
+                whatsapp_rust::GroupHierarchy::Subgroup {
+                    parent,
+                    kind: whatsapp_rust::SubgroupKind::Announcement,
+                } => Some((parent.to_non_ad().to_string(), group.participant_count?)),
+                _ => None,
+            })
+            .collect();
+        // The listing often leaves sizes out: then the community's groups are counted (one
+        // query per community), and the biggest, its announcement group, is everyone.
+        let mut announcement_sizes = announcement_sizes;
+        let without_size: Vec<Jid> = overviews
+            .iter()
+            .filter(|group| matches!(group.hierarchy, whatsapp_rust::GroupHierarchy::Community))
+            .filter(|group| !announcement_sizes.contains_key(&group.id.to_non_ad().to_string()))
+            .map(|group| group.id.to_non_ad())
+            .collect();
+        for community in without_size {
+            match client
+                .community()
+                .get_subgroup_participant_counts(&community)
+                .await
+            {
+                Ok(counts) => {
+                    if let Some(most) = counts.iter().map(|(_, count)| *count).max() {
+                        announcement_sizes.insert(community.to_string(), most);
+                    }
+                }
+                Err(e) => warn!("cannot count a WhatsApp community's members: {e}"),
+            }
+        }
         let groups: Vec<GroupInfo> = overviews
             .into_iter()
             .map(|group| {
@@ -1743,9 +1883,17 @@ impl WhatsAppNetwork {
                     }
                     _ => (None, false),
                 };
+                let member_count = if is_community {
+                    announcement_sizes
+                        .get(&jid)
+                        .copied()
+                        .or(group.participant_count)
+                } else {
+                    group.participant_count
+                };
                 GroupInfo {
                     jid,
-                    member_count: group.participant_count,
+                    member_count,
                     name: group.subject.unwrap_or_default(),
                     parent,
                     is_community,
@@ -1925,6 +2073,7 @@ impl WhatsAppNetwork {
                         sender: Some(quoted.sender),
                         from_me: quoted.from_me,
                         body: Some(quoted.body),
+                        chat: None,
                     }),
                 )
             }
@@ -2553,6 +2702,7 @@ impl WhatsAppNetwork {
             sender: Some(quoted.sender),
             from_me: quoted.from_me,
             body: Some(quoted.body),
+            chat: Some(from_chat.to_owned()),
         };
         let body = StoredBody::Text {
             text,
@@ -2641,6 +2791,8 @@ impl WhatsAppNetwork {
         let own = self.own_id().await?;
         let read = |e: std::io::Error| CoreError::storage(format!("cannot read the file: {e}"));
         let bytes = tokio::fs::read(&upload.path).await.map_err(read)?;
+        // An animated WebP (a sticker from a pack): WhatsApp plays it only when told.
+        let animated = bytes.len() > 20 && bytes.starts_with(b"RIFF") && &bytes[8..16] == b"WEBPVP8X" && bytes[20] & 0x02 != 0;
         let thumbnail = match &upload.thumbnail_path {
             Some(path) => Some(tokio::fs::read(path).await.map_err(read)?),
             None => None,
@@ -2706,6 +2858,7 @@ impl WhatsAppNetwork {
                         sender: Some(quoted.sender),
                         from_me: quoted.from_me,
                         body: Some(quoted.body),
+                        chat: None,
                     }),
                 )
             }
@@ -2834,6 +2987,37 @@ impl WhatsAppNetwork {
                 )),
                 ..Default::default()
             }),
+            // An animated (Lottie) sticker from a WhatsApp pack: its `.was` file as it came (it
+            // carries WhatsApp's signature), flagged as Lottie and wrapped the way phones send
+            // them.
+            StoredMedia::Sticker if upload.mimetype.eq_ignore_ascii_case(convert::LOTTIE_TYPE) => {
+                let sticker = whatsapp_rust::waproto::proto!(wa::message::StickerMessage {
+                    url: url,
+                    direct_path: direct_path,
+                    media_key: media_key,
+                    file_enc_sha256: file_enc_sha256,
+                    file_sha256: file_sha256,
+                    file_length: file_length,
+                    media_key_timestamp: media_key_timestamp,
+                    mimetype: mimetype,
+                    width: upload.width,
+                    height: upload.height,
+                    is_lottie: Some(true),
+                    context_info: context,
+                    ..Default::default()
+                });
+                whatsapp_rust::waproto::proto!(wa::Message {
+                    lottie_sticker_message: MessageField::some(whatsapp_rust::waproto::proto!(
+                        wa::message::FutureProofMessage {
+                            message: MessageField::some(whatsapp_rust::waproto::proto!(wa::Message {
+                                sticker_message: MessageField::some(sticker),
+                                ..Default::default()
+                            })),
+                        }
+                    )),
+                    ..Default::default()
+                })
+            }
             StoredMedia::Sticker => whatsapp_rust::waproto::proto!(wa::Message {
                 sticker_message: MessageField::some(whatsapp_rust::waproto::proto!(
                     wa::message::StickerMessage {
@@ -2847,6 +3031,7 @@ impl WhatsAppNetwork {
                         mimetype: mimetype,
                         width: upload.width,
                         height: upload.height,
+                        is_animated: Some(animated),
                         context_info: context,
                         ..Default::default()
                     }
@@ -3178,6 +3363,57 @@ impl WhatsAppNetwork {
     }
 
     /// Deletes our message `id` for everyone.
+    /// Fetches the recent messages someone shared when adding the user to `group` (a history
+    /// bundle: a zlib-compressed `GroupHistory`) and adds them to the group's chat.
+    async fn import_shared_history(
+        &self,
+        group: &Jid,
+        bundle: &wa::message::MessageHistoryBundle,
+    ) -> Result<(), CoreError> {
+        use std::io::Read as _;
+        use whatsapp_rust::protobuf::Message as _;
+        if !group.is_group() {
+            return Ok(());
+        }
+        let client = self.client()?;
+        let compressed = client
+            .download(bundle, whatsapp_rust::download::DownloadLimits::default())
+            .await
+            .map_err(|e| CoreError::network(format!("cannot download the shared messages: {e}")))?;
+        let history = tokio::task::spawn_blocking(move || {
+            let mut raw = Vec::new();
+            flate2::read::ZlibDecoder::new(compressed.as_slice())
+                .take(MAX_SHARED_HISTORY_BYTES)
+                .read_to_end(&mut raw)
+                .map_err(|e| CoreError::network(format!("the shared messages are damaged: {e}")))?;
+            wa::GroupHistory::decode_from_slice(raw.as_slice())
+                .map_err(|e| CoreError::network(format!("the shared messages are damaged: {e}")))
+        })
+        .await
+        .map_err(|e| CoreError::storage(format!("reading the shared messages failed: {e}")))??;
+        let own = self.own_id().await?;
+        let count =
+            history::import_shared(&self.store, &group.to_string(), &history.messages, &own).await?;
+        info!(messages = count, "added the messages shared with a WhatsApp group");
+        Ok(())
+    }
+
+    /// Tells Estuary's locked chats which chats are locked on WhatsApp (from the store).
+    async fn publish_locked_chats(&self) {
+        match self.store.locked_chats().await {
+            Ok(chats) => {
+                self.locked_chats.send_if_modified(|current| {
+                    let changed = *current != chats;
+                    if changed {
+                        current.clone_from(&chats);
+                    }
+                    changed
+                });
+            }
+            Err(e) => warn!("cannot read the locked WhatsApp chats: {e}"),
+        }
+    }
+
     pub(crate) async fn revoke(&self, chat: &str, id: &str) -> Result<(), CoreError> {
         self.revoke_on_wire(chat, id).await?;
         self.store
@@ -3376,6 +3612,55 @@ impl Network for WhatsAppNetwork {
         estuary_base::util::broadcast_stream(self.reactions.subscribe())
     }
 
+    fn removed_messages(&self) -> BoxStream<'static, estuary_base::api::types::RemovedMessage> {
+        estuary_base::util::broadcast_stream(self.removed.subscribe())
+    }
+
+    fn locked_chats(&self) -> BoxStream<'static, Vec<String>> {
+        estuary_base::util::watch_stream(self.locked_chats.subscribe())
+    }
+
+    async fn invite_sharing_history(
+        &self,
+        chat_id: &str,
+        user_ids: Vec<String>,
+    ) -> Result<estuary_base::api::types::HistoryShare, CoreError> {
+        self.invite_sharing_history_impl(chat_id, user_ids).await
+    }
+
+    async fn set_member_label(&self, chat_id: &str, label: &str) -> Result<(), CoreError> {
+        let jid = self.wire_chat(chat_id).await?;
+        let label = label.trim();
+        // WhatsApp keeps tags short (30 characters on phones).
+        let label: String = label.chars().take(MAX_MEMBER_LABEL_CHARS).collect();
+        self.client()?
+            .groups()
+            .update_member_label(jid, label.clone())
+            .await
+            .map_err(|e| CoreError::network(format!("cannot set your tag: {e}")))?;
+        let own = self.own_id().await?;
+        self.store
+            .set_member_label(chat_id, &own, &label, chrono::Utc::now().timestamp_millis())
+            .await
+            .map(drop)
+    }
+
+    async fn set_chat_locked(&self, chat_id: &str, locked: bool) -> Result<(), CoreError> {
+        let jid = self.wire_chat(chat_id).await?;
+        let client = self.client()?;
+        let actions = client.chat_actions();
+        let result = if locked {
+            actions.lock_chat(&jid).await
+        } else {
+            actions.unlock_chat(&jid).await
+        };
+        result.map_err(|e| CoreError::network(format!("cannot lock the chat on WhatsApp: {e}")))?;
+        if self.store.set_locked(chat_id, locked).await? {
+            self.publish_locked_chats().await;
+        }
+        Ok(())
+    }
+
     async fn load_media(&self, source: &str) -> Result<Vec<u8>, CoreError> {
         use whatsapp_rust::{prelude::MessageExt as _, protobuf::Message as _};
         let (thumbnail, chat, id) = convert::parse_media_source(source)
@@ -3427,6 +3712,10 @@ impl Network for WhatsAppNetwork {
                 .download(m, whatsapp_rust::download::DownloadLimits::default())
                 .await
         } else if let Some(m) = base.audio_message.as_option() {
+            client
+                .download(m, whatsapp_rust::download::DownloadLimits::default())
+                .await
+        } else if let Some(m) = base.sticker_pack_message.as_option() {
             client
                 .download(m, whatsapp_rust::download::DownloadLimits::default())
                 .await
@@ -3565,6 +3854,16 @@ impl Network for WhatsAppNetwork {
         self.delete_for_me_impl(chat_id, event_id).await
     }
 
+    async fn media_sources(&self) -> Vec<(String, String)> {
+        let ids = self.store.media_ids().await.unwrap_or_default();
+        let mut sources = Vec::with_capacity(ids.len() * 2);
+        for (chat, id) in ids {
+            sources.push((chat.clone(), format!("t{}{chat}{}{id}", convert::SEP, convert::SEP)));
+            sources.push((chat.clone(), convert::media_source(&chat, &id)));
+        }
+        sources
+    }
+
     async fn gallery(
         &self,
         chat_id: &str,
@@ -3664,6 +3963,9 @@ impl Network for WhatsAppNetwork {
         if lower.contains("chat.whatsapp.com/") || lower.starts_with("whatsapp://chat") {
             return self.join_with_invite(address.trim()).await;
         }
+        if let Some((username, key)) = convert::parse_username(address) {
+            return self.start_chat_by_username(&username, key.as_deref()).await;
+        }
         let digits = convert::parse_phone_number(address).ok_or_else(|| {
             CoreError::invalid_argument("enter a phone number with its country code")
         })?;
@@ -3711,6 +4013,39 @@ impl Network for WhatsAppNetwork {
         self.store
             .set_chat_flags(chat_id, Some(favourite), None)
             .await
+    }
+
+    async fn chat_lists(&self) -> Result<Vec<estuary_base::api::types::ChatList>, CoreError> {
+        self.chat_lists_impl().await
+    }
+
+    async fn import_sticker_pack(
+        &self,
+        link: &str,
+        dir: &str,
+    ) -> Result<estuary_base::api::types::ImportedStickerPack, CoreError> {
+        self.import_sticker_pack_impl(link, dir).await
+    }
+
+    async fn create_chat_list(&self, name: &str) -> Result<String, CoreError> {
+        self.create_chat_list_impl(name).await
+    }
+
+    async fn rename_chat_list(&self, list_id: &str, name: &str) -> Result<(), CoreError> {
+        self.rename_chat_list_impl(list_id, name).await
+    }
+
+    async fn delete_chat_list(&self, list_id: &str) -> Result<(), CoreError> {
+        self.delete_chat_list_impl(list_id).await
+    }
+
+    async fn set_in_chat_list(
+        &self,
+        list_id: &str,
+        chat_id: &str,
+        member: bool,
+    ) -> Result<(), CoreError> {
+        self.set_in_chat_list_impl(list_id, chat_id, member).await
     }
 
     async fn set_low_priority(&self, chat_id: &str, low: bool) -> Result<(), CoreError> {
@@ -3913,6 +4248,58 @@ impl Network for WhatsAppNetwork {
 }
 
 impl WhatsAppNetwork {
+    /// Opens the direct chat with whoever has the WhatsApp `username` (with its `key`, if their
+    /// account asks for one).
+    async fn start_chat_by_username(
+        &self,
+        username: &str,
+        key: Option<&str>,
+    ) -> Result<ChatSummary, CoreError> {
+        use whatsapp_rust::UsernameLookup;
+        let client = self.client()?;
+        let lookup = client
+            .contacts()
+            .find_by_username(username, key)
+            .await
+            .map_err(|e| CoreError::network(format!("cannot look up @{username}: {e}")))?;
+        let user = match lookup {
+            UsernameLookup::Found(user) => user,
+            UsernameLookup::KeyRequired { .. } if key.is_some() => {
+                return Err(CoreError::invalid_argument(format!(
+                    "that isn't @{username}'s username key"
+                )));
+            }
+            UsernameLookup::KeyRequired { .. } => {
+                return Err(CoreError::invalid_argument(format!(
+                    "@{username} can only be found with their username key: type it after the username, like @{username} 1234"
+                )));
+            }
+            _ => {
+                return Err(CoreError::not_found(format!(
+                    "nobody on WhatsApp has the username @{username}"
+                )));
+            }
+        };
+        if self.is_own(&user.jid) || user.pn_jid.as_ref().is_some_and(|pn| self.is_own(pn)) {
+            return Err(CoreError::invalid_argument("that's your own username"));
+        }
+        let id = self.identity(&user.jid, user.pn_jid.as_ref()).await?;
+        self.store.ensure_chat(&id, false).await?;
+        // Someone new: named by the username they were found by, until they write.
+        if self.store.contact_name(&id).await?.is_none() {
+            let shown = user.username.as_deref().unwrap_or(username);
+            self.store
+                .set_contact(&id, None, Some(format!("@{shown}")))
+                .await?;
+        }
+        let row = self
+            .store
+            .chat(&id)
+            .await?
+            .ok_or_else(|| CoreError::storage("the new chat disappeared"))?;
+        Ok(chat_summary(self.handle.id(), row))
+    }
+
     /// Joins a group from a `chat.whatsapp.com` invite link.
     async fn join_with_invite(&self, link: &str) -> Result<ChatSummary, CoreError> {
         use whatsapp_rust::JoinGroupResult;

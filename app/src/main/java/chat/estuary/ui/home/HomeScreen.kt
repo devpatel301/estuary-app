@@ -1,5 +1,6 @@
 package chat.estuary.ui.home
 
+import chat.estuary.ui.inbox.rememberPinWithLimit
 import chat.estuary.ui.common.AppPopup
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
@@ -145,11 +146,13 @@ fun HomeScreen(
                 onRelinkWhatsApp = onRelinkWhatsApp,
                 bottomClearance = FloatingTabBarClearance,
                 onLoadMore = inbox::loadMore,
-                onSetFavourite = inbox::setFavourite,
+                onSetFavourite = rememberPinWithLimit(inbox::setFavourite),
                 onSetLowPriority = inbox::setLowPriority,
                 snackbarHostState = snackbar,
                 onOpenChatInfo = onOpenChatInfo,
                 onOpenSpace = onOpenSpace,
+                onSelectList = inbox::selectList,
+                onRefreshLists = inbox::refreshLists,
             )
             HomeTab.Spaces -> SpacesTab(
                 onOpenSpace = onOpenSpace,

@@ -114,6 +114,9 @@ fun UserProfileSheet(
             address?.let {
                 Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            info?.username?.let {
+                Text("@$it", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+            }
             trust?.takeIf { it != UserTrust.YOURSELF }?.let { TrustBadge(it) }
             info?.role?.let { role -> roleLabel(role, chat.network) }?.let { label ->
                 val level = info?.level?.takeIf { !whatsApp }

@@ -118,6 +118,21 @@ pub enum AccountDetails {
     },
 }
 
+/// What became of the recent messages offered to people added to a group (WhatsApp's history
+/// sharing). They're added either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, estuary_ffi::Enum)]
+pub enum HistoryShare {
+    /// Sent to them.
+    Shared,
+    /// WhatsApp doesn't let this device share history in this group (its settings for the
+    /// account or the group, or the user isn't allowed to).
+    NotAllowed,
+    /// There were no recent messages that can be shared (text from the last two weeks).
+    Nothing,
+    /// They couldn't be sent.
+    NotSent,
+}
+
 /// Health of a network's live connection.
 #[derive(Debug, Clone, PartialEq, estuary_ffi::Enum)]
 pub enum ConnectionState {
@@ -200,6 +215,8 @@ pub struct TimelineEvent {
     pub event_id: Option<String>,
     pub sender_id: String,
     pub sender_name: Option<String>,
+    /// The sender's tag in the group (WhatsApp member tags), shown by their name.
+    pub sender_label: Option<String>,
     pub is_own: bool,
     pub timestamp_ms: u64,
     pub content: EventContent,
@@ -231,6 +248,9 @@ pub struct TimelineEvent {
     pub link_preview: Option<LinkPreview>,
     /// The sender forwarded it from another chat (shown as "Forwarded").
     pub is_forwarded: bool,
+    /// Mentions the user (or everyone), or replies to one of their messages; never their own.
+    /// The chat's "next mention" button goes through these.
+    pub mentions_you: bool,
     /// Where a forwarded message came from, when the sender said (Matrix, MSC4553): tapping
     /// "Forwarded" opens it there.
     #[uniffi(default = None)]
@@ -347,6 +367,10 @@ pub struct ChatMember {
     /// Matrix power level (WhatsApp: 100 owner, 50 admin, 0 member).
     pub level: i64,
     pub state: MemberState,
+    /// The tag they gave themselves in the group (WhatsApp member tags).
+    pub label: Option<String>,
+    /// The user themselves.
+    pub is_own: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, estuary_ffi::Enum)]
@@ -479,6 +503,9 @@ pub struct ChatDetails {
     pub approval_required: Option<bool>,
     /// Disappearing messages timer, 0 when off.
     pub disappearing_seconds: Option<u32>,
+    /// WhatsApp: the other person's username (without the `@`), if they have one.
+    #[uniffi(default = None)]
+    pub peer_username: Option<String>,
 }
 
 /// A change to a chat's details or settings.
@@ -599,6 +626,12 @@ pub struct OwnProfile {
     pub avatar_url: Option<String>,
     /// WhatsApp "About"; Matrix status message (presence).
     pub about: Option<String>,
+    /// WhatsApp: the user's username (without the `@`), if they set one.
+    #[uniffi(default = None)]
+    pub username: Option<String>,
+    /// WhatsApp: the key others need to find the user by [`Self::username`], if it has one.
+    #[uniffi(default = None)]
+    pub username_key: Option<String>,
 }
 
 /// One version of an edited message, oldest first.
@@ -722,6 +755,17 @@ pub enum MessageBody {
     Unsupported {
         event_type: String,
     },
+    /// A sticker pack someone shared (WhatsApp), to add to the user's stickers. `source` loads
+    /// the pack's file (a zip of WebP stickers and `tray`, its icon).
+    StickerPack {
+        id: String,
+        name: String,
+        publisher: Option<String>,
+        count: u32,
+        animated: bool,
+        tray: Option<String>,
+        source: String,
+    },
     /// An event set up in the chat (WhatsApp), to answer.
     Event {
         event: EventInfo,
@@ -808,6 +852,9 @@ pub struct UserInfo {
     pub about: Option<String>,
     /// WhatsApp: their number (`+…`).
     pub phone: Option<String>,
+    /// WhatsApp: their username (without the `@`), if they have one.
+    #[uniffi(default = None)]
+    pub username: Option<String>,
     /// Their role in the chat it was opened from.
     pub role: Option<ChatRole>,
     /// Matrix power level there.
@@ -1415,6 +1462,30 @@ pub struct InboxQuery {
     pub favourites_first: bool,
 }
 
+/// A sticker pack fetched by its link (see `EstuaryCore::import_sticker_pack`): its stickers and
+/// icon are files in the folder it was fetched into.
+#[derive(Debug, Clone, PartialEq, estuary_ffi::Record)]
+pub struct ImportedStickerPack {
+    pub id: String,
+    pub name: String,
+    pub publisher: Option<String>,
+    /// The pack's icon: a file name in the folder, if it has one.
+    pub tray: Option<String>,
+    /// The stickers' file names in the folder, in the pack's order (WebP, or WhatsApp's animated
+    /// `.was` for Lottie packs).
+    pub stickers: Vec<String>,
+}
+
+/// A chat list (WhatsApp's custom lists: folders the user makes, synced with their other devices).
+#[derive(Debug, Clone, PartialEq, estuary_ffi::Record)]
+pub struct ChatList {
+    pub account_id: String,
+    pub id: String,
+    pub name: String,
+    /// Its chats (ids on [`Self::account_id`]), in no particular order.
+    pub chat_ids: Vec<String>,
+}
+
 /// The first chats matching an [`InboxQuery`].
 #[derive(Debug, Clone, PartialEq, estuary_ffi::Record)]
 pub struct InboxPage {
@@ -1509,6 +1580,9 @@ pub struct DirectoryRoom {
     pub is_space: bool,
     /// The server whose directory listed it; join through it.
     pub server: String,
+    /// The user is in it already (open it rather than join).
+    #[uniffi(default = false)]
+    pub is_joined: bool,
 }
 
 /// One page of a room directory search.
@@ -1635,6 +1709,26 @@ pub struct IncomingMessage {
     pub timestamp_ms: u64,
     /// Mentions the user (or matches a keyword).
     pub is_mention: bool,
+}
+
+/// Where a network's server sends push notifications for this device (a Matrix pusher).
+#[derive(Debug, Clone, PartialEq, estuary_ffi::Record)]
+pub struct PushTarget {
+    /// The push gateway's name for the app: Firebase or UnifiedPush delivery.
+    pub app_id: String,
+    /// The device's push address: a Firebase token, or a UnifiedPush endpoint.
+    pub pushkey: String,
+    /// The push gateway the server calls (`…/_matrix/push/v1/notify`).
+    pub gateway_url: String,
+    /// How the device is named in the account's list of pushers.
+    pub device_name: String,
+}
+
+/// A message was deleted (for everyone) after it arrived, so a notification showing it can drop it.
+#[derive(Debug, Clone, PartialEq, estuary_ffi::Record)]
+pub struct RemovedMessage {
+    pub chat: ChatRef,
+    pub event_id: String,
 }
 
 /// Someone else just reacted to one of the user's messages (never history, never the user's own

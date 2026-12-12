@@ -144,14 +144,21 @@ class NewChatViewModel(private val holder: CoreHolder) : ViewModel() {
         _query.value = value
     }
 
+    private companion object {
+        val WHATSAPP_USERNAME = Regex("^@[A-Za-z0-9._]*[A-Za-z][A-Za-z0-9._]*(\\s+\\d+)?$")
+    }
+
     /** Accounts on which what was typed can be used as an address directly. */
     fun directAddresses(query: String, accounts: List<Account>): List<DirectAddress> {
         val q = query.trim()
         if (q.isEmpty()) return emptyList()
         val matrix = q.startsWith("@") || q.startsWith("#") || q.startsWith("!") || q.contains("matrix.to/") || q.startsWith("matrix:")
         val phone = q.count { it.isDigit() } >= 7 && q.all { it.isDigit() || it in "+-() ." } || q.contains("wa.me/") || q.contains("chat.whatsapp.com/")
+        // A WhatsApp username: @handle, maybe with its username key after it ("@some.one 1234").
+        val username = WHATSAPP_USERNAME.matches(q)
         return accounts.filter {
-            (matrix && it.network == NetworkKind.MATRIX) || (phone && it.network == NetworkKind.WHATS_APP)
+            (matrix && it.network == NetworkKind.MATRIX && !(username && ':' !in q)) ||
+                ((phone || username) && it.network == NetworkKind.WHATS_APP)
         }.map { DirectAddress(it, q) }
     }
 

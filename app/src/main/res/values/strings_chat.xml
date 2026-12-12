@@ -5,6 +5,38 @@
     <string name="chat_forwarded">Forwarded</string>
     <!-- Switch in the forward dialog. -->
     <string name="forward_mark">Mark as forwarded</string>
+    <!-- Forwarding several messages: how many copies will say "Forwarded" (your own aren't by default). -->
+    <string name="forward_marked_count">%1$d of %2$d marked</string>
+    <!-- Opens the list of the messages being forwarded, to pick which say "Forwarded". -->
+    <string name="forward_choose">Choose</string>
+    <string name="forward_choose_hide">Hide</string>
+    <!-- Jumping to a message (a quote, search result, starred or pinned message) that isn't in the chat. -->
+    <!-- The chat's down button, when it goes back to the message whose quote was tapped. -->
+    <string name="timeline_jump_back">Back to where you were</string>
+    <!-- The chat's down button, when it goes to the next unread message that mentions or replies to the user. -->
+    <string name="timeline_jump_mention">Next message that mentions you</string>
+    <!-- A shared place in a chat: opens it on Estuary's own map. -->
+    <string name="location_view">View on map</string>
+    <string name="location_pick_current">Where you are</string>
+    <string name="location_pick_pin">This place</string>
+    <string name="location_pick_failed">Couldn\'t find where you are. Move the map to pick a place.</string>
+    <string name="location_send_current">Send where you are</string>
+    <string name="location_send_pin">Send this place</string>
+    <!-- The map of places and live locations. -->
+    <string name="map_open_in_app">Open in maps</string>
+    <string name="map_share">Share</string>
+    <string name="map_copy">Copy coordinates</string>
+    <string name="map_copied">Coordinates copied</string>
+    <string name="map_my_location">Where you are</string>
+    <string name="map_show_everyone">Show everyone</string>
+    <string name="map_location_denied">To show where you are, Estuary needs access to your location</string>
+    <plurals name="map_sharing_live">
+        <item quantity="one">%d sharing live</item>
+        <item quantity="other">%d sharing live</item>
+    </plurals>
+    <string name="jump_not_found">That message isn\'t in this chat any more</string>
+    <!-- Jumping to a message more than a few thousand messages back: loading them all could run out of memory. -->
+    <string name="jump_too_far">That message is too far back to jump to. Scroll up to load older messages.</string>
 
     <!-- Message info: long-press menu entry and sheet. -->
     <string name="message_info">Message info</string>
@@ -14,6 +46,7 @@
     <string name="message_info_delivered_to">Delivered to</string>
     <string name="message_info_nobody">No one yet</string>
     <!-- Matrix has read receipts only. -->
+    <string name="message_info_history_shared">You joined after this was sent. %1$s shared the chat\'s earlier messages with you when they invited you.</string>
     <string name="message_info_reads_only">Matrix only says who has read a message, not who received it.</string>
     <!-- A receipt without a time (recorded before Estuary kept them). -->
     <string name="message_info_no_time">Time unknown</string>
@@ -91,4 +124,21 @@
     <string name="scheduled_change_time">Change time</string>
     <string name="scheduled_retry">Try again</string>
     <string name="scheduled_delete">Delete</string>
+    <!-- Chat info › Export chat -->
+    <string name="export_title">Export chat</string>
+    <string name="export_intro">Saves every message of this chat to a file, from the start. Long chats take a while: older messages are loaded first.</string>
+    <string name="export_with_media">Include files</string>
+    <string name="export_with_media_summary">Photos, videos and documents already on this phone, in a zip with the messages</string>
+    <string name="export_action">Export</string>
+    <string name="export_loading">Loading messages… %1$d so far</string>
+    <string name="export_writing">Saving %1$d messages…</string>
+    <string name="export_stop">Save what\'s loaded</string>
+    <plurals name="export_done">
+        <item quantity="one">Exported %1$d message</item>
+        <item quantity="other">Exported %1$d messages</item>
+    </plurals>
+    <string name="export_failed">Couldn\'t export the chat</string>
+    <string name="export_you">You</string>
+    <string name="export_header">Chat: %1$s</string>
+    <string name="export_attached">attached: %1$s</string>
 </resources>

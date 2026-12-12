@@ -57,6 +57,11 @@ fun LinkPrompts() {
     when (val current = prompt) {
         is LinkPrompt.PickAccount -> AccountSheet(current)
         is LinkPrompt.Invite -> InviteSheet(current)
+        is LinkPrompt.StickerPack -> chat.estuary.ui.timeline.AddStickerPackSheet(
+            current.accountId,
+            current.link,
+            onDismiss = { DeepLinks.dismissPrompt(current) },
+        )
         null -> Unit
     }
 }

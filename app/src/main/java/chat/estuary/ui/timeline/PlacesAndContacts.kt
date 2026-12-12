@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.height
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -67,32 +69,10 @@ fun ShareLocationDialog(
     /** Matrix: share it live for a while instead (milliseconds). */
     onShareLive: ((Long) -> Unit)? = null,
 ) {
-    val context = LocalContext.current
-    var location by remember { mutableStateOf<Location?>(null) }
-    var failed by remember { mutableStateOf(false) }
+    val here = rememberHere()
+    val location = here.location
+    val failed = here.failed
     var name by remember { mutableStateOf("") }
-    DisposableEffect(Unit) {
-        val cancel = CancellationSignal()
-        val manager = context.getSystemService(LocationManager::class.java)
-        if (manager == null) {
-            failed = true
-        } else {
-            val providers = listOf(LocationManager.FUSED_PROVIDER, LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
-                .filter { manager.hasProvider(it) && manager.isProviderEnabled(it) }
-            location = providers
-                .mapNotNull { runCatching { manager.getLastKnownLocation(it) }.getOrNull() }
-                .maxByOrNull { it.time }
-            val provider = providers.firstOrNull()
-            if (provider == null) {
-                failed = location == null
-            } else {
-                manager.getCurrentLocation(provider, cancel, context.mainExecutor) { fresh ->
-                    if (fresh != null) location = fresh else if (location == null) failed = true
-                }
-            }
-        }
-        onDispose { cancel.cancel() }
-    }
     SheetDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(painterResource(R.drawable.ic_location), null) },
@@ -148,19 +128,76 @@ fun ShareLocationDialog(
     )
 }
 
-private fun coordinates(latitude: Double, longitude: Double) = "%.5f, %.5f".format(Locale.ROOT, latitude, longitude)
+/** Where the phone is, as [rememberHere] finds it. */
+@androidx.compose.runtime.Stable
+class Here {
+    /** The last known place at first, then a fresh fix. */
+    var location by mutableStateOf<Location?>(null)
+        internal set
 
-/** A shared place; tapping it opens a maps app (or OpenStreetMap in the browser). */
+    /** No place could be found (location off, or no provider). */
+    var failed by mutableStateOf(false)
+        internal set
+}
+
+/**
+ * Finds where the phone is with the platform's location service (no Google services): the last
+ * known place at once, then a fresh fix. Location permission must be granted already.
+ */
+@SuppressLint("MissingPermission")
 @Composable
-fun LocationContent(body: MessageBody.Location) {
+fun rememberHere(): Here {
+    val context = LocalContext.current
+    val here = remember { Here() }
+    DisposableEffect(Unit) {
+        val cancel = CancellationSignal()
+        val manager = context.getSystemService(LocationManager::class.java)
+        if (manager == null) {
+            here.failed = true
+        } else {
+            val providers = listOf(LocationManager.FUSED_PROVIDER, LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+                .filter { manager.hasProvider(it) && manager.isProviderEnabled(it) }
+            here.location = providers
+                .mapNotNull { runCatching { manager.getLastKnownLocation(it) }.getOrNull() }
+                .maxByOrNull { it.time }
+            val provider = providers.firstOrNull()
+            if (provider == null) {
+                here.failed = here.location == null
+            } else {
+                runCatching {
+                    manager.getCurrentLocation(provider, cancel, context.mainExecutor) { fresh ->
+                        if (fresh != null) here.location = fresh else if (here.location == null) here.failed = true
+                    }
+                }.onFailure { if (here.location == null) here.failed = true }
+            }
+        }
+        onDispose { cancel.cancel() }
+    }
+    return here
+}
+
+internal fun coordinates(latitude: Double, longitude: Double) = "%.5f, %.5f".format(Locale.ROOT, latitude, longitude)
+
+/**
+ * A shared place; tapping it opens it on Estuary's map ([onOpen], in a chat), or else in a maps
+ * app (or OpenStreetMap in the browser).
+ */
+@Composable
+fun LocationContent(body: MessageBody.Location, onOpen: (() -> Unit)? = null) {
     val context = LocalContext.current
     val lines = body.description?.lines()?.filter { it.isNotBlank() }.orEmpty()
+    val mapPreviews = (context.applicationContext as chat.estuary.EstuaryApplication).prefs.prefs
+        .collectAsStateWithLifecycle().value.mapPreviews
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
-        onClick = { openInMaps(context, body.latitude, body.longitude, lines.firstOrNull()) },
+        onClick = { onOpen?.invoke() ?: openInMaps(context, body.latitude, body.longitude, lines.firstOrNull()) },
         modifier = Modifier.widthIn(min = 220.dp),
     ) {
+        androidx.compose.foundation.layout.Column {
+        if (mapPreviews) {
+            MapPreview(body.latitude, body.longitude, Modifier.width(260.dp).height(140.dp))
+        }
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(12.dp)) {
             Icon(painterResource(R.drawable.ic_location), null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(32.dp))
             Spacer(Modifier.width(10.dp))
@@ -186,8 +223,13 @@ fun LocationContent(body: MessageBody.Location) {
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Text(stringResource(R.string.location_open), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                Text(
+                    stringResource(if (onOpen != null) R.string.location_view else R.string.location_open),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
             }
+        }
         }
     }
 }

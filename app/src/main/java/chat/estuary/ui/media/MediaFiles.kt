@@ -47,6 +47,9 @@ sealed interface MediaLoad {
 /** Files already downloaded in this process: shown at once, without a loading flash. */
 private val loaded = LruCache<String, String>(512)
 
+/** Forgets which files were downloaded (some were deleted, see Settings › Storage). */
+fun forgetLoadedMedia() = loaded.evictAll()
+
 /** Downloads in progress, so two handles of one file (a bubble and the viewer) share one. */
 private val inFlight = ConcurrentHashMap<String, Deferred<Result<String>>>()
 
