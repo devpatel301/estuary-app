@@ -237,9 +237,8 @@ fn kind_of(path: &Path) -> CachedKind {
         .unwrap_or(0);
     let head = &head[..read];
     let starts = |magic: &[u8]| head.starts_with(magic);
-    if starts(&[0xff, 0xd8, 0xff]) || starts(b"\x89PNG") || starts(b"GIF8") {
-        CachedKind::Image
-    } else if starts(b"RIFF") && head.get(8..12) == Some(b"WEBP") {
+    let webp = starts(b"RIFF") && head.get(8..12) == Some(b"WEBP");
+    if starts(&[0xff, 0xd8, 0xff]) || starts(b"\x89PNG") || starts(b"GIF8") || webp {
         CachedKind::Image
     } else if head.get(4..8) == Some(b"ftyp") {
         // MP4 and its kin; M4A is sound.
@@ -300,7 +299,7 @@ impl EstuaryCore {
                     files,
                 })
                 .collect();
-            chats.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+            chats.sort_by_key(|c| std::cmp::Reverse(c.bytes));
             Ok(StorageUsage {
                 chats,
                 avatar_bytes: size_of(shared.cache_dir.join("avatars")).await,
@@ -338,7 +337,7 @@ impl EstuaryCore {
             })
             .await
             .map_err(|e| CoreError::storage(format!("cannot list the files: {e}")))?;
-            files.sort_by(|a, b| b.downloaded_ms.cmp(&a.downloaded_ms));
+            files.sort_by_key(|f| std::cmp::Reverse(f.downloaded_ms));
             Ok(files)
         })
         .await

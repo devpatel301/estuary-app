@@ -6,7 +6,7 @@
 use std::{
     fs,
     io::Read as _,
-    path::{Path, PathBuf},
+    path::Path,
     time::Duration,
 };
 
@@ -74,7 +74,7 @@ fn is_sqlite(path: &Path) -> bool {
         .is_ok_and(|()| &header == b"SQLite format 3\0")
 }
 
-fn vacuum_into(source: &Path, target: &PathBuf) -> Result<(), CoreError> {
+fn vacuum_into(source: &Path, target: &Path) -> Result<(), CoreError> {
     let conn = Connection::open_with_flags(
         source,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,

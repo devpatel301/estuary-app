@@ -82,7 +82,7 @@ impl WhatsAppNetwork {
             stickers.push(name);
         }
         // The icon: a picture on the sticker server. A pack without one still works.
-        let tray = match pack.tray_image_id.as_deref().and_then(|t| pack_id(t)) {
+        let tray = match pack.tray_image_id.as_deref().and_then(pack_id) {
             Some(tray_id) => match fetch_tray(&tray_id).await {
                 Some(bytes) => {
                     let name = "tray.png".to_owned();
