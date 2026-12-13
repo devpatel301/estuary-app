@@ -190,7 +190,8 @@ jobs:
           ESTUARY_MSIX_PUBLISHER: ${{ vars.ESTUARY_MSIX_PUBLISHER }}
           ESTUARY_MSIX_PUBLISHER_NAME: ${{ vars.ESTUARY_MSIX_PUBLISHER_NAME }}
           ESTUARY_SIGN_TIMESTAMP_URL: ${{ vars.ESTUARY_SIGN_TIMESTAMP_URL }}
-        run: ./gradlew --no-daemon $TASKS -Pestuary.desktopCore=release
+        # Through bash: gradlew may lack its executable bit (committed from Windows).
+        run: bash ./gradlew --no-daemon $TASKS -Pestuary.desktopCore=release
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
