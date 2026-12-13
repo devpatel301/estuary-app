@@ -1,24 +1,59 @@
 package chat.estuary
 
+import chat.estuary.ui.settings.AndroidSettings
+import chat.estuary.ui.timeline.AndroidMapViews
+import chat.estuary.ui.timeline.MapViews
+import chat.estuary.ui.timeline.LiveLocationSharing
+import chat.estuary.service.LiveLocationService
+import chat.estuary.backup.AndroidBackup
+import chat.estuary.ui.create.AndroidQrScanner
+import chat.estuary.ui.create.QrScanner
+import chat.estuary.backup.AppBackup
+import chat.estuary.ui.settings.PlatformSettings
+import chat.estuary.ui.timeline.AndroidTranslator
+import chat.estuary.ui.timeline.Translator
+import chat.estuary.ui.media.AndroidMediaViews
+import chat.estuary.ui.media.MediaViews
+import chat.estuary.media.AndroidTranscriber
+import chat.estuary.media.VoiceTranscriber
+import androidx.core.graphics.drawable.IconCompat
+import chat.estuary.notifications.AndroidChatWindows
+import chat.estuary.notifications.ChatWindows
+import chat.estuary.media.AndroidMediaTools
+import chat.estuary.media.MediaTools
+import chat.estuary.ui.whatsapp.ConnectionKeeper
+import chat.estuary.updates.ReleaseNotes
+import chat.estuary.prefs.KeyValueStore
 import chat.estuary.calls.CallNotifier
 import chat.estuary.updates.WhatsNew
 import chat.estuary.privacy.ChatLock
 import android.app.Application
-import chat.estuary.scheduled.ScheduledSender
+import chat.estuary.scheduled.AlarmWakeups
+import chat.estuary.scheduled.ScheduledMessages
+import chat.estuary.ui.timeline.Drafts
+import chat.estuary.ui.timeline.PollDrafts
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import coil3.gif.AnimatedImageDecoder
 import chat.estuary.contacts.PhonebookSync
 import chat.estuary.prefs.AppPrefsStore
+import chat.estuary.prefs.SharedPreferencesStore
 import chat.estuary.prefs.CorePrefsSync
 import chat.estuary.privacy.AppLock
 import chat.estuary.core.ChatRef
-import chat.estuary.core.CoreHolder
+import chat.estuary.app.AppRequests
+import chat.estuary.app.AppRequestsState
+import chat.estuary.app.AppServices
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
+import chat.estuary.platform.AndroidPlatform
+import chat.estuary.calls.AndroidCalls
+import chat.estuary.calls.CallLauncher
+import chat.estuary.core.AndroidCoreHolder
 import chat.estuary.notifications.ChatNotifier
-import chat.estuary.notifications.ChatTarget
 import chat.estuary.notifications.MessageNotifier
-import chat.estuary.share.SharePayload
 import chat.estuary.service.SyncService
 import chat.estuary.core.CoreState
 import chat.estuary.core.LockedChatsListener
@@ -34,15 +69,12 @@ import chat.estuary.ui.theme.AppearanceStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
-import chat.estuary.core.MatrixVerification
+import chat.estuary.media.AndroidVoiceRecorder
+import chat.estuary.media.AudioPlayer
+import chat.estuary.media.VoiceRecorder
 import chat.estuary.media.VoicePlayer
-import chat.estuary.ui.timeline.PrivateReply
 
-class EstuaryApplication : Application(), SingletonImageLoader.Factory {
+class EstuaryApplication : Application(), SingletonImageLoader.Factory, AppServices, AppRequests by AppRequestsState() {
 
     /** Images for the whole app: animated GIF and WebP play (stickers, GIFs, emoji). */
     override fun newImageLoader(context: PlatformContext): ImageLoader =
@@ -52,108 +84,99 @@ class EstuaryApplication : Application(), SingletonImageLoader.Factory {
 
 
     /** Lives as long as the process. */
-    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    override val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /** Set up with the app (not lazily): it follows which activity is in front from the start. */
+    override val platform: AndroidPlatform = AndroidPlatform(this, appScope)
+
+    override val calls: CallLauncher by lazy { AndroidCalls(this, platform) }
+
+    override val chatWindows: ChatWindows by lazy { AndroidChatWindows(this) }
 
     /** The Rust core. Its data lives in noBackupFilesDir: E2EE state must never be restored. */
-    val core: CoreHolder by lazy { CoreHolder(this, appScope) }
+    override val core: AndroidCoreHolder by lazy { AndroidCoreHolder(this, appScope) }
 
     val notifier: ChatNotifier by lazy { ChatNotifier(this) }
 
     /** Voice notes and audio files, through the playback service. */
     val voicePlayer: VoicePlayer by lazy { VoicePlayer(this) }
 
+    override val audioPlayer: AudioPlayer get() = voicePlayer
+
+    override fun voiceRecorder(): VoiceRecorder = AndroidVoiceRecorder(this)
+
+    override val mediaTools: MediaTools by lazy { AndroidMediaTools(this) }
+
+    override val transcriber: VoiceTranscriber by lazy { AndroidTranscriber(this) }
+
+    override val mediaViews: MediaViews = AndroidMediaViews
+
+    override val translator: Translator by lazy { AndroidTranslator(this) }
+
+    override val maps: MapViews by lazy { AndroidMapViews(this) }
+
+    override val liveLocation: LiveLocationSharing = object : LiveLocationSharing {
+        override val available: Boolean get() = true
+        override val active get() = LiveLocationService.active
+        override fun start(chat: ChatRef, durationMs: Long) = LiveLocationService.start(this@EstuaryApplication, chat, durationMs)
+        override fun stop(chat: ChatRef) = LiveLocationService.stop(this@EstuaryApplication, chat)
+    }
+
     /** Message notifications; run by [SyncService] while it is up. */
-    val messageNotifier: MessageNotifier by lazy { MessageNotifier(core, notifier, visibleChats, resources, prefs, isLocked = { chatLock.isLocked(it) }) }
+    val messageNotifier: MessageNotifier<IconCompat> by lazy { MessageNotifier(core, notifier, visibleChats, prefs, isLocked = { chatLock.isLocked(it) }) }
 
     /** Chat, media, notification, privacy and link preferences (Settings › Preferences). */
-    val prefs: AppPrefsStore by lazy { AppPrefsStore(this) }
+    override val prefs: AppPrefsStore by lazy { AppPrefsStore(SharedPreferencesStore(getSharedPreferences("app_prefs", MODE_PRIVATE))) }
 
     /** This version's "what's new", once after updating. */
     val whatsNew: WhatsNew by lazy { WhatsNew(this) }
+
+    override val releaseNotes: ReleaseNotes get() = whatsNew
+
+    override val connectionKeeper: ConnectionKeeper = object : ConnectionKeeper {
+        override fun hold() = SyncService.keepAlive(this@EstuaryApplication)
+        override fun release(after: kotlin.time.Duration) = SyncService.release(this@EstuaryApplication, after)
+    }
 
     /** The app lock (Settings › Preferences › Privacy); created in [onCreate], on the main thread. */
     lateinit var appLock: AppLock
         private set
 
     /**
-     * Chats that open only after unlocking (and leave the chat list and search). Created in
-     * [onCreate], on the main thread: it watches [androidx.lifecycle.ProcessLifecycleOwner], and the
-     * first notification (on a background thread, with no screen open) once created it there and
-     * crashed the app.
+     * Chats that open only after unlocking (and leave the chat list and search). It locks again
+     * when the app goes to the background: the observer that says so is added in [onCreate], on
+     * the main thread (adding it from a notification's background thread once crashed the app).
      */
-    lateinit var chatLock: ChatLock
-        private set
+    override val chatLock: ChatLock by lazy { ChatLock(store("chat_lock")) }
 
     /** Names from the phone's contacts for WhatsApp people. */
-    val phonebook: PhonebookSync by lazy { PhonebookSync(this) }
+    override val phonebook: PhonebookSync by lazy { PhonebookSync(this) }
+
+    override val platformSettings: PlatformSettings by lazy { AndroidSettings(this) }
+
+    override val backup: AppBackup by lazy { AndroidBackup(this) }
+
+    override val qrScanner: QrScanner = AndroidQrScanner
+
+    override val appVersion: String by lazy { runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull().orEmpty() }
+
+    override suspend fun openSourceNotices(): String? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        runCatching { assets.open("licenses.json").bufferedReader().use { it.readText() } }.getOrNull()
+    }
 
     /** Theme choices (color source); read by [chat.estuary.ui.theme.EstuaryTheme]. */
-    val appearance: AppearanceStore by lazy { AppearanceStore(this) }
+    override val drafts: Drafts by lazy { Drafts(store("drafts"), store("drafts_html")) }
 
-    /** A verification request from another Matrix session the user chose to open: (account id, request). */
-    val pendingVerification = MutableStateFlow<Pair<String, MatrixVerification>?>(null)
+    override val pollDrafts: PollDrafts by lazy { PollDrafts(store("poll_drafts")) }
 
-    /** A message to scroll to once its chat opens (a search result): (chat, event id). */
-    val pendingFocus = MutableStateFlow<Pair<ChatRef, String>?>(null)
+    override val scheduled: ScheduledMessages by lazy { ScheduledMessages(store("scheduled_messages"), core, AlarmWakeups(this)) }
 
-    private val _visibleChats = MutableStateFlow<Set<ChatRef>>(emptySet())
+    override fun preferences(name: String): KeyValueStore = store(name)
 
-    /** Chats currently on screen (in the app or a bubble); they get no notifications. */
-    val visibleChats: StateFlow<Set<ChatRef>> = _visibleChats.asStateFlow()
+    /** The shared preferences file [name] (the files the app has always used). */
+    private fun store(name: String) = SharedPreferencesStore(getSharedPreferences(name, MODE_PRIVATE))
 
-    fun setChatVisible(chat: ChatRef, visible: Boolean) =
-        _visibleChats.update { if (visible) it + chat else it - chat }
-
-    private val _openChatRequests = MutableStateFlow<ChatTarget?>(null)
-
-    /** A chat to open in the main UI, from a notification or launcher shortcut. */
-    val openChatRequests: StateFlow<ChatTarget?> = _openChatRequests.asStateFlow()
-
-    fun requestOpenChat(target: ChatTarget) {
-        _openChatRequests.value = target
-    }
-
-    /** Takes the pending request, if it is still [target] (so it is handled once). */
-    fun consumeOpenChat(target: ChatTarget): Boolean = _openChatRequests.compareAndSet(target, null)
-
-    private val _shareRequests = MutableStateFlow<SharePayload?>(null)
-
-    /** What another app shared, for the main UI to pick chats for (or open its Direct Share chat). */
-    val shareRequests: StateFlow<SharePayload?> = _shareRequests.asStateFlow()
-
-    fun requestShare(share: SharePayload) {
-        _shareRequests.value = share
-    }
-
-    fun consumeShare(share: SharePayload): Boolean = _shareRequests.compareAndSet(share, null)
-
-    /** The share the Share screen is picking chats for. */
-    var activeShare: SharePayload? = null
-
-    private val _pendingShares = MutableStateFlow<Map<ChatRef, SharePayload>>(emptyMap())
-
-    /** Shares waiting for their chat to open: files go to its send preview, text to its composer. */
-    val pendingShares: StateFlow<Map<ChatRef, SharePayload>> = _pendingShares.asStateFlow()
-
-    fun putPendingShare(chat: ChatRef, share: SharePayload) = _pendingShares.update { it + (chat to share) }
-
-    private val privateReplies = java.util.concurrent.ConcurrentHashMap<ChatRef, PrivateReply>()
-
-    /** "Reply privately" (both networks): the group message to quote once the direct chat opens. */
-    fun putPrivateReply(chat: ChatRef, reply: PrivateReply) {
-        privateReplies[chat] = reply
-    }
-
-    fun takePrivateReply(chat: ChatRef): PrivateReply? = privateReplies.remove(chat)
-
-    fun takePendingShare(chat: ChatRef): SharePayload? {
-        var taken: SharePayload? = null
-        _pendingShares.update {
-            taken = it[chat]
-            it - chat
-        }
-        return taken
-    }
+    override val appearance: AppearanceStore by lazy { AppearanceStore(SharedPreferencesStore(getSharedPreferences("appearance", MODE_PRIVATE))) }
 
     /**
      * WhatsApp's chat lock and Estuary's locked chats in step: chats locked there lock here, and
@@ -197,15 +220,17 @@ class EstuaryApplication : Application(), SingletonImageLoader.Factory {
         notifier.createChannels()
         // Watches the process from the start: the app opens locked when the lock is on.
         appLock = AppLock(this, prefs)
-        chatLock = ChatLock(this)
+        ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onStop(owner: LifecycleOwner) = chatLock.relock()
+        })
         followNetworkChatLocks()
         phonebook.start(appScope)
         CorePrefsSync(core, prefs).start(appScope)
         // Matrix calls others start (rings only while Matrix calls are on).
         CallNotifier.start(this)
         // Alarms don't survive a reboot (or an app update): set the next scheduled message's.
-        ScheduledSender.arm(this)
-        appScope.launch { ScheduledSender.sendDue(this@EstuaryApplication) }
+        scheduled.rearm()
+        appScope.launch { scheduled.sendDue() }
         // Notifications run with the app, not only with the background connection: push (Matrix)
         // can wake the app without it.
         messageNotifier.start(appScope)

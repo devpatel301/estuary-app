@@ -18,24 +18,11 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.LocusIdCompat
 import chat.estuary.EstuaryApplication
 import chat.estuary.R
+import chat.estuary.core.MessageBody
+import chat.estuary.resources.Res
+import chat.estuary.resources.prefs_notification_hidden_text
+import chat.estuary.sharedString
 import chat.estuary.ui.common.currentAccountLooks
-
-/** One message line of a conversation notification. */
-data class NotificationLine(
-    /** May carry formatting (bold, italic, …). */
-    val text: CharSequence,
-    val timestampMs: Long,
-    /** `null` for messages sent by the user. */
-    val senderName: String?,
-    /** Stable id of the sender, for their avatar color and person key. */
-    val senderId: String,
-    /** The sender's picture; initials when `null`. */
-    val senderIcon: IconCompat? = null,
-    /** What shows instead of [text] when message text is hidden; "New message" when `null`. */
-    val hiddenText: CharSequence? = null,
-    /** The message shown (not set for reactions and replies), to take it out if it's deleted. */
-    val eventId: String? = null,
-)
 
 /** What happened when the user asked to open a chat as a bubble. */
 enum class BubbleResult {
@@ -53,7 +40,7 @@ enum class BubbleResult {
  * Conversation notifications: MessagingStyle, backed by a long-lived conversation shortcut, with
  * bubble metadata so any chat can float as a bubble.
  */
-class ChatNotifier(private val context: Context) {
+class ChatNotifier(private val context: Context) : ChatNotifications<IconCompat> {
 
     private val manager = NotificationManagerCompat.from(context)
     private val platform = context.getSystemService(NotificationManager::class.java)
@@ -85,12 +72,16 @@ class ChatNotifier(private val context: Context) {
      * Shows (or updates) the notification for new messages in a chat. [chatIcon]: the chat's
      * picture (for a direct chat, the person's); initials when `null`.
      */
-    fun notifyMessages(
+    override suspend fun icon(accountId: String, avatarUrl: String?): IconCompat? = icons.icon(accountId, avatarUrl)
+
+    override suspend fun messageText(body: MessageBody): CharSequence = context.resources.notificationText(body)
+
+    override fun notifyMessages(
         target: ChatTarget,
-        lines: List<NotificationLine>,
+        lines: List<NotificationLine<IconCompat>>,
         unreadCount: Int,
-        silent: Boolean = false,
-        chatIcon: IconCompat? = null,
+        silent: Boolean,
+        chatIcon: IconCompat?,
     ) {
         post(target, lines, unreadCount, openBubble = false, silent = silent, chatIcon = chatIcon)
     }
@@ -103,7 +94,7 @@ class ChatNotifier(private val context: Context) {
      * The chats whose notifications are still up, posted by an earlier run of the app (whose
      * memory of them is gone): from what each notification carries (see [post]).
      */
-    fun posted(): List<ChatTarget> = try {
+    override fun posted(): List<ChatTarget> = try {
         platform.activeNotifications
             .filter { it.id == NOTIFICATION_ID }
             .mapNotNull { ChatTarget.from(it.notification.extras) }
@@ -113,7 +104,7 @@ class ChatNotifier(private val context: Context) {
     }
 
     /** Cancels the chat's notification, unless it backs a bubble (cancelling would close it). */
-    fun cancelUnlessBubbled(target: ChatTarget) {
+    override fun cancelUnlessBubbled(target: ChatTarget) {
         val bubbled = platform.activeNotifications.any {
             it.tag == target.key && it.notification.flags and android.app.Notification.FLAG_BUBBLE != 0
         }
@@ -124,7 +115,7 @@ class ChatNotifier(private val context: Context) {
      * Opens the chat as a bubble right away (only works while the app is in the foreground).
      * [lines] are shown if the bubble collapses into a notification.
      */
-    fun openBubble(target: ChatTarget, lines: List<NotificationLine>, chatIcon: IconCompat? = null): BubbleResult {
+    fun openBubble(target: ChatTarget, lines: List<NotificationLine<IconCompat>>, chatIcon: IconCompat? = null): BubbleResult {
         if (!canPost() || platform.bubblePreference == NotificationManager.BUBBLE_PREFERENCE_NONE ||
             platform.getNotificationChannel(CHANNEL_MESSAGES)?.canBubble() == false
         ) {
@@ -141,7 +132,7 @@ class ChatNotifier(private val context: Context) {
         // Android first wants the user to tap the bubble button on the chat's notification: show
         // one now, saying so, instead of waiting for the next message.
         val hintText = context.getString(R.string.bubble_tap_button)
-        val hint = NotificationLine(
+        val hint = NotificationLine<IconCompat>(
             text = hintText,
             timestampMs = System.currentTimeMillis(),
             senderName = context.getString(R.string.app_name),
@@ -160,7 +151,7 @@ class ChatNotifier(private val context: Context) {
 
     private fun post(
         target: ChatTarget,
-        lines: List<NotificationLine>,
+        lines: List<NotificationLine<IconCompat>>,
         unreadCount: Int,
         openBubble: Boolean,
         silent: Boolean = openBubble,
@@ -176,7 +167,7 @@ class ChatNotifier(private val context: Context) {
         val hideText = app.prefs.current.hideNotificationText
         // With two accounts on the chat's network: which one, in the header ("Estuary · Work").
         val accountLook = app.currentAccountLooks().shown(target.chat.accountId)
-        val hidden = context.getString(R.string.prefs_notification_hidden_text)
+        val hidden = sharedString(Res.string.prefs_notification_hidden_text)
         val shown = if (hideText) lines.map { it.copy(text = it.hiddenText ?: hidden) } else lines
 
         val me = Person.Builder()

@@ -33,7 +33,7 @@ use bytes::Bytes;
 use tokio::sync::{Notify, broadcast};
 use tracing::{debug, info, warn};
 use whatsapp_rust::{
-    Jid,
+    Client, Jid,
     types::call::{CallAction, IncomingCall as WaCall},
     voip::{
         AudioCodec, AudioFormat, CallEvent, CallHandle, EncodedAudioFrame, KeyframeUrgency,
@@ -41,10 +41,12 @@ use whatsapp_rust::{
         VideoUpgradeToken,
     },
     wacore::stanza::call::{
-        REJECT_REASON_BUSY, TERMINATE_REASON_ACCEPTED_ELSEWHERE,
-        TERMINATE_REASON_REJECTED_ELSEWHERE,
+        REJECT_REASON_BUSY, RelayLatencyParams, TERMINATE_REASON_ACCEPTED_ELSEWHERE,
+        TERMINATE_REASON_REJECTED_ELSEWHERE, TransportParams, build_relay_latency,
+        build_transport,
     },
-    wacore_binary::JidExt,
+    wacore::voip_control::relay_parse::get_media_relay_endpoint,
+    wacore_binary::{JidExt, Node},
 };
 
 use whatsapp_rust::voip::audio::{WA_FRAME_SAMPLES, WaOpusEncoder};
@@ -254,6 +256,62 @@ impl Calls {
             return Err(CoreError::invalid_argument("already in a WhatsApp call"));
         }
         Ok(())
+    }
+}
+
+/// The answering side's half of the relay election, after answering a call with one person:
+/// `<relaylatency>` for the relay our media dials, then our `<transport>` (round 1 over the relay,
+/// as the phone sends it). whatsapp-rust sends these only as the caller (its #1098, #1794); without
+/// them WhatsApp's relay carried no media to or from a device that answered, and answered calls
+/// were silent both ways while calls we made worked. Each goes in a `<call>` with an `id`, which
+/// the server needs to take it. Mirrors the callee fix on an upstream fork (commit 424a868).
+async fn announce_callee_relay(client: &Client, offer: &WaCall, call_id: &str) {
+    let CallAction::Offer { call_creator, .. } = &offer.action else {
+        return;
+    };
+    let Some(endpoint) = offer
+        .media()
+        .and_then(|media| media.relay.as_ref())
+        .and_then(get_media_relay_endpoint)
+    else {
+        warn!("WhatsApp call {call_id}: no relay in the offer to announce");
+        return;
+    };
+    match endpoint.ipv4_te2_bytes {
+        Some(address) => {
+            let node = build_relay_latency(&RelayLatencyParams {
+                call_id,
+                to: &offer.from,
+                call_creator,
+                latency_ms: endpoint.c2r_rtt_ms.unwrap_or(40),
+                relay_name: &endpoint.relay_name,
+                address_bytes: &address,
+                devices: &[],
+            });
+            send_call_signal(client, node, "relaylatency", call_id).await;
+        }
+        None => warn!(
+            "WhatsApp call {call_id}: relay {} has no address to announce",
+            endpoint.relay_name
+        ),
+    }
+    let node = build_transport(&TransportParams {
+        call_id,
+        to: &offer.from,
+        call_creator,
+        p2p_cand_round: Some("1"),
+        transport_message_type: Some("1"),
+        relay_te: None,
+    });
+    send_call_signal(client, node, "transport", call_id).await;
+}
+
+/// Sends a call stanza with an `id` on its `<call>` (the server ignores call signals without one).
+async fn send_call_signal(client: &Client, mut node: Node, what: &str, call_id: &str) {
+    node.attrs.insert("id", client.generate_message_id().to_string());
+    match client.send_node(node).await {
+        Ok(()) => info!("WhatsApp call {call_id}: our {what} sent"),
+        Err(e) => warn!("WhatsApp call {call_id}: cannot send our {what}: {e}"),
     }
 }
 
@@ -594,6 +652,7 @@ impl WhatsAppNetwork {
             }
         };
         info!("WhatsApp call {} answered", handle.call_id());
+        announce_callee_relay(&client, &offer, call_id).await;
         let offered = locked(&self.calls.offered).remove(call_id);
         let log = LogTo {
             network: self.me.clone(),

@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_lock_option">Lock chat</string>
+    <string name="chat_lock_option_hint">Hidden from the chat list and search; opens with your fingerprint, face or screen lock</string>
+    <string name="chat_lock_prompt_open">Open locked chats</string>
+    <string name="chat_lock_needs_screen_lock">Set a screen lock on your phone first</string>
+    <string name="chat_lock_row">Locked chats</string>
+    <string name="chat_lock_row_hint">Tap to unlock</string>
+    <string name="chat_lock_gate_title">This chat is locked</string>
+    <string name="chat_lock_gate_unlock">Unlock</string>
+    <string name="swipe_right_title">Swipe right</string>
+    <string name="swipe_left_title">Swipe left</string>
+    <string name="quick_reactions_title">Quick reactions</string>
+    <string name="quick_reactions_summary">Tap one to change it</string>
+    <string name="quick_reactions_by_use">Most used</string>
+    <string name="quick_reactions_by_use_summary">Show the reactions you use most, topped up with these</string>
+    <string name="chat_muted">Muted</string>
+    <string name="chat_mentioned">Mentioned</string>
+    <string name="swipe_none">Nothing</string>
+    <string name="swipe_read_unread">Read / unread</string>
+    <string name="swipe_archive">Archive</string>
+    <string name="swipe_pin">Pin</string>
+    <string name="swipe_mute">Mute</string>
+    <string name="swipe_call">Call</string>
+    <string name="chat_lock_prompt_lock">Lock this chat</string>
+    <string name="chat_lock_prompt_unlock">Unlock this chat</string>
+    <!-- Desktop: the app lock and locked chats use a passcode of Estuary's own -->
+    <string name="chat_lock_needs_passcode">Set a passcode first, in Settings › Preferences</string>
+    <string name="prefs_passcode">Passcode</string>
+    <string name="prefs_passcode_summary_off">For the app lock and locked chats; kept only on this device</string>
+    <string name="prefs_passcode_summary_on">Set. Click to change or remove it</string>
+    <string name="prefs_app_lock_summary_passcode">Ask for your passcode to open the app</string>
+    <string name="app_lock_locked_summary_passcode">Enter your passcode to unlock.</string>
+    <string name="passcode_label">Passcode</string>
+    <string name="passcode_set_title">Set a passcode</string>
+    <string name="passcode_set_text">You'll type it to open Estuary and your locked chats. If you forget it, the only way back in is to remove Estuary's data from this device and sign in again.</string>
+    <string name="passcode_change_title">Change passcode</string>
+    <string name="passcode_current">Current passcode</string>
+    <string name="passcode_new">New passcode</string>
+    <string name="passcode_again">Type it again</string>
+    <string name="passcode_mismatch">The passcodes don't match</string>
+    <string name="passcode_too_short">Use at least %1$d characters</string>
+    <string name="passcode_wrong">That's not the passcode</string>
+    <string name="passcode_wait">Too many tries. Try again in %1$d s.</string>
+    <string name="passcode_remove">Remove passcode</string>
+    <string name="passcode_remove_hint">The app lock turns off, and locked chats can't be opened until you set one again.</string>
+    <string name="passcode_save">Save</string>
+</resources>

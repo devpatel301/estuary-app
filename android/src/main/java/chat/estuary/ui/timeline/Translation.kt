@@ -1,7 +1,8 @@
 package chat.estuary.ui.timeline
 
-import android.content.ClipData
-import android.content.ClipboardManager
+import androidx.compose.runtime.getValue
+import chat.estuary.platform
+import chat.estuary.platform.toast
 import android.content.Context
 import android.content.Intent
 import android.icu.util.ULocale
@@ -17,31 +18,7 @@ import android.view.translation.TranslationRequestValue
 import android.view.translation.TranslationResponse
 import android.view.translation.TranslationSpec
 import android.view.translation.Translator
-import android.widget.Toast
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.Column
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import chat.estuary.R
-import chat.estuary.ui.common.AppPopup
+import chat.estuary.resources.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,6 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import org.jetbrains.compose.resources.stringResource
 import java.util.Locale
 import kotlin.coroutines.resume
 
@@ -62,19 +40,7 @@ object Translation {
     private const val TAG = "Translation"
     private const val GOOGLE_TRANSLATE = "com.google.android.apps.translate"
 
-    sealed interface State {
-        data object Working : State
-        /** [from]: the language it was in, if known. */
-        data class Done(val text: String, val from: String?) : State
-        /** It's already in the phone's language ([language]). */
-        data class Same(val language: String) : State
-        data object Failed : State
-    }
-
-    /** What the translation sheet shows: the original and how far its translation is. */
-    data class Shown(val original: String, val state: State)
-
-    private val _shown = MutableStateFlow<Shown?>(null)
+    private val _shown = MutableStateFlow<TranslationShown?>(null)
     val shown = _shown.asStateFlow()
 
     fun dismiss() {
@@ -91,7 +57,7 @@ object Translation {
             handOff(app, text)
             return
         }
-        _shown.value = Shown(text, State.Working)
+        _shown.value = TranslationShown(text, TranslationState.Working)
         // On the main thread: a translation app is started, or a toast shown, from here.
         scope.launch(Dispatchers.Main) {
             val state = runCatching { onDevice(app, text) }
@@ -99,13 +65,13 @@ object Translation {
                 .getOrNull()
             if (_shown.value?.original != text) return@launch
             when {
-                state != null -> _shown.value = Shown(text, state)
+                state != null -> _shown.value = TranslationShown(text, state)
                 // This language pair isn't on the phone: an app may still do it.
                 handOffIntent(app) != null -> {
                     _shown.value = null
                     handOff(app, text)
                 }
-                else -> _shown.value = Shown(text, State.Failed)
+                else -> _shown.value = TranslationShown(text, TranslationState.Failed)
             }
         }
     }
@@ -128,22 +94,22 @@ object Translation {
     private fun handOff(context: Context, text: String) {
         val intent = handOffIntent(context, text)
         if (intent == null) {
-            Toast.makeText(context, R.string.translate_unavailable, Toast.LENGTH_SHORT).show()
+            context.platform.toast(Res.string.translate_unavailable)
             return
         }
         runCatching { context.startActivity(intent) }
-            .onFailure { Toast.makeText(context, R.string.translate_unavailable, Toast.LENGTH_SHORT).show() }
+            .onFailure { context.platform.toast(Res.string.translate_unavailable) }
     }
 
     /**
      * Translates on the phone into its language; `null` if it has no translation from the
      * message's language (or can't tell what that is).
      */
-    private suspend fun onDevice(context: Context, text: String): State? = withContext(Dispatchers.IO) {
+    private suspend fun onDevice(context: Context, text: String): TranslationState? = withContext(Dispatchers.IO) {
         val manager = context.getSystemService(TranslationManager::class.java) ?: return@withContext null
         val target = ULocale.forLocale(Locale.getDefault())
         val source = detectLanguage(context, text) ?: return@withContext null
-        if (source.language == target.language) return@withContext State.Same(source.getDisplayLanguage(target))
+        if (source.language == target.language) return@withContext TranslationState.Same(source.getDisplayLanguage(target))
         val pair = manager
             .getOnDeviceTranslationCapabilities(TranslationSpec.DATA_FORMAT_TEXT, TranslationSpec.DATA_FORMAT_TEXT)
             .firstOrNull {
@@ -168,9 +134,9 @@ object Translation {
             }
             val translated = response.translationResponseValues.get(0)?.text?.toString()
             if (response.translationStatus != TranslationResponse.TRANSLATION_STATUS_SUCCESS || translated.isNullOrBlank()) {
-                State.Failed
+                TranslationState.Failed
             } else {
-                State.Done(translated, source.getDisplayLanguage(target))
+                TranslationState.Done(translated, source.getDisplayLanguage(target))
             }
         } finally {
             translator.destroy()
@@ -184,65 +150,5 @@ object Translation {
         if (result.localeHypothesisCount == 0) return null
         val best = result.getLocale(0)
         return best.takeIf { result.getConfidenceScore(it) >= 0.5f }
-    }
-}
-
-/** The on-device translation of a message, while there is one to show. */
-@Composable
-fun TranslationSheet() {
-    val context = LocalContext.current
-    val shown by Translation.shown.collectAsStateWithLifecycle()
-    val current = shown ?: return
-    AppPopup(onDismissRequest = Translation::dismiss) {
-        Column(
-            Modifier
-                .padding(horizontal = 24.dp)
-                .heightIn(max = 520.dp)
-                .verticalScroll(rememberScrollState()),
-        ) {
-            Text(stringResource(R.string.translate_title), style = MaterialTheme.typography.titleLarge)
-            Text(
-                current.original,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 12.dp),
-            )
-            when (val state = current.state) {
-                Translation.State.Working -> Box(
-                    Modifier.fillMaxWidth().padding(24.dp),
-                    contentAlignment = Alignment.Center,
-                ) { CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 3.dp) }
-                is Translation.State.Done -> {
-                    SelectionContainer {
-                        Text(state.text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 16.dp))
-                    }
-                    Text(
-                        state.from?.let { stringResource(R.string.translate_from, it) }
-                            ?: stringResource(R.string.translate_on_phone),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
-                    Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                        TextButton(onClick = {
-                            context.getSystemService(ClipboardManager::class.java)
-                                ?.setPrimaryClip(ClipData.newPlainText(context.getString(R.string.translate_title), state.text))
-                            Toast.makeText(context, R.string.message_copied, Toast.LENGTH_SHORT).show()
-                        }) { Text(stringResource(R.string.message_copy)) }
-                    }
-                }
-                is Translation.State.Same -> Text(
-                    stringResource(R.string.translate_same, state.language),
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(vertical = 16.dp),
-                )
-                Translation.State.Failed -> Text(
-                    stringResource(R.string.translate_failed),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(vertical = 16.dp),
-                )
-            }
-        }
     }
 }

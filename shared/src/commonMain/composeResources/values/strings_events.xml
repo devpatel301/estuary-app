@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="event_canceled">Cancelled</string>
+    <string name="event_who">See answers</string>
+    <string name="event_answer_in_whatsapp">Answer in WhatsApp</string>
+    <string name="event_add_calendar">Add to calendar</string>
+    <string name="event_new">New event</string>
+    <string name="event_name">Event name</string>
+    <!-- "Starts Fri, 12 Dec, 18:30" -->
+    <string name="event_starts">Starts %1$s</string>
+    <string name="event_ends">Ends %1$s</string>
+    <string name="event_ends_early">It ends before it starts</string>
+    <string name="event_place">Place (optional)</string>
+    <string name="event_link">Call or meeting link (optional)</string>
+    <string name="event_description">Details (optional)</string>
+    <string name="event_create">Create</string>
+    <string name="events_title">Upcoming events</string>
+    <string name="events_summary">Events set up in your chats</string>
+    <string name="events_none">No upcoming events in your chats</string>
+    <!-- Events set up in chats (WhatsApp): answering, setting one up, the list of all. -->
+    <string name="content_event">Event: %1$s</string>
+    <string name="event_going">Going</string>
+    <string name="event_maybe">Maybe</string>
+    <string name="event_not_going">Can’t go</string>
+    <string name="event_no_app">No app on this phone can open this</string>
+    <string name="event_pick_start">Pick when it starts</string>
+    <string name="event_pick_end">Pick when it ends (optional)</string>
+    <string name="attach_event">Event</string>
+</resources>

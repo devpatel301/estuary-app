@@ -8,7 +8,14 @@
 
 use std::sync::Arc;
 
-use super::{EstuaryCore, task::TaskHandle, types::ChatRef};
+use super::{
+    EstuaryCore,
+    call_media::{CallAudioOutput, CallVideoFrame, ScreenShareSource},
+    task::TaskHandle,
+    types::ChatRef,
+    whatsapp_sound::Sound,
+    whatsapp_video::{PEER, Video},
+};
 use crate::{
     error::CoreError,
     networks::{
@@ -132,11 +139,21 @@ pub trait WhatsAppRingListener: Send + Sync {
     fn on_ring_end(&self, end: WhatsAppRingEnd);
 }
 
-struct Events(Arc<dyn WhatsAppCallListener>);
+struct Events {
+    listener: Arc<dyn WhatsAppCallListener>,
+    /// The desktop's own sound, once started: it gets the other side's audio instead of the app.
+    sound: Sound,
+    /// The desktop's own video, once started: it gets the others' pictures instead of the app.
+    video: Video,
+}
 
 impl CallEvents for Events {
     fn state(&self, state: CallStatus) {
-        self.0.on_state(match state {
+        if matches!(state, CallStatus::Ended { .. }) {
+            self.sound.stop();
+            self.video.stop();
+        }
+        self.listener.on_state(match state {
             CallStatus::Ringing => WhatsAppCallState::Ringing,
             CallStatus::Connected => WhatsAppCallState::Connected,
             CallStatus::Ended { reason } => WhatsAppCallState::Ended {
@@ -151,35 +168,50 @@ impl CallEvents for Events {
     }
 
     fn audio(&self, packet: Vec<u8>) {
-        self.0.on_audio(packet);
+        if !self.sound.play_packet(&packet) {
+            self.listener.on_audio(packet);
+        }
     }
 
     fn video(&self, picture: Picture) {
-        self.0
+        let Some(picture) = self.video.receive(PEER, picture) else {
+            return;
+        };
+        self.listener
             .on_video(picture.data, picture.keyframe, u32::from(picture.rotation) * 90);
     }
 
     fn keyframe_needed(&self) {
-        self.0.on_keyframe_needed();
+        if !self.video.keyframe_needed() {
+            self.listener.on_keyframe_needed();
+        }
     }
 
     fn peer_video(&self, on: bool) {
-        self.0.on_peer_video(on);
+        self.listener.on_peer_video(on);
     }
 
     fn camera_refused(&self) {
-        self.0.on_camera_refused();
+        self.listener.on_camera_refused();
     }
 
     fn pcm(&self, pcm: Vec<i16>) {
-        self.0
-            .on_group_audio(pcm.iter().flat_map(|s| s.to_le_bytes()).collect());
+        if !self.sound.play_pcm(&pcm) {
+            self.listener
+                .on_group_audio(pcm.iter().flat_map(|s| s.to_le_bytes()).collect());
+        }
     }
 
     fn roster(&self, roster: Roster) {
         let participants = roster
             .people
             .into_iter()
+            .inspect(|p: &Participant| {
+                // Someone not in the call any more: their picture goes.
+                if matches!(p.state, ParticipantState::Away) {
+                    self.video.forget(&p.key);
+                }
+            })
             .map(|p: Participant| WhatsAppCallParticipant {
                 key: p.key,
                 person_id: p.person,
@@ -194,12 +226,15 @@ impl CallEvents for Events {
                 hand_raised: p.hand_raised,
             })
             .collect();
-        self.0
+        self.listener
             .on_participants(participants, roster.video_call, roster.hand_raised);
     }
 
     fn participant_video(&self, key: String, picture: Picture) {
-        self.0.on_participant_video(
+        let Some(picture) = self.video.receive(&key, picture) else {
+            return;
+        };
+        self.listener.on_participant_video(
             key,
             picture.data,
             picture.keyframe,
@@ -208,7 +243,7 @@ impl CallEvents for Events {
     }
 
     fn reaction(&self, key: String, emoji: Option<String>) {
-        self.0.on_reaction(key, emoji);
+        self.listener.on_reaction(key, emoji);
     }
 }
 
@@ -218,6 +253,15 @@ impl CallEvents for Events {
 #[derive(uniffi::Object)]
 pub struct WhatsAppCall {
     call: Arc<NativeCall>,
+    sound: Sound,
+    video: Video,
+}
+
+impl Drop for WhatsAppCall {
+    fn drop(&mut self) {
+        self.sound.stop();
+        self.video.stop();
+    }
 }
 
 #[uniffi::export]
@@ -270,9 +314,18 @@ impl WhatsAppCall {
     }
 
     /// Group calls: tells the others whether the microphone is muted (keep sending silence
-    /// either way). Nothing with one person.
+    /// either way). With the core's own sound ([`Self::start_device_audio`]) it also sends
+    /// silence instead of the microphone, with one person too.
     pub fn set_muted(&self, muted: bool) {
         self.call.set_muted(muted);
+        self.sound.set_muted(muted);
+    }
+
+    /// The desktop: the core records the computer's microphone into the call and plays the
+    /// others on its speakers (echo cancelled), instead of the app with [`Self::send_audio`] and
+    /// the listener's audio. "Unsupported" on Android, whose app does it.
+    pub fn start_device_audio(&self) -> Result<(), CoreError> {
+        self.sound.start(Arc::downgrade(&self.call))
     }
 
     /// Group calls: raises or lowers the user's hand.
@@ -296,6 +349,95 @@ impl WhatsAppCall {
     /// Ends the call (leaves a group call); the others see it.
     pub fn hang_up(&self) {
         self.call.hang_up();
+        self.sound.stop();
+        self.video.stop();
+    }
+
+    /// The desktop: the core decodes the others' pictures ([`Self::video_frame`]) and sends the
+    /// computer's camera or screen ([`Self::set_device_camera`], [`Self::set_device_screen`]),
+    /// instead of the app with [`Self::send_video`] and the listener's pictures. "Unsupported" on
+    /// Android, whose app does it.
+    pub fn start_device_video(&self) -> Result<(), CoreError> {
+        self.video.start(Arc::downgrade(&self.call))
+    }
+
+    /// The desktop: sends the computer's camera (a voice call asks to become a video call), or
+    /// stops.
+    pub async fn set_device_camera(self: Arc<Self>, on: bool) -> Result<(), CoreError> {
+        let (video, call) = (self.video.clone(), self.call.clone());
+        runtime::run(async move {
+            tokio::task::spawn_blocking(move || video.camera(&call, on))
+                .await
+                .map_err(|e| CoreError::unsupported(format!("the camera didn't start: {e}")))?
+        })
+        .await
+    }
+
+    /// The desktop: switches to the next camera while it's sent (with several).
+    pub async fn flip_device_camera(self: Arc<Self>) -> Result<(), CoreError> {
+        let (video, call) = (self.video.clone(), self.call.clone());
+        runtime::run(async move {
+            tokio::task::spawn_blocking(move || video.flip_camera(&call))
+                .await
+                .map_err(|e| CoreError::unsupported(format!("the camera didn't start: {e}")))?
+        })
+        .await
+    }
+
+    /// The desktop: the sound outputs the call can play on.
+    pub fn audio_outputs(&self) -> Vec<CallAudioOutput> {
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        {
+            estuary_desktop_calls::DeviceAudio::outputs()
+                .into_iter()
+                .map(|o| CallAudioOutput {
+                    id: o.id,
+                    name: o.name,
+                })
+                .collect()
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        {
+            Vec::new()
+        }
+    }
+
+    /// The desktop: plays the call on output `id` (from [`Self::audio_outputs`]).
+    pub fn set_audio_output(&self, id: String) {
+        self.sound.set_output(id);
+    }
+
+    /// The desktop: shares `source` in place of the camera (a group is told it's a screen), or
+    /// stops sharing.
+    pub async fn set_device_screen(
+        self: Arc<Self>,
+        source: Option<ScreenShareSource>,
+    ) -> Result<(), CoreError> {
+        let (video, call) = (self.video.clone(), self.call.clone());
+        runtime::run(async move {
+            tokio::task::spawn_blocking(move || video.screen(&call, source))
+                .await
+                .map_err(|e| CoreError::unsupported(format!("the screen can't be shared: {e}")))?
+        })
+        .await
+    }
+
+    /// The desktop: the latest picture of `key` (a group call's participant key, "peer" for the
+    /// other person, "" for our camera) after `after`, scaled down to fit `max_width` ×
+    /// `max_height`. For the call screen to ask each time it draws.
+    pub fn video_frame(
+        &self,
+        key: String,
+        after: u64,
+        max_width: u32,
+        max_height: u32,
+    ) -> Option<CallVideoFrame> {
+        self.video.frame(&key, after, max_width, max_height)
+    }
+
+    /// The desktop: how long ago `key`'s latest picture came (see [`Self::video_frame`]).
+    pub fn video_age_ms(&self, key: String) -> Option<u64> {
+        self.video.age_ms(&key)
     }
 }
 
@@ -313,11 +455,25 @@ impl EstuaryCore {
     ) -> Result<Arc<WhatsAppCall>, CoreError> {
         let shared = self.shared.clone();
         runtime::run(async move {
+            let sound = Sound::default();
+            let pictures = Video::default();
             let network = shared.accounts.get(&chat.account_id)?;
             let call = whatsapp(&network)?
-                .start_call(&chat.id, video, Arc::new(Events(listener)))
+                .start_call(
+                    &chat.id,
+                    video,
+                    Arc::new(Events {
+                        listener,
+                        sound: sound.clone(),
+                        video: pictures.clone(),
+                    }),
+                )
                 .await?;
-            Ok(Arc::new(WhatsAppCall { call }))
+            Ok(Arc::new(WhatsAppCall {
+                call,
+                sound,
+                video: pictures,
+            }))
         })
         .await
     }
@@ -334,11 +490,25 @@ impl EstuaryCore {
     ) -> Result<Arc<WhatsAppCall>, CoreError> {
         let shared = self.shared.clone();
         runtime::run(async move {
+            let sound = Sound::default();
+            let pictures = Video::default();
             let network = shared.accounts.get(&chat.account_id)?;
             let call = whatsapp(&network)?
-                .answer_call(&call_id, video, Arc::new(Events(listener)))
+                .answer_call(
+                    &call_id,
+                    video,
+                    Arc::new(Events {
+                        listener,
+                        sound: sound.clone(),
+                        video: pictures.clone(),
+                    }),
+                )
                 .await?;
-            Ok(Arc::new(WhatsAppCall { call }))
+            Ok(Arc::new(WhatsAppCall {
+                call,
+                sound,
+                video: pictures,
+            }))
         })
         .await
     }

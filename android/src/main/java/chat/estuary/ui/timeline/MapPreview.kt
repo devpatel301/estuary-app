@@ -1,5 +1,9 @@
 package chat.estuary.ui.timeline
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import chat.estuary.resources.*
+import org.jetbrains.compose.resources.painterResource
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -7,7 +11,6 @@ import android.util.Log
 import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
@@ -18,21 +21,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
-import chat.estuary.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
@@ -53,13 +51,11 @@ import kotlin.coroutines.resume
  * is why Settings › Preferences › Map previews can turn the small maps in chats off.
  */
 object Maps {
-    private const val LIGHT_STYLE = "https://tiles.openfreemap.org/styles/liberty"
-    private const val DARK_STYLE = "https://tiles.openfreemap.org/styles/dark"
 
     /** The credit the tiles ask for, short (the map's ⓘ has the full one). */
     const val CREDIT = "OpenFreeMap © OpenMapTiles © OpenStreetMap"
 
-    fun styleUrl(dark: Boolean) = if (dark) DARK_STYLE else LIGHT_STYLE
+    fun styleUrl(dark: Boolean) = mapStyleUrl(dark)
 
     /** MapLibre is set up once, on the main thread, before any map or snapshot. */
     fun init(context: Context) {
@@ -67,16 +63,13 @@ object Maps {
     }
 }
 
-/** Whether maps should be drawn dark: the app's theme is. */
-@Composable
-fun mapIsDark(): Boolean = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
 /**
  * A small map of a shared place, a pin on it and the tiles' credit. Drawn once per place, size and
  * theme, then kept (memory and disk) so scrolling past it doesn't fetch it again.
  */
 @Composable
-fun MapPreview(latitude: Double, longitude: Double, modifier: Modifier = Modifier, zoom: Double = PREVIEW_ZOOM) {
+internal fun AndroidMapPreview(latitude: Double, longitude: Double, modifier: Modifier, zoom: Double) {
     val context = LocalContext.current
     val density = LocalDensity.current.density
     val dark = mapIsDark()
@@ -92,7 +85,7 @@ fun MapPreview(latitude: Double, longitude: Double, modifier: Modifier = Modifie
         // The pin's tip on the place.
         val pin = 32.dp
         Icon(
-            painterResource(R.drawable.ic_location),
+            painterResource(Res.drawable.ic_location),
             contentDescription = null,
             tint = MaterialTheme.colorScheme.error,
             modifier = Modifier.align(Alignment.Center).offset(y = -pin / 2).size(pin),
@@ -192,5 +185,3 @@ private object MapSnapshots {
     private const val TAG = "MapPreview"
 }
 
-/** Street level: the place and the streets around it. */
-private const val PREVIEW_ZOOM = 15.0

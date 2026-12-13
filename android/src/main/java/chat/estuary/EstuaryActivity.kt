@@ -6,8 +6,10 @@ import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
+import chat.estuary.app.LocalApp
 import chat.estuary.prefs.AppPrefs
 import chat.estuary.privacy.AppLockHost
 import chat.estuary.privacy.LockPrompt
@@ -38,9 +40,11 @@ abstract class EstuaryActivity : FragmentActivity() {
     /** Shows [content] in the app's theme, behind the app lock, with the app's link handling. */
     protected fun setAppContent(content: @Composable () -> Unit) {
         setContent {
-            EstuaryTheme {
-                AppLinks {
-                    AppLockHost(app.appLock, lockPrompt, content)
+            CompositionLocalProvider(LocalApp provides app) {
+                EstuaryTheme {
+                    AppLinks {
+                        AppLockHost(app.appLock, lockPrompt, content)
+                    }
                 }
             }
         }

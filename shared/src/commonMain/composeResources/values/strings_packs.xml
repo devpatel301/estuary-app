@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Settings sections. -->
+    <string name="settings_section_app">App</string>
+    <string name="settings_section_messages">Messages</string>
+    <string name="action_save">Save</string>
+    <string name="action_done">Done</string>
+    <!-- Matrix image packs: custom emoji and stickers. -->
+    <string name="packs_title">Emoji and sticker packs</string>
+    <string name="packs_summary">Your own custom emoji and stickers on Matrix</string>
+    <string name="packs_intro">Pictures you add here can be used as custom emoji (in messages and reactions) or stickers in every Matrix chat, in Estuary and other apps that support packs.</string>
+    <string name="packs_no_matrix">Add a Matrix account to make your own emoji and stickers.</string>
+    <string name="packs_yours">Your pack</string>
+    <string name="packs_everywhere">Room packs you use everywhere</string>
+    <string name="packs_everywhere_none">None yet. A room's pack can be used in every chat from the room's info.</string>
+    <string name="packs_room">This room's emoji and stickers</string>
+    <string name="packs_saving">Saving…</string>
+    <string name="packs_rename">Rename</string>
+    <string name="packs_name">Pack name</string>
+    <string name="packs_shortcode">Shortcode</string>
+    <string name="packs_as_emoji">Use as emoji</string>
+    <string name="packs_as_sticker">Use as sticker</string>
+    <string name="packs_remove">Remove</string>
+    <string name="packs_use_everywhere">Use in every chat</string>
+    <string name="packs_stop_using">Stop using</string>
+    <string name="packs_room_none">This room has no pack.</string>
+    <string name="packs_empty">No pictures yet. Add some below.</string>
+    <string name="packs_add_emoji">Add emoji</string>
+    <string name="packs_add_sticker">Add sticker</string>
+</resources>

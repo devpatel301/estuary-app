@@ -1,5 +1,6 @@
 package chat.estuary
 
+import chat.estuary.notifications.from
 import android.os.Bundle
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
@@ -13,13 +14,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import chat.estuary.core.CoreState
 import chat.estuary.notifications.ChatTarget
+import chat.estuary.resources.*
 import chat.estuary.ui.timeline.TimelineScreen
+import org.jetbrains.compose.resources.stringResource
 
 /**
  * One chat inside an Android conversation bubble. Launched by the system from a notification's
@@ -46,7 +48,7 @@ private fun BubbleChat(target: ChatTarget, app: EstuaryApplication) {
             CoreState.Starting -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
-            is CoreState.Failed -> Message(stringResource(R.string.startup_failed, current.message))
+            is CoreState.Failed -> Message(stringResource(Res.string.startup_failed, current.message))
             is CoreState.Running ->
                 if (current.accounts.any { it.id == target.chat.accountId }) {
                     TimelineScreen(
@@ -57,7 +59,7 @@ private fun BubbleChat(target: ChatTarget, app: EstuaryApplication) {
                         inBubble = true,
                     )
                 } else {
-                    Message(stringResource(R.string.bubble_account_gone))
+                    Message(stringResource(Res.string.bubble_account_gone))
                 }
         }
     }

@@ -1,0 +1,175 @@
+package chat.estuary.desktop
+
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.res.loadSvgPainter
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Notification
+import androidx.compose.ui.window.Tray
+import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.application
+import androidx.compose.ui.window.isTraySupported
+import androidx.compose.ui.window.rememberTrayState
+import androidx.compose.ui.window.rememberWindowState
+import chat.estuary.app.LocalApp
+import chat.estuary.platform.ToastHost
+import chat.estuary.resources.Res
+import chat.estuary.resources.app_name
+import chat.estuary.resources.tray_hint_text
+import chat.estuary.resources.tray_hint_title
+import chat.estuary.resources.tray_open
+import chat.estuary.resources.tray_quit
+import chat.estuary.ui.EstuaryApp
+import org.maplibre.compose.desktop.ProvideMapPresentationHost
+import org.maplibre.compose.desktop.rememberAwtComposeMapPresentationHost
+import chat.estuary.privacy.PasscodeLockHost
+import chat.estuary.resources.tray_lock
+import androidx.compose.runtime.collectAsState
+import chat.estuary.ui.common.shortcutFor
+import chat.estuary.ui.theme.EstuaryTheme
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import org.jetbrains.compose.resources.stringResource
+
+fun main(args: Array<String>) {
+    useBundledCore()
+    // Started again after a restore: the old process holds the single-instance lock until it ends.
+    args.indexOf(DesktopBackup.AFTER_PID).takeIf { it >= 0 }?.let { args.getOrNull(it + 1)?.toLongOrNull() }?.let { pid ->
+        ProcessHandle.of(pid).ifPresent { old -> runCatching { old.onExit().get(15, java.util.concurrent.TimeUnit.SECONDS) } }
+    }
+    // A second launch shows the running Estuary's window instead.
+    val activations = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    if (!SingleInstance.acquire(DesktopPaths.dataDir) { activations.tryEmit(Unit) }) return
+    // Before anything opens the data.
+    DesktopBackup.applyPendingRestore()
+    DesktopApp.migrateStores()
+    val app = DesktopApp()
+    application {
+        val icon = remember { estuaryIcon() }
+        val name = stringResource(Res.string.app_name)
+        // With a tray icon, closing the window keeps Estuary running there (messages still
+        // arrive and notify); without one (some Linux desktops), closing quits.
+        val inTray = isTraySupported
+        // Started with the computer: only in the tray until opened.
+        var shown by remember { mutableStateOf(!inTray || StartAtLogin.BACKGROUND !in args) }
+        val trayState = rememberTrayState()
+        val hintTitle = stringResource(Res.string.tray_hint_title)
+        val hintText = stringResource(Res.string.tray_hint_text)
+        val showWindow: () -> Unit = {
+            shown = true
+            app.platform.window?.run { if (isMinimized()) restore(); toFront() }
+        }
+        LaunchedEffect(Unit) { activations.collect { showWindow() } }
+        val quit: () -> Unit = {
+            // A call is left first, so the others see this device go (briefly: quitting waits).
+            app.calls.leaveForQuit()?.let { leaving -> runBlocking { withTimeoutOrNull(3_000) { leaving.join() } } }
+            exitApplication()
+        }
+
+        val prefs by app.prefs.prefs.collectAsState()
+        val passcodeSet by app.appLock.passcodeSet.collectAsState()
+        val lockable = prefs.appLock && passcodeSet
+        if (inTray) {
+            LaunchedEffect(Unit) {
+                app.notifications.toasts.collect { trayState.sendNotification(Notification(it.title, it.text)) }
+            }
+            Tray(
+                icon = icon,
+                state = trayState,
+                tooltip = name,
+                // A click on the icon or on a toast: the window, at the latest chat notified.
+                onAction = {
+                    showWindow()
+                    app.notifications.takeLatest()?.let(app::requestOpenChat)
+                },
+                menu = {
+                    Item(stringResource(Res.string.tray_open), onClick = showWindow)
+                    if (lockable) Item(stringResource(Res.string.tray_lock), onClick = app.appLock::lockNow)
+                    Item(stringResource(Res.string.tray_quit), onClick = quit)
+                },
+            )
+        }
+
+        // Wide enough for the chat list beside a chat (list–detail), like a tablet.
+        val state = rememberWindowState(size = DpSize(1100.dp, 760.dp))
+        // Out of sight (in the tray, minimised) long enough, the app lock locks again.
+        LaunchedEffect(shown, state.isMinimized) { app.appLock.onShown(shown && !state.isMinimized) }
+        Window(
+            onCloseRequest = {
+                if (!inTray) {
+                    quit()
+                } else {
+                    shown = false
+                    // Once: where Estuary went.
+                    val desktop = app.preferences("desktop")
+                    if (!desktop.getBoolean(TRAY_HINT_SHOWN, false)) {
+                        desktop.edit { putBoolean(TRAY_HINT_SHOWN, true) }
+                        trayState.sendNotification(Notification(hintTitle, hintText))
+                    }
+                }
+            },
+            visible = shown,
+            state = state,
+            title = name,
+            icon = icon,
+            // Keyboard shortcuts, before the focused field sees the keys (ui/common/Shortcuts.kt).
+            onPreviewKeyEvent = { event -> shortcutFor(event)?.let { app.onShortcut(it) } != null },
+        ) {
+            window.minimumSize = java.awt.Dimension(420, 560)
+            app.platform.window = window
+            // MapLibre's maps draw into this window's GPU surface.
+            ProvideMapPresentationHost(rememberAwtComposeMapPresentationHost(window)) {
+            CompositionLocalProvider(LocalApp provides app) {
+                EstuaryTheme {
+                    WindowFrameColors()
+                    ToastHost(app.platform.toasts) {
+                        PasscodeLockHost(app.appLock) { EstuaryApp() }
+                    }
+                }
+            }
+            }
+        }
+        CallWindow(app, icon)
+        RingingWindow(app, icon)
+        // Chats popped out of the main window.
+        val chatWindows by app.platform.openChatWindows.collectAsState()
+        chatWindows.forEach { target ->
+            key(target.chat) { ChatWindow(app, target, icon, onClose = { app.platform.closeChatWindow(target.chat) }) }
+        }
+    }
+}
+
+private const val TRAY_HINT_SHOWN = "tray_hint_shown"
+
+/**
+ * The packaged app carries the Rust core among its resources (see desktop/build.gradle.kts): JNA
+ * looks there, unless told otherwise (runs from Gradle point it at the core :bindings built).
+ * Before anything touches JNA, which reads the path once.
+ */
+private fun useBundledCore() {
+    if (System.getProperty("jna.library.path") != null) return
+    val resources = System.getProperty("compose.application.resources.dir") ?: return
+    if (java.io.File(resources, System.mapLibraryName("estuary_core")).isFile) {
+        System.setProperty("jna.library.path", resources)
+    }
+}
+
+internal fun java.awt.Window.isMinimized() = this is java.awt.Frame && extendedState and java.awt.Frame.ICONIFIED != 0
+
+internal fun java.awt.Window.restore() {
+    if (this is java.awt.Frame) extendedState = extendedState and java.awt.Frame.ICONIFIED.inv()
+}
+
+/** Estuary's mark (the website's icon), for the window, the taskbar and the tray. */
+private fun estuaryIcon(): Painter =
+    checkNotNull(DesktopApp::class.java.getResourceAsStream("/estuary.svg")) { "estuary.svg missing" }
+        .use { loadSvgPainter(it, Density(1f)) }

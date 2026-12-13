@@ -1,5 +1,6 @@
 package chat.estuary.updates
 
+import chat.estuary.updates.ReleaseNotes
 import android.app.NotificationManager
 import android.content.Context
 import androidx.core.content.edit
@@ -16,16 +17,16 @@ import kotlinx.coroutines.launch
  * updating, and from Settings › About. Estuary has no update checks of its own: updates come from
  * Google Play.
  */
-class WhatsNew(private val app: EstuaryApplication) {
+class WhatsNew(private val app: EstuaryApplication) : ReleaseNotes {
     private val stored = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val packageInfo = app.packageManager.getPackageInfo(app.packageName, 0)
-    val versionName: String = packageInfo.versionName.orEmpty()
+    override val versionName: String = packageInfo.versionName.orEmpty()
     private val versionCode: Int = packageInfo.longVersionCode.toInt()
 
     private val _pending = MutableStateFlow<String?>(null)
 
     /** This version's notes until the user has seen them once after updating; `null` otherwise. */
-    val pending: StateFlow<String?> = _pending.asStateFlow()
+    override val pending: StateFlow<String?> = _pending.asStateFlow()
 
     init {
         forgetUpdateChecks()
@@ -39,10 +40,10 @@ class WhatsNew(private val app: EstuaryApplication) {
     }
 
     /** This version's notes, if there are any. */
-    fun notes(): String? =
+    override fun notes(): String? =
         runCatching { app.assets.open(ASSET).bufferedReader().use { it.readText() } }.getOrNull()?.takeIf { it.isNotBlank() }
 
-    fun seen() {
+    override fun seen() {
         stored.edit { putInt(KEY_SEEN, versionCode) }
         _pending.value = null
     }

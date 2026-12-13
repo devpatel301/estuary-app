@@ -1,11 +1,3 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Composer: the emoji panel's tab of custom emoji from Matrix image packs. -->
-    <string name="custom_emoji_tab">Custom</string>
-    <string name="custom_emoji_none">No custom emoji yet. Matrix image packs (from your account or this room) show up here.</string>
-    <!-- Composer: what a room suggested for "#" is, when it has no address. -->
-    <string name="reference_room">Room</string>
-    <string name="reference_space">Space</string>
-    <!-- Composer: "@room" (Matrix) or "@all" (WhatsApp) in the "@" suggestions. -->
-    <string name="mention_everyone">Notify everyone in this chat</string>
 </resources>

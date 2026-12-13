@@ -82,7 +82,7 @@ RUN . /root/.cargo/env \
 FROM eclipse-temurin:25-jdk-noble
 
 # Links the package on ghcr.io to the repository (and its access).
-LABEL org.opencontainers.image.source=https://github.com/estuary-chat/android
+LABEL org.opencontainers.image.source=https://github.com/estuary-chat/app
 
 # Keep these in step with gradle/libs.versions.toml (ndk) and readme.md › "Prerequisites".
 ARG ANDROID_NDK_VERSION=27.1.12297006

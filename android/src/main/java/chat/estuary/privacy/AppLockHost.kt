@@ -32,7 +32,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import chat.estuary.R
+import chat.estuary.resources.*
 import kotlinx.coroutines.flow.first
+import org.jetbrains.compose.resources.stringResource
 
 /** The activity's [LockPrompt], for turning the app lock on (Settings › Preferences). */
 val LocalLockPrompt = staticCompositionLocalOf<LockPrompt?> { null }
@@ -49,7 +51,7 @@ val LocalLockPrompt = staticCompositionLocalOf<LockPrompt?> { null }
 fun AppLockHost(lock: AppLock, prompt: LockPrompt, content: @Composable () -> Unit) {
     val locked by lock.locked.collectAsState()
     val saved = rememberSaveableStateHolder()
-    CompositionLocalProvider(LocalLockPrompt provides prompt) {
+    CompositionLocalProvider(LocalLockPrompt provides prompt, LocalUserCheck provides prompt) {
         if (locked) {
             val error by prompt.error.collectAsState()
             LockScreen(error = error, onUnlock = { prompt.authenticate() })
@@ -80,13 +82,13 @@ private fun LockScreen(error: String?, onUnlock: () -> Unit) {
             Icon(Icons.Default.Lock, contentDescription = null, tint = colors.primary, modifier = Modifier.size(48.dp))
             Spacer(Modifier.height(16.dp))
             Text(
-                stringResource(R.string.app_lock_locked_title, stringResource(R.string.app_name)),
+                stringResource(Res.string.app_lock_locked_title, stringResource(Res.string.app_name)),
                 style = MaterialTheme.typography.headlineSmall,
                 textAlign = TextAlign.Center,
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                stringResource(R.string.app_lock_locked_summary),
+                stringResource(Res.string.app_lock_locked_summary),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -96,7 +98,7 @@ private fun LockScreen(error: String?, onUnlock: () -> Unit) {
                 Text(error, style = MaterialTheme.typography.bodyMedium, color = colors.error, textAlign = TextAlign.Center)
             }
             Spacer(Modifier.height(24.dp))
-            Button(onClick = onUnlock) { Text(stringResource(R.string.app_lock_unlock)) }
+            Button(onClick = onUnlock) { Text(stringResource(Res.string.app_lock_unlock)) }
         }
     }
 }

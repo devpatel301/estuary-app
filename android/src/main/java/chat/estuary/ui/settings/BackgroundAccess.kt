@@ -1,5 +1,8 @@
 package chat.estuary.ui.settings
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import chat.estuary.resources.*
 import chat.estuary.ui.common.SheetDialog
 import android.Manifest
 import android.app.NotificationManager
@@ -23,20 +26,17 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.core.net.toUri
-import chat.estuary.R
+import org.jetbrains.compose.resources.stringResource
 
 /** Notifications are allowed (permission granted and not switched off). */
 fun Context.notificationsAllowed(): Boolean =
@@ -104,8 +104,8 @@ fun RequestBackgroundAccessOnce() {
     if (explainFullScreen) {
         SheetDialog(
             onDismissRequest = { explainFullScreen = false },
-            title = { Text(stringResource(R.string.full_screen_calls_title)) },
-            text = { Text(stringResource(R.string.full_screen_calls_message)) },
+            title = { Text(stringResource(Res.string.full_screen_calls_title)) },
+            text = { Text(stringResource(Res.string.full_screen_calls_message)) },
             confirmButton = {
                 TextButton(onClick = {
                     explainFullScreen = false
@@ -115,10 +115,10 @@ fun RequestBackgroundAccessOnce() {
                         )
                     } catch (_: ActivityNotFoundException) {
                     }
-                }) { Text(stringResource(R.string.full_screen_calls_allow)) }
+                }) { Text(stringResource(Res.string.full_screen_calls_allow)) }
             },
             dismissButton = {
-                TextButton(onClick = { explainFullScreen = false }) { Text(stringResource(R.string.full_screen_calls_later)) }
+                TextButton(onClick = { explainFullScreen = false }) { Text(stringResource(Res.string.full_screen_calls_later)) }
             },
         )
     }
@@ -139,18 +139,18 @@ fun BackgroundAccessRows() {
         }
     }
     ListItem(
-        headlineContent = { Text(stringResource(R.string.settings_notifications)) },
+        headlineContent = { Text(stringResource(Res.string.settings_notifications)) },
         supportingContent = {
-            Text(stringResource(if (notificationsOn) R.string.settings_notifications_on else R.string.settings_notifications_off))
+            Text(stringResource(if (notificationsOn) Res.string.settings_notifications_on else Res.string.settings_notifications_off))
         },
         leadingContent = { Icon(Icons.Default.Notifications, contentDescription = null) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier.clickable { open(context.notificationSettingsIntent()) },
     )
     ListItem(
-        headlineContent = { Text(stringResource(R.string.settings_battery)) },
+        headlineContent = { Text(stringResource(Res.string.settings_battery)) },
         supportingContent = {
-            Text(stringResource(if (unrestricted) R.string.settings_battery_on else R.string.settings_battery_off))
+            Text(stringResource(if (unrestricted) Res.string.settings_battery_on else Res.string.settings_battery_off))
         },
         leadingContent = { Icon(Icons.Default.Settings, contentDescription = null) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),

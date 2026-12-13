@@ -12,7 +12,7 @@ over a Rust core, which does the networking and storage.
 
 ## Status
 
-Version 0.6.0 (version code 13), package `chat.estuary`, for arm64 phones with Android 12 or
+Version 0.6.1 (version code 14), package `chat.estuary`, for arm64 phones with Android 12 or
 later. The release notes of each version since 0.3.0 are in [changelog/](changelog/).
 
 - Matrix accounts need a homeserver with native sliding sync (MSC4186), which current Synapse and
@@ -46,7 +46,7 @@ The rest is under [Known limitations](decisions.md#known-limitations).
 ## Getting it
 
 - **Google Play:** <https://play.google.com/store/apps/details?id=chat.estuary>
-- **GitHub releases:** <https://github.com/estuary-chat/android/releases>, with the signed APK and
+- **GitHub releases:** <https://github.com/estuary-chat/app/releases>, with the signed APK and
   its SHA-256 checksums.
 
 Both are signed with the same key, so either can update the other. The APK doesn't update itself:

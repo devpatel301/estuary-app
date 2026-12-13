@@ -9,7 +9,6 @@ import android.graphics.Rect
 import android.graphics.Typeface
 import android.text.SpannableStringBuilder
 import android.text.Spanned
-import android.text.TextUtils
 import android.text.style.StrikethroughSpan
 import android.text.style.StyleSpan
 import android.text.style.TypefaceSpan
@@ -19,10 +18,10 @@ import androidx.core.graphics.createBitmap
 import androidx.core.graphics.drawable.IconCompat
 import androidx.core.text.HtmlCompat
 import chat.estuary.EstuaryApplication
-import chat.estuary.R
 import chat.estuary.core.CoreException
 import chat.estuary.core.MessageBody
-import chat.estuary.ui.common.messageBodyText
+import chat.estuary.ui.common.load
+import chat.estuary.ui.common.messageBodyUiText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -33,38 +32,19 @@ import kotlin.math.max
  * A message as a notification shows it: bold, italic, strikethrough and code kept; links, quotes,
  * lists, colors and images as plain text; spoilers hidden.
  */
-fun Resources.notificationText(body: MessageBody): CharSequence {
-    val html = when (body) {
-        is MessageBody.Text -> body.html
-        is MessageBody.Emote -> body.html
-        is MessageBody.Notice -> body.html
-        else -> null
-    }
-    val text = html?.let { cleanHtml(it, getString(R.string.notification_spoiler)) }
-        ?: cleanPlain(messageBodyText(body))
+suspend fun Resources.notificationText(body: MessageBody): CharSequence {
+    val text = body.notificationHtml?.let { cleanHtml(prepareNotificationHtml(it)) }
+        ?: messageBodyUiText(body).load().trim().collapseBlankLines()
     if (body !is MessageBody.Emote) return text
     return SpannableStringBuilder(text).apply {
         setSpan(StyleSpan(Typeface.ITALIC), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
     }
 }
 
-private val SPOILER = Regex("""<span[^>]*data-mx-spoiler[^>]*>.*?</span>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
-private val IMAGE_WITH_ALT = Regex("""<img[^>]*?\salt="([^"]*)"[^>]*>""", RegexOption.IGNORE_CASE)
-private val IMAGE = Regex("""<img[^>]*>""", RegexOption.IGNORE_CASE)
-private val CODE_OPEN = Regex("""<(code|pre)(\s[^>]*)?>""", RegexOption.IGNORE_CASE)
-private val CODE_CLOSE = Regex("""</(code|pre)>""", RegexOption.IGNORE_CASE)
-private val LIST_ITEM = Regex("""<li(\s[^>]*)?>""", RegexOption.IGNORE_CASE)
 private val BLANK_LINES = Regex("""\n{3,}""")
 
-private fun cleanHtml(html: String, spoiler: String): CharSequence? {
-    val prepared = html
-        .replace(SPOILER) { "<i>${TextUtils.htmlEncode(spoiler)}</i>" }
-        // Custom emoji and inline images: their text, if any.
-        .replace(IMAGE_WITH_ALT) { it.groupValues[1] }
-        .replace(IMAGE, "")
-        .replace(CODE_OPEN, "<tt>")
-        .replace(CODE_CLOSE, "</tt>")
-        .replace(LIST_ITEM) { "${it.value}• " }
+/** [prepared] (from [prepareNotificationHtml]) with only text styles kept. */
+private fun cleanHtml(prepared: String): CharSequence? {
     val out = SpannableStringBuilder(HtmlCompat.fromHtml(prepared, HtmlCompat.FROM_HTML_MODE_COMPACT))
     for (span in out.getSpans(0, out.length, Any::class.java)) {
         val keep = span is StyleSpan || span is StrikethroughSpan || span is UnderlineSpan ||
@@ -81,8 +61,6 @@ private fun cleanHtml(html: String, spoiler: String): CharSequence? {
     }
     return out.takeIf { it.isNotBlank() }
 }
-
-private fun cleanPlain(text: String): String = text.trim().replace(BLANK_LINES, "\n\n")
 
 /**
  * Profile pictures as notification and conversation icons, through the core's avatar cache. A

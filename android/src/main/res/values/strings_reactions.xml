@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <!-- Notification line when someone reacts to the user's message (the notification names who); %1$s: the reaction (an emoji), %2$s: the start of the message -->
-    <string name="notification_reaction">Reacted %1$s to: “%2$s”</string>
-    <!-- The same, when the message's text isn't known; %1$s: the reaction -->
-    <string name="notification_reaction_no_text">Reacted %1$s to your message</string>
-    <!-- The same, with Preferences › Hide message text on (no emoji, no text) -->
-    <string name="notification_reaction_hidden">Reacted to your message</string>
-</resources>

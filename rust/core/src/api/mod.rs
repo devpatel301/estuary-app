@@ -7,6 +7,8 @@
 //!   trait) and gets back a [`TaskHandle`] that stops the stream. Kotlin adapts this into a `Flow`.
 //! - Only the unified types in [`types`] cross the boundary, never backend types.
 
+mod audio;
+mod call_media;
 mod calls;
 pub(crate) mod chat_info;
 pub(crate) mod matrix_account;
@@ -21,6 +23,8 @@ mod task;
 mod timeline;
 pub mod types;
 mod whatsapp_calls;
+mod whatsapp_sound;
+mod whatsapp_video;
 mod whatsapp_extra;
 mod whatsapp_link;
 

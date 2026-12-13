@@ -19,6 +19,14 @@ import chat.estuary.core.WhatsAppCall
 import chat.estuary.core.WhatsAppCallEnd
 import chat.estuary.core.WhatsAppCallListener
 import chat.estuary.core.WhatsAppCallParticipant
+import chat.estuary.resources.Res
+import chat.estuary.resources.call_no_answer
+import chat.estuary.resources.call_wa_connection_lost
+import chat.estuary.resources.call_wa_declined
+import chat.estuary.resources.call_wa_ringing_person
+import chat.estuary.resources.call_wa_unsupported
+import chat.estuary.resources.call_wa_video_refused
+import org.jetbrains.compose.resources.getString
 import chat.estuary.core.WhatsAppCallState
 import chat.estuary.core.WhatsAppParticipantState
 import chat.estuary.core.userMessage
@@ -55,71 +63,6 @@ import livekit.org.webrtc.FrameCryptorKeyDerivationAlgorithm
 import livekit.org.webrtc.PeerConnection
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
-
-/** One tile of the call screen: a device in the call. */
-data class CallTile(
-    /** `@user:server:DEVICE`. */
-    val id: String,
-    val name: String,
-    val avatarUrl: String?,
-    val isOwn: Boolean,
-    val speaking: Boolean,
-    val micOn: Boolean,
-    /** Its shared screen, else its camera, while on and received. */
-    val video: CallVideo?,
-    /** [video] is a shared screen (shown whole, never mirrored). */
-    val screen: Boolean,
-    /** [video] shows mirrored: our own camera (the front one, in WhatsApp calls). */
-    val mirror: Boolean = isOwn && !screen,
-    /** WhatsApp group calls: their hand is raised. */
-    val handRaised: Boolean = false,
-    /** WhatsApp group calls: being rung, not in the call yet. */
-    val ringing: Boolean = false,
-    /** WhatsApp group calls: the emoji they just reacted with. */
-    val reaction: String? = null,
-)
-
-/** Where a call is. */
-sealed interface CallPhase {
-    data object Connecting : CallPhase
-
-    /** In the call; nobody else is in it yet (it rings for the others in a direct chat). */
-    data object Waiting : CallPhase
-
-    data object Connected : CallPhase
-
-    /** Over; [message] says why when it wasn't the user hanging up. */
-    data class Ended(val message: String?) : CallPhase
-}
-
-/** What the call screen shows. */
-data class CallState(
-    val chat: ChatRef,
-    val name: String,
-    val isDirect: Boolean,
-    val phase: CallPhase,
-    val micOn: Boolean,
-    val cameraOn: Boolean,
-    /** This device shares its screen. */
-    val sharingScreen: Boolean,
-    val tiles: List<CallTile>,
-    val audioDevices: List<AudioDevice>,
-    val audioDevice: AudioDevice?,
-    /** When someone else first joined (Unix ms), for the call's length. */
-    val connectedAtMs: Long?,
-    val encrypted: Boolean,
-    /** The camera and screen sharing can be used. */
-    val canVideo: Boolean = true,
-    /** A WhatsApp group call: everyone else is in [participants]; hands and reactions. */
-    val group: Boolean = false,
-    /** WhatsApp group calls: everyone else, in the call or not. */
-    val participants: List<WhatsAppCallParticipant> = emptyList(),
-    /** WhatsApp group calls: the user's hand is raised. */
-    val handRaised: Boolean = false,
-) {
-    /** Video from any side (a camera or a shared screen): leaving the screen shows it small. */
-    val hasVideo: Boolean get() = cameraOn || sharingScreen || tiles.any { it.video != null }
-}
 
 /**
  * The call Estuary is in (one at a time). Lives apart from the call screen, so the call goes on
@@ -281,7 +224,7 @@ object ActiveCall {
         if (isDirect) {
             scope?.launch {
                 delay(RING_TIMEOUT_MS)
-                if (_state.value?.phase == CallPhase.Waiting) end(app, app.getString(R.string.call_no_answer))
+                if (_state.value?.phase == CallPhase.Waiting) end(app, getString(Res.string.call_no_answer))
             }
         }
     }
@@ -349,7 +292,7 @@ object ActiveCall {
                         whatsAppVideo?.stopScreen()
                         _state.update { it?.copy(cameraOn = false, sharingScreen = false) }
                         refreshWhatsApp()
-                        Toast.makeText(app, app.getString(R.string.call_wa_video_refused, name), Toast.LENGTH_LONG).show()
+                        Toast.makeText(app, getString(Res.string.call_wa_video_refused, name), Toast.LENGTH_LONG).show()
                     }
                 }
             }
@@ -402,7 +345,7 @@ object ActiveCall {
         val switch = AudioSwitch(app)
         audioSwitch = switch
         switch.start { devices, selected ->
-            _state.update { it?.copy(audioDevices = devices, audioDevice = selected) }
+            _state.update { it?.copy(audioDevices = devices.map { d -> d.shared() }, audioDevice = selected?.shared()) }
         }
         switch.activate()
         audio.start()
@@ -519,10 +462,10 @@ object ActiveCall {
         if (audioChosen || switch.selectedAudioDevice !is AudioDevice.Earpiece) return
         val speaker = switch.availableAudioDevices.firstOrNull { it is AudioDevice.Speakerphone } ?: return
         switch.selectDevice(speaker)
-        _state.update { it?.copy(audioDevice = switch.selectedAudioDevice) }
+        _state.update { it?.copy(audioDevice = switch.selectedAudioDevice?.shared()) }
     }
 
-    private fun onWhatsAppState(app: EstuaryApplication, state: WhatsAppCallState) {
+    private suspend fun onWhatsAppState(app: EstuaryApplication, state: WhatsAppCallState) {
         when (state) {
             WhatsAppCallState.Ringing -> _state.update {
                 if (it?.phase == CallPhase.Connecting) it.copy(phase = CallPhase.Waiting) else it
@@ -533,10 +476,10 @@ object ActiveCall {
             is WhatsAppCallState.Ended -> end(
                 app,
                 when (state.reason) {
-                    WhatsAppCallEnd.DECLINED -> app.getString(R.string.call_wa_declined)
-                    WhatsAppCallEnd.NO_ANSWER -> app.getString(R.string.call_no_answer)
-                    WhatsAppCallEnd.CONNECTION_LOST -> app.getString(R.string.call_wa_connection_lost)
-                    WhatsAppCallEnd.UNSUPPORTED -> app.getString(R.string.call_wa_unsupported)
+                    WhatsAppCallEnd.DECLINED -> getString(Res.string.call_wa_declined)
+                    WhatsAppCallEnd.NO_ANSWER -> getString(Res.string.call_no_answer)
+                    WhatsAppCallEnd.CONNECTION_LOST -> getString(Res.string.call_wa_connection_lost)
+                    WhatsAppCallEnd.UNSUPPORTED -> getString(Res.string.call_wa_unsupported)
                     null -> null
                 },
             )
@@ -601,8 +544,8 @@ object ActiveCall {
                 micOn = local.isMicrophoneEnabled,
                 cameraOn = local.isCameraEnabled,
                 sharingScreen = local.isScreenShareEnabled,
-                audioDevices = audio?.availableAudioDevices.orEmpty(),
-                audioDevice = audio?.selectedAudioDevice,
+                audioDevices = audio?.availableAudioDevices.orEmpty().map { it.shared() },
+                audioDevice = audio?.selectedAudioDevice?.shared(),
             )
         }
     }
@@ -783,7 +726,7 @@ object ActiveCall {
         val call = whatsApp ?: return
         scope?.launch {
             runCatching { call.ring(person) }
-                .onSuccess { Toast.makeText(app, app.getString(R.string.call_wa_ringing_person, name), Toast.LENGTH_SHORT).show() }
+                .onSuccess { Toast.makeText(app, getString(Res.string.call_wa_ringing_person, name), Toast.LENGTH_SHORT).show() }
                 .onFailure { e ->
                     if (e is CancellationException) throw e
                     Toast.makeText(app, e.userMessage(), Toast.LENGTH_LONG).show()
@@ -791,16 +734,29 @@ object ActiveCall {
         }
     }
 
-    fun selectAudio(device: AudioDevice) {
+    fun selectAudio(device: CallAudioDevice) {
         audioChosen = true
         audioSwitch?.let { switch ->
-            switch.selectDevice(device)
-            _state.update { it?.copy(audioDevice = switch.selectedAudioDevice) }
+            switch.selectDevice(switch.availableAudioDevices.firstOrNull { it.shared() == device } ?: return)
+            _state.update { it?.copy(audioDevice = switch.selectedAudioDevice?.shared()) }
             return
         }
-        room?.audioSwitchHandler?.selectDevice(device)
+        val handler = room?.audioSwitchHandler ?: return
+        handler.selectDevice(handler.availableAudioDevices.firstOrNull { it.shared() == device } ?: return)
         refresh()
     }
+
+    /** [this] as the call screen shows it. */
+    private fun AudioDevice.shared() = CallAudioDevice(
+        id = "${this::class.simpleName}:$name",
+        name = name,
+        kind = when (this) {
+            is AudioDevice.Speakerphone -> CallAudioDevice.Kind.Speaker
+            is AudioDevice.Earpiece -> CallAudioDevice.Kind.Earpiece
+            is AudioDevice.WiredHeadset -> CallAudioDevice.Kind.Wired
+            is AudioDevice.BluetoothHeadset -> CallAudioDevice.Kind.Bluetooth
+        },
+    )
 
     /** Leaves the call. */
     fun hangUp(app: EstuaryApplication) = end(app, null)

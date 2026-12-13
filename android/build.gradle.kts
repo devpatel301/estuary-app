@@ -1,5 +1,10 @@
+import chat.estuary.build.CargoNdkBuildTask
 import chat.estuary.build.RUST_ANDROID_ABIS
 import chat.estuary.build.WhatsNewAssetTask
+import chat.estuary.build.cargoExecutable
+import chat.estuary.build.rustAbis
+import chat.estuary.build.rustWorkspaceDir
+import chat.estuary.build.rustWorkspaceSources
 import java.util.Properties
 
 plugins {
@@ -42,8 +47,8 @@ android {
         minSdk = 31
         targetSdk = 37
         // 5 was the 0.3.99 update test.
-        versionCode = 13
-        versionName = "0.6.0"
+        versionCode = 14
+        versionName = "0.6.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -101,11 +106,46 @@ composeCompiler {
     stabilityConfigurationFiles.add(layout.projectDirectory.file("compose-stability.conf"))
 }
 
-// The Rust core comes from :bindings (bindings/build.gradle.kts), which compiles it.
+// ---------------------------------------------------------------------------------------------
+// Rust core: its Kotlin API comes from :bindings (bindings/build.gradle.kts). The native library is
+// built here, for each variant (debug: the dev profile; release: fat LTO): cargo-ndk cross-compiles
+// rust/core into a generated jniLibs directory. Task classes live in buildSrc/; see decisions.md for
+// the knobs (estuary.abis, estuary.cargo, estuary.rustProfile).
+// ---------------------------------------------------------------------------------------------
+val rustCargo = cargoExecutable()
+val rustAbiSelection = rustAbis()
+val rustSources = rustWorkspaceSources()
+val rustWorkspace = rustWorkspaceDir()
+
+// The Rust profile of release builds. A local release build can take a quicker one
+// (-Pestuary.rustProfile=dev reuses the debug build's core) to check release-only behaviour such as
+// R8; shipped APKs (CI) always use `release`.
+val releaseRustProfile = providers.gradleProperty("estuary.rustProfile").orElse("release")
 
 androidComponents {
+    val ndkDirectory = sdkComponents.ndkDirectory
+
     onVariants { variant ->
         val suffix = variant.name.replaceFirstChar { it.uppercase() }
+        val isRelease = variant.buildType == "release"
+
+        val cargoBuild = tasks.register<CargoNdkBuildTask>("cargoNdkBuild$suffix") {
+            group = "rust"
+            description = "Cross-compiles the Rust core for the ${variant.name} variant."
+            workspaceDir.set(rustWorkspace)
+            sources.from(rustSources)
+            cargoExecutable.set(rustCargo)
+            cargoPackage.set("estuary-core")
+            if (isRelease) cargoProfile.set(releaseRustProfile) else cargoProfile.set("dev")
+            locked.set(isRelease)
+            abis.set(rustAbiSelection)
+            apiLevel.set(variant.minSdk.apiLevel)
+            ndkPath.set(ndkDirectory.map { it.asFile.absolutePath })
+        }
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(
+            cargoBuild,
+            CargoNdkBuildTask::jniLibsDir,
+        )
 
         // This version's release notes (changelog/<versionName>.md), shown once after updating.
         val whatsNew = tasks.register<WhatsNewAssetTask>("whatsNewAsset$suffix") {
@@ -118,8 +158,9 @@ androidComponents {
 }
 
 dependencies {
-    // The Rust core: libestuary_core.so, its Kotlin bindings (chat.estuary.core) and JNA.
-    implementation(project(":bindings"))
+    // What the desktop app shares, and through it the Rust core's Kotlin API (chat.estuary.core)
+    // and JNA; the core's library itself is built above.
+    implementation(project(":shared"))
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.annotation)
@@ -146,7 +187,6 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.material.color.utilities)
     implementation(libs.zxing.core)
-    implementation(libs.androidx.emoji2.emojipicker)
     implementation(libs.coil.compose)
     implementation(libs.coil.gif)
     implementation(libs.lottie.compose)

@@ -5,22 +5,22 @@ import livekit.org.webrtc.VideoFrame
 import livekit.org.webrtc.VideoSink
 import java.util.concurrent.CopyOnWriteArraySet
 
-/** Video a call tile shows: views ([VideoSink]s) are added and removed. */
-interface CallVideo {
+/** Android's call video: views ([VideoSink]s) are added and removed. */
+interface SinkVideo : CallVideo {
     fun addRenderer(sink: VideoSink)
 
     fun removeRenderer(sink: VideoSink)
 }
 
 /** A LiveKit track (Matrix calls). */
-data class LiveKitVideo(val track: VideoTrack) : CallVideo {
+data class LiveKitVideo(val track: VideoTrack) : SinkVideo {
     override fun addRenderer(sink: VideoSink) = track.addRenderer(sink)
 
     override fun removeRenderer(sink: VideoSink) = track.removeRenderer(sink)
 }
 
 /** Pictures handed out to whichever views show them (WhatsApp calls: the camera, the other side). */
-class VideoFeed : CallVideo {
+class VideoFeed : SinkVideo {
     private val sinks = CopyOnWriteArraySet<VideoSink>()
 
     override fun addRenderer(sink: VideoSink) {

@@ -1,8 +1,20 @@
 # Host builds on Windows (cargo check / clippy / test): link with the LLD that ships with the
 # Rust toolchain instead of MSVC's link.exe, which is much slower on the big test binaries.
 # Android builds use the NDK's linker and aren't affected.
+#
+# The C runtime is linked statically on Windows: LiveKit's prebuilt WebRTC (desktop calls) is built
+# that way, and a library mixing both doesn't link.
 [target.aarch64-pc-windows-msvc]
 linker = "rust-lld"
+rustflags = ["-C", "target-feature=+crt-static"]
 
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld"
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[env]
+# LiveKit's prebuilt WebRTC (desktop calls) is compiled against the Windows 11 SDK 10.0.26100 and
+# names one of its version constants, NTDDI_WIN11_GE; with an older SDK the Windows headers then
+# drop declarations and its C++ glue doesn't compile. Defined here (MSVC reads CL), it's the same
+# value the newer SDK has; elsewhere nothing reads CL.
+CL = "-DNTDDI_WIN11_GE=0x0A000010"

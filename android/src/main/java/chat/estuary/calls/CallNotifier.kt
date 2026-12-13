@@ -1,5 +1,9 @@
 package chat.estuary.calls
 
+import chat.estuary.sharedString
+import chat.estuary.resources.*
+import chat.estuary.notifications.from
+import chat.estuary.notifications.writeTo
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -172,9 +176,9 @@ object CallNotifier {
      * (WhatsApp) who's calling ([callerName]).
      */
     fun incomingText(context: Context, video: Boolean, callerName: String?): String = when {
-        callerName == null -> context.getString(if (video) R.string.call_incoming_video else R.string.call_incoming_voice)
-        video -> context.getString(R.string.call_incoming_group_video, callerName)
-        else -> context.getString(R.string.call_incoming_group_voice, callerName)
+        callerName == null -> sharedString(if (video) Res.string.call_incoming_video else Res.string.call_incoming_voice)
+        video -> sharedString(Res.string.call_incoming_group_video, callerName)
+        else -> sharedString(Res.string.call_incoming_group_voice, callerName)
     }
 
     /** A group call started: a quiet notification to join it. */
@@ -195,7 +199,7 @@ object CallNotifier {
             .setContentIntent(open)
             .setAutoCancel(true)
             .setTimeoutAfter((call.expiresMs.toLong() - System.currentTimeMillis()).coerceAtLeast(60_000) + 10 * 60_000)
-            .addAction(R.drawable.ic_call, app.getString(R.string.call_join), join)
+            .addAction(R.drawable.ic_call, sharedString(Res.string.call_join), join)
             .build()
         post(app, id(call.chat), notification)
     }
@@ -204,7 +208,7 @@ object CallNotifier {
         val open = PendingIntent.getActivity(app, id(call.chat) + 5, target.openIntent(app), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val notification = NotificationCompat.Builder(app, CHANNEL_CALLS)
             .setSmallIcon(R.drawable.ic_call)
-            .setContentTitle(app.getString(R.string.call_missed))
+            .setContentTitle(sharedString(Res.string.call_missed))
             .setContentText(call.callerName ?: call.chatName)
             .setCategory(NotificationCompat.CATEGORY_MISSED_CALL)
             .setContentIntent(open)

@@ -1,14 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- View-once messages (WhatsApp). Received ones usually open only on the phone. -->
-    <string name="wa_view_once_unavailable">View once message · Tap to open it in WhatsApp</string>
-    <string name="wa_view_once_opened">View once · Opened</string>
-    <string name="wa_view_once_photo">View once photo</string>
-    <string name="wa_view_once_video">View once video</string>
-    <string name="wa_view_once_voice">View once voice message</string>
-    <string name="wa_view_once_message">View once message</string>
-    <!-- Under a view-once photo or video that can be opened here. -->
-    <string name="wa_view_once_tap">Tap to view. It opens only once.</string>
     <!-- The switch in the send preview that makes a photo or video view once. -->
     <string name="wa_view_once_toggle">View once</string>
 
@@ -16,43 +7,6 @@
     <string name="wa_disappearing_hint">New messages disappear from this chat after this time</string>
     <string name="wa_default_timer">Default message timer</string>
     <string name="wa_default_timer_hint">New one-to-one chats start with disappearing messages</string>
-    <string name="privacy_default_timer">Default message timer</string>
 
-    <!-- Tapping a mentioned group (in a community's announcements) the user hasn't joined. -->
-    <string name="wa_mention_not_in_group">You aren\'t in this group. Join it from the community.</string>
 
-    <!-- WhatsApp messages Estuary can't show: "Unsupported message: Group invite". In the chat,
-         tapping one opens it in WhatsApp. -->
-    <string name="wa_unsupported">Unsupported message: %1$s</string>
-    <string name="wa_unsupported_open">%1$s · Open in WhatsApp</string>
-    <string name="wa_unavailable">Message not available on linked devices</string>
-    <!-- The kinds, as in "Unsupported message: …". -->
-    <string name="wa_kind_call">Call</string>
-    <string name="wa_kind_chat">Shared chat</string>
-    <string name="wa_kind_group_invite">Group invite</string>
-    <string name="wa_kind_event">Event</string>
-    <string name="wa_kind_buttons">Message with buttons</string>
-    <string name="wa_kind_list">List</string>
-    <string name="wa_kind_template">Business message</string>
-    <string name="wa_kind_interactive">Interactive message</string>
-    <string name="wa_kind_product">Product</string>
-    <string name="wa_kind_order">Order</string>
-    <string name="wa_kind_invoice">Invoice</string>
-    <string name="wa_kind_channel_invite">Channel invite</string>
-    <string name="wa_kind_scheduled_call">Scheduled call</string>
-    <string name="wa_kind_request_phone_number">Phone number request</string>
-    <string name="wa_kind_request_location">Location request</string>
-    <string name="wa_kind_sticker_pack">Sticker pack</string>
-    <string name="wa_kind_lottie_sticker">Animated sticker</string>
-    <string name="wa_kind_music">Music</string>
-    <string name="wa_kind_ai_message">Meta AI message</string>
-    <string name="wa_kind_poll">Poll</string>
-    <string name="wa_kind_question">Question</string>
-    <string name="wa_kind_status_mention">Status mention</string>
-    <string name="wa_kind_status_reply">Status reply</string>
-    <string name="wa_kind_status">Status update</string>
-    <string name="wa_kind_group_status">Group status</string>
-    <string name="wa_kind_scheduled_message">Scheduled message</string>
-    <string name="wa_kind_instant_photo">Instant photo</string>
-    <string name="wa_kind_instant_video">Instant video</string>
 </resources>

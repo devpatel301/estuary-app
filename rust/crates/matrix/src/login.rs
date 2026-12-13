@@ -175,13 +175,16 @@ pub struct PendingOAuth {
 }
 
 /// Registers Estuary with the homeserver's authorization server and returns the URL to open in
-/// the browser, plus the pending state needed to finish.
+/// the browser, plus the pending state needed to finish. `redirect_uri` is where the browser
+/// returns: the app's custom scheme on Android, a loopback address on the desktop (each sign-in
+/// registers anew, so the port may change).
 pub async fn start_oauth(
     ctx: &MatrixContext,
     registry: &Arc<AccountRegistry>,
     details: &HomeserverDetails,
+    redirect_uri: &str,
 ) -> Result<(PendingOAuth, String), CoreError> {
-    let (redirect_uri, metadata) = client_metadata(ctx, false)?;
+    let (redirect_uri, metadata) = client_metadata(ctx, false, redirect_uri)?;
 
     let attempt = LoginAttempt::new(ctx, registry, details).await?;
     let authorization = attempt
@@ -207,11 +210,13 @@ pub async fn start_oauth(
     ))
 }
 
-/// How Estuary registers itself with an authorization server, and its redirect URI.
-/// `device_code`: also for signing in with a QR code (the device authorization grant).
+/// How Estuary registers itself with an authorization server, with `redirect_uri` for the
+/// browser's return. `device_code`: also for signing in with a QR code (the device authorization
+/// grant).
 pub(super) fn client_metadata(
     ctx: &MatrixContext,
     device_code: bool,
+    redirect_uri: &str,
 ) -> Result<(Url, Raw<ClientMetadata>), CoreError> {
     let config = &ctx.oauth;
     let parse = |field: &str, value: &str| {
@@ -220,9 +225,9 @@ pub(super) fn client_metadata(
     };
     let localized = |url: Url| Localized::new(url, []);
 
-    let redirect_uri = parse("redirect_uri", &config.redirect_uri)?;
+    let redirect_uri = parse("redirect_uri", redirect_uri)?;
     let mut grant_types = vec![OAuthGrantType::AuthorizationCode {
-        redirect_uris: vec![redirect_uri.clone()],
+        redirect_uris: vec![registered_redirect(&redirect_uri)],
     }];
     if device_code {
         grant_types.push(OAuthGrantType::DeviceCode);
@@ -245,6 +250,26 @@ pub(super) fn client_metadata(
     let metadata = Raw::new(&metadata)
         .map_err(|e| CoreError::invalid_argument(format!("OAuth client metadata: {e}")))?;
     Ok((redirect_uri, metadata))
+}
+
+/// The redirect URI as registered: a loopback one (the desktop's) without its port, which the
+/// sign-in then names (RFC 8252 §7.3). Servers take any port for it at sign-in, and some refuse a
+/// registered one (Tuwunel; MAS takes either).
+fn registered_redirect(uri: &Url) -> Url {
+    let loopback = uri.host_str().is_some_and(|host| {
+        host.eq_ignore_ascii_case("localhost")
+            || host
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    });
+    let mut registered = uri.clone();
+    if uri.scheme() == "http" && loopback {
+        // Can't fail for an http URL with a host.
+        let _ = registered.set_port(None);
+    }
+    registered
 }
 
 /// Completes the sign-in with the redirect URL the browser delivered to the app.
@@ -272,4 +297,39 @@ pub async fn cancel_oauth(pending: PendingOAuth) {
         .oauth()
         .abort_login(&pending.state)
         .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn registered(uri: &str) -> String {
+        registered_redirect(&Url::parse(uri).unwrap()).to_string()
+    }
+
+    #[test]
+    fn loopback_redirects_register_without_their_port() {
+        assert_eq!(
+            registered("http://127.0.0.1:54321/oauth/callback"),
+            "http://127.0.0.1/oauth/callback"
+        );
+        assert_eq!(
+            registered("http://localhost:8080/cb"),
+            "http://localhost/cb"
+        );
+        assert_eq!(registered("http://[::1]:9/cb"), "http://[::1]/cb");
+        // Everything else as given.
+        assert_eq!(
+            registered("surf.devs.estuary:/oauth/callback"),
+            "surf.devs.estuary:/oauth/callback"
+        );
+        assert_eq!(
+            registered("https://127.0.0.1:8443/cb"),
+            "https://127.0.0.1:8443/cb"
+        );
+        assert_eq!(
+            registered("http://example.org:8080/cb"),
+            "http://example.org:8080/cb"
+        );
+    }
 }

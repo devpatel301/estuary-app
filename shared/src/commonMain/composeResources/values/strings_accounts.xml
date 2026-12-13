@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- An account's label and colour (ui/settings/AccountLookDialog.kt, ui/common/AccountLooks.kt). -->
+    <string name="account_look_action">Label and colour</string>
+    <string name="account_look_title">Label and colour</string>
+    <string name="account_look_body">With two accounts on the same network, chats show the account's colour on their network badge, and its label in the chat and in notifications.</string>
+    <string name="account_look_label">Label (e.g. Work)</string>
+    <string name="account_look_color">Colour</string>
+    <!-- Talkback name of a colour swatch: "Colour 3". -->
+    <string name="account_look_color_n">Colour %1$d</string>
+</resources>

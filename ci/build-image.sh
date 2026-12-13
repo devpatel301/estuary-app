@@ -14,7 +14,7 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 REGISTRY="${REGISTRY:-ghcr.io}"
 # Image names must be lowercase.
-REPOSITORY="${REPOSITORY:-estuary-chat/android}"
+REPOSITORY="${REPOSITORY:-estuary-chat/app}"
 PLATFORM="${PLATFORM:-linux/amd64}"
 TAG="${1:-$(date +%Y.%m.%d)}"
 IMAGE="$REGISTRY/$REPOSITORY/estuary-build:$TAG"

@@ -1,37 +1,3 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- A small label on GIFs in chats. -->
-    <string name="media_gif">GIF</string>
-    <!-- Round video notes play muted; this describes the muted icon. -->
-    <string name="media_tap_for_sound">Muted. Tap for sound</string>
-    <!-- The WhatsApp stickers tab of the emoji panel, before any sticker was sent or received. -->
-    <string name="voice_transcribe">Show text</string>
-    <string name="voice_transcribing">Writing it out on your phone…</string>
-    <string name="voice_transcribe_unavailable">This phone can\'t turn speech into text on the device</string>
-    <string name="voice_transcribe_nothing">No words heard</string>
-    <string name="voice_transcribe_language">Your phone doesn\'t have offline speech for this language</string>
-    <string name="voice_transcribe_failed">Couldn\'t turn this into text</string>
-    <string name="sticker_make">Make a sticker</string>
-    <string name="sticker_favorite">Favourite</string>
-    <string name="sticker_favorite_added">Added to favourites</string>
-    <string name="sticker_favorite_removed">Removed from favourites</string>
-    <string name="stickers_recent_none">Stickers you send or receive show up here.</string>
-    <string name="stickers_recent">Recent stickers</string>
-    <string name="sticker_send_failed">Couldn\'t send the sticker</string>
-    <!-- Sticker packs (WhatsApp) -->
-    <string name="content_sticker_pack">Sticker pack: %1$s</string>
-    <string name="sticker_pack">Sticker pack</string>
-    <plurals name="sticker_pack_count">
-        <item quantity="one">%1$d sticker</item>
-        <item quantity="other">%1$d stickers</item>
-    </plurals>
-    <string name="sticker_pack_add">Add to my stickers</string>
-    <string name="sticker_pack_in_yours">In your stickers</string>
-    <string name="sticker_pack_added">Added to your stickers</string>
-    <string name="sticker_pack_failed">Couldn’t add this pack.</string>
-    <string name="sticker_pack_add_link">Add a sticker pack</string>
-    <string name="sticker_pack_link_text">Paste a link to one of WhatsApp’s sticker packs, like wa.me/stickerpack/… Packs someone sends you in a chat can be added from the chat.</string>
-    <string name="sticker_pack_remove_title">Remove "%1$s"?</string>
-    <string name="sticker_pack_remove_text">It goes from your stickers on this phone. Add it again from the chat it was shared in.</string>
-    <string name="sticker_pack_remove">Remove</string>
 </resources>

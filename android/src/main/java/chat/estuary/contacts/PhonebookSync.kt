@@ -38,22 +38,22 @@ import java.util.Locale
  * contacts permission and the setting (on by default). Numbers and names go only to the core's
  * database on this device; they are read again when contacts change or a WhatsApp account is added.
  */
-class PhonebookSync(private val app: EstuaryApplication) {
+class PhonebookSync(private val app: EstuaryApplication) : Phonebook {
 
     private val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val _enabled = MutableStateFlow(prefs.getBoolean(KEY_ENABLED, true))
 
     /** The user's choice; names are used only when the permission is granted too. */
-    val enabled: StateFlow<Boolean> = _enabled.asStateFlow()
+    override val enabled: StateFlow<Boolean> = _enabled.asStateFlow()
 
     /** Bumped to read the contacts again. */
     private val generation = MutableStateFlow(0)
     private var observing = false
 
-    fun hasPermission(): Boolean =
+    override fun hasPermission(): Boolean =
         ContextCompat.checkSelfPermission(app, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
 
-    fun setEnabled(on: Boolean) {
+    override fun setEnabled(on: Boolean) {
         prefs.edit { putBoolean(KEY_ENABLED, on) }
         _enabled.value = on
         refresh()

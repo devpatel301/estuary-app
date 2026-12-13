@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- This version's notes: once after updating, and in Settings › About (ui/updates) -->
+    <string name="about_whats_new">What's new in %1$s</string>
+    <string name="whats_new_title">What's new in Estuary %1$s</string>
+    <string name="whats_new_done">Got it</string>
+    <!-- Settings › About -->
+    <string name="about_privacy_policy">Privacy policy</string>
+</resources>

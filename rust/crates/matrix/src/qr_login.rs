@@ -64,7 +64,7 @@ pub async fn login(
         return Err(unsupported(details));
     }
     let attempt = LoginAttempt::new(ctx, registry, details).await?;
-    let (_, metadata) = client_metadata(ctx, true)?;
+    let (_, metadata) = client_metadata(ctx, true, &ctx.oauth.redirect_uri)?;
     let registration = ClientRegistrationData::new(metadata);
     let login = attempt
         .client()

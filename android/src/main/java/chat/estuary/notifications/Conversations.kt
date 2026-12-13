@@ -23,75 +23,64 @@ import chat.estuary.ui.common.identityColor
 import chat.estuary.ui.common.initialsOf
 import chat.estuary.share.SHARE_TARGET_CATEGORY
 
-/**
- * A chat as seen from outside the app's navigation: notifications, conversation shortcuts and
- * bubbles open chats through this.
- */
-data class ChatTarget(val chat: ChatRef, val name: String, val isDirect: Boolean) {
+/** Intent action of [openIntent] and [bubbleIntent]. */
+const val ACTION_OPEN_CHAT = "chat.estuary.action.OPEN_CHAT"
 
-    /** Shortcut id, locus id and notification tag of the conversation. */
-    val key: String get() = "${chat.accountId}/${chat.id}"
+// Shortcut intents keep only PersistableBundle types: strings and booleans are fine.
+private const val EXTRA_ACCOUNT = "chat.estuary.extra.ACCOUNT_ID"
+private const val EXTRA_NETWORK = "chat.estuary.extra.NETWORK"
+private const val EXTRA_CHAT = "chat.estuary.extra.CHAT_ID"
+private const val EXTRA_NAME = "chat.estuary.extra.CHAT_NAME"
+private const val EXTRA_DIRECT = "chat.estuary.extra.IS_DIRECT"
 
-    /** The same as [writeTo], for a notification's extras. */
-    fun toBundle(): android.os.Bundle = android.os.Bundle().apply {
-        putString(EXTRA_ACCOUNT, chat.accountId)
-        putString(EXTRA_NETWORK, chat.network.name)
-        putString(EXTRA_CHAT, chat.id)
-        putString(EXTRA_NAME, name)
-        putBoolean(EXTRA_DIRECT, isDirect)
-    }
+/** The same as [writeTo], for a notification's extras. */
+fun ChatTarget.toBundle(): android.os.Bundle = android.os.Bundle().apply {
+    putString(EXTRA_ACCOUNT, chat.accountId)
+    putString(EXTRA_NETWORK, chat.network.name)
+    putString(EXTRA_CHAT, chat.id)
+    putString(EXTRA_NAME, name)
+    putBoolean(EXTRA_DIRECT, isDirect)
+}
 
-    fun writeTo(intent: Intent): Intent = intent
-        .putExtra(EXTRA_ACCOUNT, chat.accountId)
-        .putExtra(EXTRA_NETWORK, chat.network.name)
-        .putExtra(EXTRA_CHAT, chat.id)
-        .putExtra(EXTRA_NAME, name)
-        .putExtra(EXTRA_DIRECT, isDirect)
+fun ChatTarget.writeTo(intent: Intent): Intent = intent
+    .putExtra(EXTRA_ACCOUNT, chat.accountId)
+    .putExtra(EXTRA_NETWORK, chat.network.name)
+    .putExtra(EXTRA_CHAT, chat.id)
+    .putExtra(EXTRA_NAME, name)
+    .putExtra(EXTRA_DIRECT, isDirect)
 
-    companion object {
-        const val ACTION_OPEN_CHAT = "chat.estuary.action.OPEN_CHAT"
+/** From a notification's extras ([toBundle]); `null` for other notifications. */
+fun ChatTarget.Companion.from(extras: android.os.Bundle?): ChatTarget? {
+    if (extras == null) return null
+    val account = extras.getString(EXTRA_ACCOUNT) ?: return null
+    val chat = extras.getString(EXTRA_CHAT) ?: return null
+    val network = extras.getString(EXTRA_NETWORK)
+        ?.let { name -> NetworkKind.entries.firstOrNull { it.name == name } }
+        ?: return null
+    return ChatTarget(
+        chat = ChatRef(account, network, chat),
+        name = extras.getString(EXTRA_NAME).orEmpty(),
+        isDirect = extras.getBoolean(EXTRA_DIRECT),
+    )
+}
 
-        // Shortcut intents keep only PersistableBundle types: strings and booleans are fine.
-        private const val EXTRA_ACCOUNT = "chat.estuary.extra.ACCOUNT_ID"
-        private const val EXTRA_NETWORK = "chat.estuary.extra.NETWORK"
-        private const val EXTRA_CHAT = "chat.estuary.extra.CHAT_ID"
-        private const val EXTRA_NAME = "chat.estuary.extra.CHAT_NAME"
-        private const val EXTRA_DIRECT = "chat.estuary.extra.IS_DIRECT"
-
-        /** From a notification's extras ([toBundle]); `null` for other notifications. */
-        fun from(extras: android.os.Bundle?): ChatTarget? {
-            if (extras == null) return null
-            val account = extras.getString(EXTRA_ACCOUNT) ?: return null
-            val chat = extras.getString(EXTRA_CHAT) ?: return null
-            val network = extras.getString(EXTRA_NETWORK)
-                ?.let { name -> NetworkKind.entries.firstOrNull { it.name == name } }
-                ?: return null
-            return ChatTarget(
-                chat = ChatRef(account, network, chat),
-                name = extras.getString(EXTRA_NAME).orEmpty(),
-                isDirect = extras.getBoolean(EXTRA_DIRECT),
-            )
-        }
-
-        fun from(intent: Intent?, action: String = ACTION_OPEN_CHAT): ChatTarget? {
-            if (intent?.action != action) return null
-            val account = intent.getStringExtra(EXTRA_ACCOUNT) ?: return null
-            val chat = intent.getStringExtra(EXTRA_CHAT) ?: return null
-            val network = intent.getStringExtra(EXTRA_NETWORK)
-                ?.let { name -> NetworkKind.entries.firstOrNull { it.name == name } }
-                ?: return null
-            return ChatTarget(
-                chat = ChatRef(account, network, chat),
-                name = intent.getStringExtra(EXTRA_NAME) ?: chat,
-                isDirect = intent.getBooleanExtra(EXTRA_DIRECT, false),
-            )
-        }
-    }
+fun ChatTarget.Companion.from(intent: Intent?, action: String = ACTION_OPEN_CHAT): ChatTarget? {
+    if (intent?.action != action) return null
+    val account = intent.getStringExtra(EXTRA_ACCOUNT) ?: return null
+    val chat = intent.getStringExtra(EXTRA_CHAT) ?: return null
+    val network = intent.getStringExtra(EXTRA_NETWORK)
+        ?.let { name -> NetworkKind.entries.firstOrNull { it.name == name } }
+        ?: return null
+    return ChatTarget(
+        chat = ChatRef(account, network, chat),
+        name = intent.getStringExtra(EXTRA_NAME) ?: chat,
+        isDirect = intent.getBooleanExtra(EXTRA_DIRECT, false),
+    )
 }
 
 /** Opens the chat in the app (notification taps, launcher shortcuts). */
 fun ChatTarget.openIntent(context: Context): Intent =
-    writeTo(Intent(context, MainActivity::class.java).setAction(ChatTarget.ACTION_OPEN_CHAT))
+    writeTo(Intent(context, MainActivity::class.java).setAction(ACTION_OPEN_CHAT))
 
 /**
  * Opens the chat in a bubble. The data URI makes each chat's intent distinct, so every chat gets
@@ -99,7 +88,7 @@ fun ChatTarget.openIntent(context: Context): Intent =
  */
 fun ChatTarget.bubbleIntent(context: Context): Intent = writeTo(
     Intent(context, BubbleActivity::class.java)
-        .setAction(ChatTarget.ACTION_OPEN_CHAT)
+        .setAction(ACTION_OPEN_CHAT)
         .setData(
             Uri.Builder()
                 .scheme("estuary-chat")

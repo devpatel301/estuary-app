@@ -1,5 +1,9 @@
 package chat.estuary.ui.timeline
 
+import chat.estuary.platform.rememberHere
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import org.jetbrains.compose.resources.painterResource
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.pm.PackageManager
@@ -36,26 +40,23 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
-import chat.estuary.R
+import chat.estuary.resources.*
+import org.jetbrains.compose.resources.stringResource
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.location.LocationComponentActivationOptions
@@ -72,11 +73,11 @@ import kotlin.math.roundToInt
  * Location permission is asked for before this opens.
  */
 @Composable
-fun LocationPicker(
+internal fun AndroidLocationPicker(
     onDismiss: () -> Unit,
     onSend: (latitude: Double, longitude: Double, name: String?) -> Unit,
     /** Matrix: share it live for a while instead (milliseconds). */
-    onShareLive: ((Long) -> Unit)? = null,
+    onShareLive: ((Long) -> Unit)?,
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -206,7 +207,7 @@ private fun PickerMap(
         val lift by animateDpAsState(if (dragging) 14.dp else 0.dp, label = "pin lift")
         Box(Modifier.align(Alignment.Center).size(6.dp).background(Color.Black.copy(alpha = 0.35f), CircleShape))
         Icon(
-            painterResource(R.drawable.ic_location),
+            painterResource(Res.drawable.ic_location),
             contentDescription = null,
             tint = MaterialTheme.colorScheme.error,
             modifier = Modifier
@@ -226,13 +227,13 @@ private fun PickerMap(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface, shadowElevation = 4.dp) {
                     IconButton(onClick = onDismiss) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back))
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(Res.string.action_back))
                     }
                 }
                 Spacer(Modifier.width(10.dp))
                 Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surface, shadowElevation = 4.dp) {
                     Text(
-                        stringResource(R.string.location_title),
+                        stringResource(Res.string.location_title),
                         style = MaterialTheme.typography.labelLarge,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                     )
@@ -244,7 +245,7 @@ private fun PickerMap(
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().imePadding()) {
             if (here.location != null) {
                 Box(Modifier.align(Alignment.End).padding(end = 16.dp, bottom = 12.dp)) {
-                    MapButton(R.drawable.ic_my_location, stringResource(R.string.map_my_location), active = !pinned) { backToPhone() }
+                    MapButton(Res.drawable.ic_my_location, stringResource(Res.string.map_my_location), active = !pinned) { backToPhone() }
                 }
             }
             Surface(
@@ -259,7 +260,7 @@ private fun PickerMap(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
-                            painterResource(if (pinned) R.drawable.ic_location else R.drawable.ic_my_location),
+                            painterResource(if (pinned) Res.drawable.ic_location else Res.drawable.ic_my_location),
                             null,
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(28.dp),
@@ -267,15 +268,15 @@ private fun PickerMap(
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
-                                stringResource(if (pinned) R.string.location_pick_pin else R.string.location_pick_current),
+                                stringResource(if (pinned) Res.string.location_pick_pin else Res.string.location_pick_current),
                                 style = MaterialTheme.typography.titleMedium,
                             )
                             val detail = when {
                                 pinned -> place?.let { coordinates(it.first, it.second) }
-                                here.location != null -> here.location?.takeIf { it.hasAccuracy() }
-                                    ?.let { stringResource(R.string.location_accuracy, it.accuracy.roundToInt()) }
+                                here.location != null -> here.location?.accuracy
+                                    ?.let { stringResource(Res.string.location_accuracy, it.roundToInt()) }
                                     ?: here.location?.let { coordinates(it.latitude, it.longitude) }
-                                here.failed -> stringResource(R.string.location_pick_failed)
+                                here.failed -> stringResource(Res.string.location_pick_failed)
                                 else -> null
                             }
                             if (detail != null) {
@@ -291,7 +292,7 @@ private fun PickerMap(
                                     CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
                                     Spacer(Modifier.width(8.dp))
                                     Text(
-                                        stringResource(R.string.location_finding),
+                                        stringResource(Res.string.location_finding),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -302,7 +303,7 @@ private fun PickerMap(
                     OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
-                        label = { Text(stringResource(R.string.location_name)) },
+                        label = { Text(stringResource(Res.string.location_name)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -311,16 +312,16 @@ private fun PickerMap(
                         onClick = { place?.let { onSend(it.first, it.second, name.trim().ifEmpty { null }) } },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(stringResource(if (pinned) R.string.location_send_pin else R.string.location_send_current))
+                        Text(stringResource(if (pinned) Res.string.location_send_pin else Res.string.location_send_current))
                     }
                     if (onShareLive != null) {
                         Text(
-                            stringResource(R.string.location_live),
+                            stringResource(Res.string.location_live),
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(15 to R.string.location_live_15m, 60 to R.string.location_live_1h, 480 to R.string.location_live_8h)
+                            listOf(15 to Res.string.location_live_15m, 60 to Res.string.location_live_1h, 480 to Res.string.location_live_8h)
                                 .forEach { (minutes, label) ->
                                     OutlinedButton(onClick = { onShareLive(minutes * 60_000L) }, modifier = Modifier.weight(1f)) {
                                         Text(stringResource(label), maxLines = 1)

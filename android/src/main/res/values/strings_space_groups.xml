@@ -1,17 +1,3 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Chats list: a space's (Matrix) or community's (WhatsApp) chats grouped under one row -->
-    <string name="prefs_group_space_chats">Group chats by space</string>
-    <string name="prefs_group_space_chats_summary">A Matrix space\'s or WhatsApp community\'s chats show under one row in the Chats list. Change it for one space from its menu, or by long-pressing one of its chats.</string>
-    <string name="space_group_title">Group in Chats list</string>
-    <string name="space_group_summary_space">This space\'s chats show under one row in the Chats list</string>
-    <string name="space_group_summary_community">This community\'s groups show under one row in the Chats list</string>
-    <string name="chat_option_group_under">Group under %1$s</string>
-    <string name="space_group_separate">Show chats separately</string>
-    <string name="space_group_separate_summary">Its chats show one by one in the Chats list again</string>
-    <string name="space_more_options">More options</string>
-    <plurals name="space_group_chats">
-        <item quantity="one">%d chat</item>
-        <item quantity="other">%d chats</item>
-    </plurals>
 </resources>

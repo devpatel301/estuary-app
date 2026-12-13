@@ -2,122 +2,30 @@
 <resources>
     <!-- Call button in a chat's top bar (ui/timeline/CallButton.kt). -->
     <string name="call_action">Call</string>
-    <string name="call_voice">Voice call</string>
-    <string name="call_video">Video call</string>
-    <string name="call_join">Join</string>
 
     <!-- WhatsApp calls, handed to the WhatsApp or phone app (calls/WhatsAppCalls.kt). -->
     <string name="call_wa_no_number">Estuary doesn\'t know this person\'s phone number</string>
-    <string name="call_wa_not_installed">WhatsApp isn\'t installed on this phone</string>
+    <string name="call_wa_not_installed">WhatsApp isn\'t installed on this device</string>
     <string name="call_wa_find_chat">Their number isn\'t known: open the chat in WhatsApp to call</string>
     <string name="call_wa_tap_call">Tap the call button in WhatsApp</string>
     <string name="call_wa_tap_video">Tap the video call button in WhatsApp</string>
     <string name="call_no_phone_app">No phone app to make the call</string>
 
     <!-- WhatsApp calls in Estuary (calls/ActiveCall.kt, WhatsAppAudio.kt, WhatsAppVideo.kt). -->
-    <string name="call_wa_declined">Declined</string>
-    <string name="call_wa_connection_lost">The connection was lost</string>
-    <string name="call_wa_unsupported">Their WhatsApp can\'t take this call</string>
     <string name="call_wa_no_codec">This phone can\'t encode or decode the call\'s audio</string>
-    <string name="call_wa_video_refused">%1$s\'s WhatsApp didn\'t switch to video</string>
     <string name="call_no_camera">There\'s no camera to use</string>
 
     <!-- WhatsApp group calls in Estuary (calls/GroupCallUi.kt, ActiveCall.kt, CallNotifier.kt). -->
-    <string name="call_incoming_group_voice">Group voice call from %1$s</string>
-    <string name="call_incoming_group_video">Group video call from %1$s</string>
     <string name="call_wa_open_group">Open the group in WhatsApp and tap its call button</string>
-    <string name="call_participants">Participants</string>
-    <string name="call_react">React</string>
-    <string name="call_raise_hand">Raise hand</string>
-    <string name="call_lower_hand">Lower hand</string>
-    <string name="call_ring">Ring</string>
-    <string name="call_add">Add</string>
-    <string name="call_add_from_group">Others in the group</string>
-    <string name="call_wa_ringing_person">Ringing %1$s…</string>
-    <string name="call_participant_in_call">In the call</string>
-    <string name="call_participant_video">In the call, camera on</string>
-    <string name="call_participant_sharing">Sharing their screen</string>
-    <string name="call_participant_ringing">Ringing…</string>
-    <string name="call_participant_away">Not in the call</string>
-    <!-- A tile of someone being rung: "Akshat · Ringing…". -->
-    <string name="call_participant_ringing_tile">%1$s · Ringing…</string>
 
-    <!-- Matrix calls (calls/CallActivity.kt, CallNotifier.kt, CallService.kt). -->
-    <string name="call_connecting">Connecting…</string>
-    <string name="call_ringing">Ringing…</string>
-    <string name="call_waiting">Waiting for others to join</string>
-    <string name="call_ended">Call ended</string>
-    <string name="call_no_answer">No answer</string>
-    <string name="call_encrypted">End-to-end encrypted</string>
-    <string name="call_not_encrypted">Not encrypted</string>
-    <string name="call_you">You</string>
-    <string name="call_muted">Muted</string>
-    <string name="call_mute">Mute</string>
-    <string name="call_unmute">Unmute</string>
-    <string name="call_camera_on">Turn camera on</string>
-    <string name="call_camera_off">Turn camera off</string>
-    <string name="call_flip_camera">Switch camera</string>
-    <string name="call_share_screen">Share screen</string>
-    <string name="call_stop_sharing">Stop sharing</string>
-    <string name="call_join_ongoing">Join the call</string>
-    <string name="call_hang_up">Hang up</string>
-    <string name="call_audio_output">Sound output</string>
-    <string name="call_audio_speaker">Speaker</string>
-    <string name="call_audio_earpiece">Phone</string>
-    <string name="call_audio_wired">Headphones</string>
     <string name="call_needs_microphone">A call needs the microphone</string>
     <string name="call_needs_camera">Video needs the camera</string>
-    <string name="call_incoming_voice">Incoming voice call</string>
-    <string name="call_incoming_video">Incoming video call</string>
-    <string name="call_answer">Answer</string>
-    <string name="call_decline">Decline</string>
     <string name="call_started_by">%1$s started a call</string>
-    <string name="call_missed">Missed call</string>
     <string name="call_channel_ringing">Incoming calls</string>
     <string name="call_channel_calls">Calls started and missed</string>
     <string name="call_ongoing_channel">Ongoing call</string>
 
-    <!-- Asked once at start (ui/settings/BackgroundAccess.kt). -->
-    <string name="full_screen_calls_title">Let calls ring full screen</string>
-    <string name="full_screen_calls_message">So a call can ring over the lock screen like a phone call, allow Estuary to show full-screen notifications on the next screen.</string>
-    <string name="full_screen_calls_allow">Allow</string>
-    <string name="full_screen_calls_later">Not now</string>
-
-    <!-- Calls in chats (their log; ui/common/Formatting.kt, ui/timeline). -->
-    <string name="call_log_voice">Voice call</string>
-    <string name="call_log_video">Video call</string>
-    <!-- "Voice call · 2:31", "Video call · No answer". -->
-    <string name="call_log_detail">%1$s · %2$s</string>
-    <string name="call_log_missed_voice">Missed voice call</string>
-    <string name="call_log_missed_video">Missed video call</string>
-    <string name="call_log_no_answer">No answer</string>
-    <string name="call_log_declined">Declined</string>
-    <string name="call_log_elsewhere">Answered on another device</string>
-    <string name="call_log_failed">Couldn\'t connect</string>
-    <string name="call_log_started_voice">Voice call started</string>
-    <string name="call_log_started_video">Video call started</string>
-    <string name="call_log_call_back">Call back</string>
-
-    <!-- Preferences › Calls. -->
-    <string name="prefs_matrix_calls">Matrix calls (experimental)</string>
-    <string name="prefs_matrix_calls_summary">Voice and video calls in Matrix rooms, with Element X and Element Call users, and ringing for calls to you. Uses the call server your homeserver names; end-to-end encrypted in encrypted rooms</string>
-    <string name="prefs_section_calls">Calls</string>
-    <string name="prefs_calls_full_screen">Allow full-screen incoming calls</string>
-    <string name="prefs_calls_full_screen_summary">Android asks for this so a call can ring over the lock screen like a phone call</string>
     <string name="prefs_whatsapp_calls">WhatsApp calls</string>
-    <!-- What a direct WhatsApp chat's call button offers (ui/settings/PreferencesScreen.kt). -->
-    <string name="prefs_whatsapp_call_button">WhatsApp call button</string>
-    <string name="prefs_whatsapp_call_button_summary">What it offers in a chat (a group never offers a phone call). With one choice it calls straight away; with more, it asks which.</string>
-    <string name="prefs_whatsapp_calls_summary_in_estuary">Made and answered in Estuary (experimental)</string>
-    <string name="prefs_whatsapp_calls_summary_whatsapp">The call button opens WhatsApp to call them</string>
-    <string name="prefs_whatsapp_calls_summary_phone">A normal phone call to their number</string>
-    <string name="prefs_whatsapp_calls_whatsapp">WhatsApp app</string>
-    <string name="prefs_whatsapp_calls_phone">Phone call</string>
     <string name="prefs_whatsapp_calls_estuary">In Estuary</string>
     <string name="prefs_whatsapp_calls_summary_estuary">Experimental: voice and video calls with people and groups, made and answered in Estuary</string>
-    <string name="prefs_whatsapp_calls_estuary_title">WhatsApp calls in Estuary?</string>
-    <string name="prefs_whatsapp_calls_estuary_warning">This is experimental. Voice and video calls with one person work; group calls are new and less tested.\n\nEstuary\'s calls don\'t look exactly like the official apps\' (they send the sound differently), so WhatsApp could notice them. Using unofficial apps is against WhatsApp\'s terms and can get a number banned. Use it at your own risk.</string>
-    <string name="prefs_whatsapp_calls_estuary_confirm">Turn on</string>
-    <string name="prefs_whatsapp_ring_with_app">Ring here too when WhatsApp is installed</string>
-    <string name="prefs_whatsapp_ring_with_app_summary">Off: WhatsApp calls ring in Estuary only when the WhatsApp app isn\'t on this phone</string>
 </resources>

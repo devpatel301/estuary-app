@@ -17,6 +17,10 @@ material3 = "1.5.0-alpha22"
 # The rich-text (WYSIWYG) composer, Apache-2.0. 1.2.x needs Kotlin 2.4 and Compose 1.12.
 richEditor = "1.2.1"
 coroutines = "1.11.0"
+# kotlinx-datetime (Apache 2.0): the version Compose Multiplatform's material3 already uses.
+kotlinxDatetime = "0.7.1"
+# kotlinx-serialization-json (Apache 2.0): the version the Android app already has through LiveKit.
+kotlinxSerialization = "1.7.3"
 navigation3 = "1.2.2"
 material3Adaptive = "1.3.0"
 # Custom Tabs: the OAuth (MAS) sign-in page, and web links when they open in the app.
@@ -38,8 +42,6 @@ materialColorUtilities = "4.0.5"
 # QR code scanning: CameraX for the preview and frames (Apache-2.0), ZXing to decode (Apache-2.0).
 camerax = "1.7.0"
 zxing = "3.5.4"
-# Full emoji picker for reactions (Apache-2.0).
-emojiPicker = "1.7.0"
 # Images, and animated GIF/WebP (coil-gif) (Apache-2.0). 3.3.x is the last line built with
 # Kotlin 2.2; later ones need 2.3+.
 coil = "3.3.0"
@@ -59,6 +61,28 @@ unifiedPush = "3.3.6"
 # The connector depends on JVM Tink, whose full protobuf-java clashes with Firebase's protobuf-lite.
 # tink-android is the same library and version with its own shaded protobuf (Apache-2.0).
 tinkAndroid = "1.24.0"
+# Compose Multiplatform (Apache-2.0): the UI shared by the Android and desktop apps (shared/) and the
+# desktop app (desktop/). 1.12.x is built on Jetpack Compose 1.12, like composeBom above; on Android
+# its artifacts are Google's. Its Material 3 is versioned on its own (this one: the rich-text editor's).
+composeMultiplatform = "1.12.2"
+composeMultiplatformMaterial3 = "1.12.0-alpha03"
+# Material icons stopped at 1.7.3 in Compose Multiplatform (the desktop's copy of material-icons-core).
+composeMultiplatformMaterialIcons = "1.7.3"
+# JetBrains' multiplatform builds of AndroidX lifecycle and Navigation 3, and of Material 3 adaptive.
+jetbrainsLifecycle = "2.11.0"
+jetbrainsNavigation3 = "1.2.0"
+jetbrainsMaterial3Adaptive = "1.3.0"
+# Desktop video (MIT): the system's own player through JNI (Media Foundation on Windows x64 and ARM64,
+# GStreamer installed on Linux). 0.11.4 is the last release for plain Compose windows (later ones
+# need the Nucleus framework). Its kotlinx-coroutines-test is excluded (desktop/build.gradle.kts).
+composeMediaPlayer = "0.11.4"
+# Desktop Lottie stickers (MIT), the lite variant (no expressions, like lottie-android). 2.3.x is
+# the line for Compose Multiplatform 1.12 (2.4 needs 1.13).
+compottie = "2.3.3"
+# Desktop maps (BSD-3-Clause): MapLibre Native through its FFI and LWJGL, drawn with Vulkan into the
+# window's GPU surface. 0.20.x: 0.21 needs Compose Multiplatform 1.13, and its Windows ARM64
+# runtime carries an x64 C runtime. The runtime artifact is per OS and CPU (desktop/build.gradle.kts).
+maplibreCompose = "0.20.0"
 junit = "4.13.2"
 junitVersion = "1.1.5"
 espressoCore = "3.5.1"
@@ -68,7 +92,6 @@ androidx-camera-camera2 = { group = "androidx.camera", name = "camera-camera2", 
 androidx-camera-lifecycle = { group = "androidx.camera", name = "camera-lifecycle", version.ref = "camerax" }
 androidx-camera-view = { group = "androidx.camera", name = "camera-view", version.ref = "camerax" }
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" }
-androidx-emoji2-emojipicker = { group = "androidx.emoji2", name = "emoji2-emojipicker", version.ref = "emojiPicker" }
 richeditor-compose = { group = "com.mohamedrejeb.richeditor", name = "richeditor-compose", version.ref = "richEditor" }
 coil-compose = { group = "io.coil-kt.coil3", name = "coil-compose", version.ref = "coil" }
 coil-gif = { group = "io.coil-kt.coil3", name = "coil-gif", version.ref = "coil" }
@@ -106,6 +129,28 @@ androidx-biometric = { group = "androidx.biometric", name = "biometric", version
 androidx-fragment = { group = "androidx.fragment", name = "fragment", version.ref = "fragment" }
 androidx-lifecycle-process = { group = "androidx.lifecycle", name = "lifecycle-process", version.ref = "lifecycle" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
+kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinxSerialization" }
+kotlinx-datetime = { group = "org.jetbrains.kotlinx", name = "kotlinx-datetime", version.ref = "kotlinxDatetime" }
+kotlinx-coroutines-core = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-core", version.ref = "coroutines" }
+# The desktop's main thread (Dispatchers.Main on Swing's event thread).
+kotlinx-coroutines-swing = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-swing", version.ref = "coroutines" }
+# JNA's Windows APIs: DPAPI protects the desktop app's store key (same licence as JNA).
+jna-platform = { group = "net.java.dev.jna", name = "jna-platform", version.ref = "jna" }
+composemediaplayer = { group = "io.github.kdroidfilter", name = "composemediaplayer", version.ref = "composeMediaPlayer" }
+compottie-lite = { group = "io.github.alexzhirkevich", name = "compottie-lite", version.ref = "compottie" }
+maplibre-compose = { group = "org.maplibre.compose", name = "maplibre-compose", version.ref = "maplibreCompose" }
+cmp-runtime = { group = "org.jetbrains.compose.runtime", name = "runtime", version.ref = "composeMultiplatform" }
+cmp-foundation = { group = "org.jetbrains.compose.foundation", name = "foundation", version.ref = "composeMultiplatform" }
+cmp-ui = { group = "org.jetbrains.compose.ui", name = "ui", version.ref = "composeMultiplatform" }
+cmp-ui-tooling-preview = { group = "org.jetbrains.compose.ui", name = "ui-tooling-preview", version.ref = "composeMultiplatform" }
+cmp-components-resources = { group = "org.jetbrains.compose.components", name = "components-resources", version.ref = "composeMultiplatform" }
+cmp-material3 = { group = "org.jetbrains.compose.material3", name = "material3", version.ref = "composeMultiplatformMaterial3" }
+cmp-material-icons-core = { group = "org.jetbrains.compose.material", name = "material-icons-core", version.ref = "composeMultiplatformMaterialIcons" }
+jb-lifecycle-viewmodel-compose = { group = "org.jetbrains.androidx.lifecycle", name = "lifecycle-viewmodel-compose", version.ref = "jetbrainsLifecycle" }
+jb-lifecycle-runtime-compose = { group = "org.jetbrains.androidx.lifecycle", name = "lifecycle-runtime-compose", version.ref = "jetbrainsLifecycle" }
+jb-lifecycle-viewmodel-navigation3 = { group = "org.jetbrains.androidx.lifecycle", name = "lifecycle-viewmodel-navigation3", version.ref = "jetbrainsLifecycle" }
+jb-navigation3-ui = { group = "org.jetbrains.androidx.navigation3", name = "navigation3-ui", version.ref = "jetbrainsNavigation3" }
+jb-material3-adaptive-navigation3 = { group = "org.jetbrains.compose.material3.adaptive", name = "adaptive-navigation3", version.ref = "jetbrainsMaterial3Adaptive" }
 jna = { group = "net.java.dev.jna", name = "jna", version.ref = "jna" }
 livekit-android = { group = "io.livekit", name = "livekit-android", version.ref = "livekit" }
 material-color-utilities = { group = "com.materialkolor", name = "material-color-utilities", version.ref = "materialColorUtilities" }
@@ -115,5 +160,9 @@ androidx-espresso-core = { group = "androidx.test.espresso", name = "espresso-co
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
-android-library = { id = "com.android.library", version.ref = "agp" }
+# Kotlin Multiplatform modules (Android + desktop): the Kotlin plugin, and AGP's Android target for them.
+kotlin-multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }
+android-kotlin-multiplatform-library = { id = "com.android.kotlin.multiplatform.library", version.ref = "agp" }
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
+compose-multiplatform = { id = "org.jetbrains.compose", version.ref = "composeMultiplatform" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }

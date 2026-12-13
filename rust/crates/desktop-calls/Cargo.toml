@@ -1,0 +1,25 @@
+[package]
+name = "estuary-desktop-calls"
+version = "0.6.1"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Calls on the desktop (Windows, Linux): LiveKit's Rust SDK and WebRTC"
+
+# Only the desktop builds of estuary-core use it (Android has the LiveKit Android SDK); its WebRTC
+# comes prebuilt from LiveKit (see decisions.md › "Calls on the desktop").
+[dependencies]
+livekit.workspace = true
+cpal.workspace = true
+tokio = { workspace = true, features = ["rt", "sync"] }
+futures-util.workspace = true
+
+[build-dependencies]
+cc.workspace = true
+webrtc-sys-build.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+nokhwa = { workspace = true, features = ["input-msmf"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nokhwa = { workspace = true, features = ["input-v4l"] }

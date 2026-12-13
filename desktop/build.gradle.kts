@@ -1,0 +1,247 @@
+import chat.estuary.build.AppImageTask
+import chat.estuary.build.MsixTask
+import chat.estuary.build.WindowsSigning
+import javax.inject.Inject
+import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+
+// The desktop app (Windows, Linux, macOS): Compose for Desktop on the JVM, sharing shared/ with
+// the Android app. `./gradlew :desktop:run` starts it with the Rust core built for this computer.
+//
+// Installers for this computer's system: `./gradlew :desktop:packageMsi` / `packageExe` (Windows),
+// `packageDeb` / `packageRpm` / `packageAppImageFile` (Linux; `packageAppImage` is its folder);
+// `createDistributable` makes the app's folder alone. They bundle the dev-profile core unless `-Pestuary.desktopCore=release` (slow:
+// fat LTO; what releases use). Output: desktop/build/compose/binaries/main/.
+plugins {
+    alias(libs.plugins.kotlin.jvm)
+    alias(libs.plugins.compose.multiplatform)
+    alias(libs.plugins.kotlin.compose)
+}
+
+val hostOs = System.getProperty("os.name").orEmpty().let {
+    when {
+        it.startsWith("Windows") -> "windows"
+        it.startsWith("Mac") -> "macos"
+        else -> "linux"
+    }
+}
+
+// The build machine's CPU, for the per-CPU native parts (installers are made on the system they're for).
+val hostArch = when (System.getProperty("os.arch").orEmpty().lowercase()) {
+    "amd64", "x86_64" -> "x64"
+    "aarch64", "arm64" -> "arm64"
+    else -> error("unsupported CPU: ${System.getProperty("os.arch")}")
+}
+
+// Build-time tools (the icon renderer), kept out of the app.
+val tools: SourceSet by sourceSets.creating
+
+dependencies {
+    implementation(project(":shared"))
+    // Compose for Desktop, with Skia for this computer's OS and CPU.
+    implementation(compose.desktop.currentOs)
+    implementation(libs.cmp.material3)
+    implementation(libs.kotlinx.coroutines.swing)
+    implementation(libs.jna.platform)
+    // Video: a test library leaks into its runtime dependencies.
+    implementation(libs.composemediaplayer) {
+        exclude(group = "org.jetbrains.kotlinx", module = "kotlinx-coroutines-test")
+        exclude(group = "org.jetbrains.kotlinx", module = "kotlinx-coroutines-test-jvm")
+    }
+    implementation(libs.compottie.lite)
+    // Maps: the library, and MapLibre Native for this computer (Vulkan).
+    implementation(libs.maplibre.compose)
+    runtimeOnly("org.maplibre.compose:maplibre-compose-runtime-vulkan-$hostOs-$hostArch:${libs.versions.maplibreCompose.get()}")
+    testImplementation(libs.junit)
+    "toolsImplementation"(compose.desktop.currentOs)
+}
+
+
+// One version for both apps: the Android app's versionName (which a release tag must match).
+val appVersion: String = providers.fileContents(rootProject.layout.projectDirectory.file("android/build.gradle.kts"))
+    .asText
+    .map { checkNotNull(Regex("""versionName = "([^"]+)"""").find(it)) { "no versionName in android/build.gradle.kts" }.groupValues[1] }
+    .get()
+
+
+// The app icon (src/main/resources/estuary.svg, also the window's and the tray's) for the installers.
+val desktopIcons = tasks.register<JavaExec>("desktopIcons") {
+    group = "build"
+    description = "Renders the app icon for the installers (.ico, .icns, .png)."
+    val svg = layout.projectDirectory.file("src/main/resources/estuary.svg")
+    val out = layout.buildDirectory.dir("icons")
+    inputs.file(svg)
+    outputs.dir(out)
+    classpath = tools.runtimeClasspath
+    mainClass.set("chat.estuary.desktop.tools.IconsKt")
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    argumentProviders.add(CommandLineArgumentProvider { listOf(svg.asFile.path, out.get().asFile.path) })
+}
+
+// The Rust core among the app's resources (resources/<os>/), where Main.kt points JNA.
+val releaseCore = providers.gradleProperty("estuary.desktopCore").map { it == "release" }.getOrElse(false)
+val bundleCore = tasks.register<Sync>("bundleCore") {
+    description = "Puts the Rust core for this computer among the desktop app's resources."
+    dependsOn(if (releaseCore) ":bindings:cargoHostReleaseBuild" else ":bindings:cargoHostBuild")
+    from(rootDir.resolve(if (releaseCore) "bindings/build/rust/host-release" else "bindings/build/rust/host")) {
+        include("*.dll", "*.so", "*.dylib")
+    }
+    into(layout.buildDirectory.dir("app-resources/$hostOs"))
+}
+
+compose.desktop {
+    application {
+        mainClass = "chat.estuary.desktop.MainKt"
+        // JNA loads the Rust core with System.load, which Java 24+ calls a restricted method.
+        jvmArgs += "--enable-native-access=ALL-UNNAMED"
+        jvmArgs += "-Destuary.appVersion=$appVersion"
+
+        nativeDistributions {
+            // DMG is left out until macOS is decided (no Mac to test; it also wants MAJOR > 0).
+            targetFormats(TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Deb, TargetFormat.Rpm, TargetFormat.AppImage)
+            packageName = "Estuary"
+            packageVersion = appVersion
+            description = "Matrix and WhatsApp chats in one inbox"
+            vendor = "Estuary"
+            copyright = "Public domain (The Unlicense)"
+            licenseFile.set(rootProject.file("license"))
+            appResourcesRootDir.set(layout.buildDirectory.dir("app-resources"))
+            // The Java modules beyond Compose's own: what `suggestRuntimeModules` finds (jdk.httpserver:
+            // the sign-in's loopback redirect), plus every locale's date and number formats and
+            // the bridge to screen readers.
+            modules("java.instrument", "jdk.httpserver", "jdk.unsupported", "jdk.localedata", "jdk.accessibility")
+
+            windows {
+                iconFile.set(layout.buildDirectory.file("icons/estuary.ico"))
+                // In the user's own folders: no administrator needed to install or update.
+                perUserInstall = true
+                menuGroup = "Estuary"
+                shortcut = true
+                // Never change: Windows matches updates to the installed app by it.
+                upgradeUuid = "aae76b85-4653-4b74-aac5-970c0b4ee176"
+            }
+            linux {
+                iconFile.set(layout.buildDirectory.file("icons/estuary.png"))
+                packageName = "estuary"
+                appCategory = "Network"
+                menuGroup = "Network;InstantMessaging"
+                shortcut = true
+            }
+            macOS {
+                iconFile.set(layout.buildDirectory.file("icons/estuary.icns"))
+                bundleID = "chat.estuary.desktop"
+            }
+        }
+    }
+}
+
+// One-file AppImage from Compose's AppImage folder (Linux): see AppImageTask.
+tasks.register<AppImageTask>("packageAppImageFile") {
+    group = "compose desktop"
+    description = "Packs the AppImage folder into one .AppImage file (Linux)."
+    dependsOn("packageAppImage", desktopIcons)
+    val arch = if (hostArch == "arm64") "aarch64" else "x86_64"
+    appImageDir.set(layout.buildDirectory.dir("compose/binaries/main/app/Estuary"))
+    icon.set(layout.buildDirectory.file("icons/estuary.png"))
+    runtimeLicense.set(layout.projectDirectory.file("linux/appimage-runtime-license.txt"))
+    appName.set("Estuary")
+    id.set("estuary")
+    comment.set("Matrix and WhatsApp chats in one inbox")
+    categories.set("Network;InstantMessaging;")
+    version.set(appVersion)
+    this.arch.set(arch)
+    toolsDir.set(rootProject.layout.projectDirectory.dir(".gradle/appimage-tools"))
+    workDir.set(layout.buildDirectory.dir("appimage"))
+    outputFile.set(layout.buildDirectory.file("compose/binaries/main/appimage/Estuary-$appVersion-$arch.AppImage"))
+}
+
+// Release settings: environment variables (the release environment's variables in CI), else the same
+// names in a .env file at the repository root (git-ignored). None is a secret.
+// - ESTUARY_MSIX_NAME, ESTUARY_MSIX_PUBLISHER, ESTUARY_MSIX_PUBLISHER_NAME: the MSIX's identity
+//   from Partner Center (the app › Product identity), for the Microsoft Store.
+// - ESTUARY_SIGN_CERT: the thumbprint of the code-signing certificate in Cert:\CurrentUser\My
+//   that signs the Windows launcher, MSI and EXE; ESTUARY_SIGN_TIMESTAMP_URL: a timestamp server.
+// - ESTUARY_WINDOWS_SDK_BIN: the Windows SDK's bin/<version>/<cpu>, if not the newest installed.
+val dotEnv: Map<String, String> = providers.fileContents(rootProject.layout.projectDirectory.file(".env")).asText.orNull
+    ?.lineSequence()
+    ?.map { it.trim() }
+    ?.filter { it.isNotEmpty() && !it.startsWith("#") && '=' in it }
+    ?.associate { it.substringBefore('=').trim() to it.substringAfter('=').trim().removeSurrounding("\"") }
+    .orEmpty()
+
+fun setting(name: String): String? =
+    providers.environmentVariable(name).orNull?.trim()?.takeIf { it.isNotEmpty() } ?: dotEnv[name]?.takeIf { it.isNotEmpty() }
+
+// MSIX (Windows) from the app folder: see MsixTask. Unsigned: with Partner Center's identity for
+// the Microsoft Store (which signs it), else the "unsigned" one Add-AppxPackage -AllowUnsigned takes.
+tasks.register<MsixTask>("packageMsix") {
+    group = "compose desktop"
+    description = "Packs the app folder into an MSIX package (Windows)."
+    dependsOn("createDistributable", desktopIcons)
+    appDir.set(layout.buildDirectory.dir("compose/binaries/main/app/Estuary"))
+    logos.set(layout.buildDirectory.dir("icons/msix"))
+    appName.set("Estuary")
+    appDescription.set("Matrix and WhatsApp chats in one inbox")
+    identityName.set(setting("ESTUARY_MSIX_NAME") ?: "chat.estuary.desktop")
+    publisher.set(setting("ESTUARY_MSIX_PUBLISHER") ?: MsixTask.UNSIGNED_PUBLISHER)
+    publisherDisplayName.set(setting("ESTUARY_MSIX_PUBLISHER_NAME") ?: "Estuary")
+    version.set(appVersion)
+    arch.set(hostArch)
+    setting("ESTUARY_WINDOWS_SDK_BIN")?.let { sdkBinDir.set(it) }
+    workDir.set(layout.buildDirectory.dir("msix"))
+    outputFile.set(layout.buildDirectory.file("compose/binaries/main/msix/Estuary-$appVersion-$hostArch.msix"))
+}
+
+// Windows code signing when ESTUARY_SIGN_CERT names a certificate (WindowsSigning, buildSrc): the
+// launcher and the core in the app folder (which the MSIX is made from; the Store signs the MSIX
+// itself), and the MSI and EXE files. Compose's MSI and EXE tasks run jpackage on their own copy of
+// the app, with no step between, so the launcher inside those stays unsigned.
+interface SigningServices {
+    @get:Inject
+    val exec: ExecOperations
+}
+val signing = objects.newInstance<SigningServices>()
+val signCert = setting("ESTUARY_SIGN_CERT")
+val signTimestamp = setting("ESTUARY_SIGN_TIMESTAMP_URL")
+val windowsSdkBin = setting("ESTUARY_WINDOWS_SDK_BIN")
+// (The actions use local copies: the configuration cache can't keep the script's own values.)
+tasks.matching { it.name == "createDistributable" || it.name == "createReleaseDistributable" }.configureEach {
+    val app = layout.buildDirectory.dir("compose/binaries/${if (name.contains("Release")) "main-release" else "main"}/app/Estuary").get().asFile
+    val services = signing
+    val cert = signCert
+    val timestamp = signTimestamp
+    val sdkBin = windowsSdkBin
+    inputs.property("signingCertificate", signCert.orEmpty())
+    doLast {
+        val core = File(app, "app/resources").listFiles { file -> file.extension == "dll" }.orEmpty().toList()
+        WindowsSigning.sign(services.exec, logger, cert, timestamp, sdkBin, listOf(File(app, "Estuary.exe")) + core)
+    }
+}
+tasks.matching { it.name in setOf("packageMsi", "packageExe", "packageReleaseMsi", "packageReleaseExe") }.configureEach {
+    val kind = if (name.endsWith("Msi")) "msi" else "exe"
+    val out = layout.buildDirectory.dir("compose/binaries/${if (name.contains("Release")) "main-release" else "main"}/$kind").get().asFile
+    val services = signing
+    val cert = signCert
+    val timestamp = signTimestamp
+    val sdkBin = windowsSdkBin
+    inputs.property("signingCertificate", signCert.orEmpty())
+    doLast {
+        val installers = out.listFiles { file -> file.extension == kind }.orEmpty().toList()
+        WindowsSigning.sign(services.exec, logger, cert, timestamp, sdkBin, installers)
+    }
+}
+
+// Packaging reads the icons and the core; the Compose plugin registers its tasks late. Its
+// packaging tasks don't count the app's resources as an input (appResourcesDir is @Internal in
+// Compose 1.12), so without the core named here a rebuilt core alone left the old one packaged.
+tasks.matching { it.name == "prepareAppResources" }.configureEach { dependsOn(bundleCore) }
+tasks.matching { it.name.startsWith("package") || it.name.startsWith("createDistributable") || it.name.startsWith("createReleaseDistributable") }
+    .configureEach {
+        dependsOn(desktopIcons)
+        inputs.files(bundleCore).withPropertyName("bundledCore").withPathSensitivity(PathSensitivity.RELATIVE)
+    }
+
+// Runs from Gradle load the core that :bindings builds for this computer (for its tests too).
+tasks.withType<JavaExec>().matching { it.name == "run" }.configureEach {
+    dependsOn(":bindings:cargoHostBuild")
+    systemProperty("jna.library.path", rootDir.resolve("bindings/build/rust/host").absolutePath)
+}

@@ -1,5 +1,6 @@
 package chat.estuary
 
+import chat.estuary.notifications.from
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.enableEdgeToEdge
@@ -36,10 +37,10 @@ class MainActivity : EstuaryActivity() {
         // The browser returns from OAuth sign-in to `chat.estuary:/oauth/callback?...`.
         val uri = intent?.data ?: return
         if (uri.scheme == OAuthClient.REDIRECT_SCHEME) {
-            app.core.deliverOAuthRedirect(uri)
+            app.core.deliverOAuthRedirect(uri.toString())
             return
         }
         // Matrix, WhatsApp and estuary:// links from other apps and the browser.
-        DeepLinks.handle(app, uri)
+        DeepLinks.handle(app, uri.toString())
     }
 }

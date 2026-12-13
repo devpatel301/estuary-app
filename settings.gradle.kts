@@ -34,6 +34,6 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "Estuary"
-// android/: the Android app. bindings/: the Rust core (rust/) as a library the apps use: the
-// compiled core plus its generated Kotlin bindings.
-include(":android", ":bindings")
+// android/: the Android app. desktop/: the desktop app (Windows, Linux, macOS). shared/: the code
+// and UI both apps share. bindings/: the Rust core's (rust/) Kotlin API.
+include(":android", ":desktop", ":shared", ":bindings")

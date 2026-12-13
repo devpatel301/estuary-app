@@ -84,12 +84,14 @@ impl MatrixLogin {
     }
 
     /// Starts OAuth sign-in. Open the returned URL in a browser (Custom Tab); the server then
-    /// redirects to the configured redirect URI, which the app passes to [`Self::finish_oauth`].
-    pub async fn start_oauth(&self) -> Result<String, CoreError> {
+    /// redirects to `redirect_uri` (the app's custom scheme on Android, a loopback address on the
+    /// desktop), which the app passes to [`Self::finish_oauth`].
+    pub async fn start_oauth(&self, redirect_uri: String) -> Result<String, CoreError> {
         let inner = self.inner.clone();
         runtime::run(async move {
             let (pending, url) =
-                login::start_oauth(&inner.ctx, &inner.registry, &inner.details).await?;
+                login::start_oauth(&inner.ctx, &inner.registry, &inner.details, &redirect_uri)
+                    .await?;
             if let Some(previous) = inner.pending_oauth.lock().await.replace(pending) {
                 login::cancel_oauth(previous).await;
             }

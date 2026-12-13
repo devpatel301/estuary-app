@@ -1,5 +1,7 @@
 package chat.estuary.service
 
+import chat.estuary.sharedString
+import chat.estuary.resources.*
 import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -214,7 +216,7 @@ class LiveLocationService : Service() {
             .setContentTitle(getString(R.string.live_location_sharing))
             .setContentText(until?.let { getString(R.string.live_location_until, formatTime(it.toULong())) })
             .setOngoing(true)
-            .addAction(0, getString(R.string.live_location_stop), stopAll)
+            .addAction(0, sharedString(Res.string.live_location_stop), stopAll)
             .build()
         try {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)

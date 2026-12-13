@@ -19,8 +19,9 @@ import javax.inject.Inject
 
 /**
  * Generates Kotlin bindings with UniFFI in library mode: the interface is read from metadata
- * embedded in an already-built Android library, so the bindings always match the native code that
- * ships in the APK.
+ * embedded in an already-built library of the core. The core exports the same API on every
+ * platform, so bindings read from one build fit the others; UniFFI checks this when the library
+ * loads (an "API checksum mismatch" otherwise).
  *
  * Runs the workspace's own `uniffi-bindgen` binary, which is pinned to the same UniFFI version as
  * the core.
@@ -44,12 +45,12 @@ abstract class UniffiBindgenTask @Inject constructor(
     @get:Input
     abstract val locked: Property<Boolean>
 
-    /** Output of [CargoNdkBuildTask]; any ABI's library works, they carry identical metadata. */
+    /** Where the built library is, at any depth (e.g. [CargoHostBuildTask]'s output). */
     @get:InputDirectory
     @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val jniLibsDir: DirectoryProperty
+    abstract val libraryDir: DirectoryProperty
 
-    /** File name of the library to read, e.g. `libestuary_core.so`. */
+    /** File name of the library to read, e.g. `estuary_core.dll` or `libestuary_core.so`. */
     @get:Input
     abstract val libraryFileName: Property<String>
 
@@ -58,14 +59,13 @@ abstract class UniffiBindgenTask @Inject constructor(
 
     @TaskAction
     fun generate() {
-        val library = jniLibsDir.get().asFile
-            .listFiles()
-            .orEmpty()
-            .sortedBy { it.name }
-            .map { it.resolve(libraryFileName.get()) }
-            .firstOrNull { it.isFile }
+        val library = libraryDir.get().asFile
+            .walkTopDown()
+            .filter { it.isFile && it.name == libraryFileName.get() }
+            .sortedBy { it.path }
+            .firstOrNull()
             ?: throw GradleException(
-                "No ${libraryFileName.get()} found under ${jniLibsDir.get().asFile}",
+                "No ${libraryFileName.get()} found under ${libraryDir.get().asFile}",
             )
 
         val outDir = outputDir.get().asFile
@@ -73,7 +73,7 @@ abstract class UniffiBindgenTask @Inject constructor(
         outDir.mkdirs()
 
         execOperations.exec {
-            useCargo(cargoExecutable.get(), workspaceDir.get().asFile)
+            useCargo(cargoExecutable.get(), workspaceDir.get().asFile, HOST_TARGET_DIR)
             workingDir = workspaceDir.get().asFile
             args("run", "--quiet", "--package", "uniffi-bindgen")
             if (locked.get()) args("--locked")

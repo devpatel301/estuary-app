@@ -20,31 +20,23 @@ import java.io.File
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-/** What plays: the item's id (its media source), and where it is. */
-data class Playback(
-    val id: String? = null,
-    val playing: Boolean = false,
-    val positionMs: Long = 0,
-    val durationMs: Long = 0,
-    /** How fast voice notes and audio play: one of [VoicePlayer.SPEEDS]. */
-    val speed: Float = 1f,
-)
-
 /**
  * Plays one voice note or audio file at a time through [PlaybackService]. The service is bound
  * (and becomes a foreground service) only once the user taps play.
  */
-class VoicePlayer(private val context: Context) {
+class VoicePlayer(private val context: Context) : AudioPlayer {
 
     private val scope = MainScope()
     private var controller: MediaController? = null
 
     /** The chosen speed, kept across items and restarts (like WhatsApp's 1×/1.5×/2× button). */
     private val stored = context.getSharedPreferences("voice_player", Context.MODE_PRIVATE)
-    private var speed = stored.getFloat("speed", 1f).takeIf { it in SPEEDS } ?: 1f
+    private var speed = stored.getFloat("speed", 1f).takeIf { it in AudioPlayer.SPEEDS } ?: 1f
 
     private val _state = MutableStateFlow(Playback(speed = speed))
-    val state: StateFlow<Playback> = _state.asStateFlow()
+    override val state: StateFlow<Playback> = _state.asStateFlow()
+
+    override fun toggle(id: String, path: String, title: String) = toggle(id, File(path), title)
 
     /** Plays [file] as [id], or pauses / resumes it if it is the current one. */
     fun toggle(id: String, file: File, title: String) {
@@ -75,7 +67,7 @@ class VoicePlayer(private val context: Context) {
     }
 
     /** Jumps within the current item, `fraction` 0..1 of its length. */
-    fun seek(id: String, fraction: Float) {
+    override fun seek(id: String, fraction: Float) {
         val player = controller ?: return
         if (player.currentMediaItem?.mediaId != id || player.duration <= 0) return
         player.seekTo((player.duration * fraction.coerceIn(0f, 1f)).toLong())
@@ -83,8 +75,8 @@ class VoicePlayer(private val context: Context) {
     }
 
     /** Goes to the next of [SPEEDS] (after the last, back to the first). */
-    fun nextSpeed() {
-        speed = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.size]
+    override fun nextSpeed() {
+        speed = AudioPlayer.SPEEDS[(AudioPlayer.SPEEDS.indexOf(speed) + 1) % AudioPlayer.SPEEDS.size]
         stored.edit().putFloat("speed", speed).apply()
         controller?.setPlaybackSpeed(speed)
         publish()
@@ -132,7 +124,4 @@ class VoicePlayer(private val context: Context) {
         )
     }
 
-    companion object {
-        val SPEEDS = listOf(1f, 1.5f, 2f)
-    }
 }

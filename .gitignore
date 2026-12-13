@@ -32,6 +32,9 @@ keystore.properties
 *.jks
 *.keystore
 *.p12
+*.pfx
+# Local build settings (the desktop's MSIX identity and signing certificate), as GitHub's variables
+/.env
 # The key export Play asks for when enrolling in Play App Signing (pepk's encrypted key)
 /output.zip
 

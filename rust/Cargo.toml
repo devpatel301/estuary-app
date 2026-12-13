@@ -5,6 +5,7 @@ resolver = "3"
 members = [
     "core",
     "crates/base",
+    "crates/desktop-calls",
     "crates/ffi",
     "crates/matrix",
     "crates/whatsapp",
@@ -20,6 +21,7 @@ publish = false
 [workspace.dependencies]
 # Our own crates.
 estuary-base = { path = "crates/base" }
+estuary-desktop-calls = { path = "crates/desktop-calls" }
 estuary-ffi = { path = "crates/ffi" }
 estuary-matrix = { path = "crates/matrix" }
 estuary-whatsapp = { path = "crates/whatsapp" }
@@ -50,6 +52,19 @@ matrix-sdk-ui ={ version = "=0.20.0", default-features = false, features = ["rus
 # SILK frame per packet, which Android's encoder can't make and WhatsApp won't play otherwise.
 # Not `voip-mlow` (a reimplementation of Meta's own codec).
 whatsapp-rust = { version = "=0.8.0", default-features = false, features = ["tokio-runtime", "tokio-transport", "voip-encoded", "voip-libopus", "voip-relay-native"] }
+# Voice notes and audio messages in apps without a system player for them (the desktop): reading
+# Ogg, Matroska/WebM and MP4 files and decoding AAC, MP3, FLAC, Vorbis and WAV/PCM. MPL-2.0 (file-level
+# copyleft: changes to its own files would be published; used unmodified). It has no Opus decoder:
+# Opus packets go to libopus (`opus` below).
+symphonia = { version = "=0.6.1", default-features = false, features = ["ogg", "mkv", "isomp4", "aac", "mp3", "flac", "vorbis", "wav", "pcm"] }
+# Ogg pages of recorded voice notes (BSD-3-Clause).
+ogg = "=0.9.2"
+# libopus bindings (MIT OR Apache-2.0), the version whatsapp-rust's `voip-libopus` already builds:
+# voice notes are Opus.
+opus = "=0.4.0"
+# libopus itself (BSD-3-Clause, built from source), the version `opus` already resolves: only to
+# turn off its run-time CPU check on Windows on ARM (see core/Cargo.toml).
+opusic-sys = "=0.7.9"
 # whatsapp-rust's Signal/session store. Without its `bundled-sqlite` feature it links the same
 # SQLite as matrix-sdk (through diesel 2.4 and libsqlite3-sys 0.39); two copies cannot coexist.
 whatsapp-rust-sqlite-storage = { version = "=0.8.0", default-features = false }
@@ -83,6 +98,19 @@ serde_json = "=1.0.154"
 sha2 = "=0.11.2"
 thiserror = "=2.0.21"
 tokio = { version = "=1.54.1", default-features = false }
+# Desktop calls (crates/desktop-calls only; Android uses the LiveKit Android SDK): LiveKit's Rust SDK,
+# Apache-2.0, with its prebuilt WebRTC (BSD-3-Clause and the notices of what it bundles, FFmpeg's
+# LGPL-2.1 among them). TLS through rustls with the system's roots, like the rest of the core.
+livekit = { version = "=0.13.0", default-features = false, features = ["native", "rustls-tls-native-roots"] }
+# Desktop WhatsApp calls: the microphone and speakers (WASAPI on Windows, ALSA on Linux), Apache-2.0.
+cpal = "=0.18.2"
+# Desktop video calls: the camera (Media Foundation on Windows, V4L2 on Linux), Apache-2.0; raw
+# frames only (no MJPEG decoding, which would bring a C JPEG library).
+nokhwa = { version = "=0.10.11", default-features = false }
+# Building crates/desktop-calls' H.264 shims against the prebuilt WebRTC's headers: the versions
+# webrtc-sys already builds with.
+cc = "=1.12.0"
+webrtc-sys-build = "=0.3.22"
 tracing = "=0.1.44"
 tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "registry", "std", "tracing-log"] }
 # Folding names for search (lowercase, no accents). (MIT OR Apache-2.0) AND Unicode-3.0.

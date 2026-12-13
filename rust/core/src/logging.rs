@@ -110,6 +110,16 @@ pub(crate) fn init() {
             })
             .with_target("matrix_sdk_ui::sync_service", LevelFilter::INFO)
             .with_target("matrix_sdk::http_client", LevelFilter::OFF);
+        // Debug builds also keep how WhatsApp calls' media goes (packet counts every few
+        // seconds, the relay's and the codec's checks: counts and states, no sound).
+        let file_filter = if cfg!(debug_assertions) {
+            file_filter
+                .with_target("estuary_whatsapp::calls", LevelFilter::DEBUG)
+                .with_target("whatsapp_rust::voip", LevelFilter::INFO)
+                .with_target("wacore::voip", LevelFilter::INFO)
+        } else {
+            file_filter
+        };
         let file = tracing_subscriber::fmt::layer()
             .with_ansi(false)
             .with_writer(|| FileWriter)

@@ -1,5 +1,6 @@
 package chat.estuary.ui.media
 
+import androidx.compose.runtime.getValue
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -8,33 +9,21 @@ import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
-import chat.estuary.core.MediaInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.roundToInt
-
-/** A PDF, by its type or name. */
-fun MediaInfo.isPdf(): Boolean =
-    mimetype?.substringBefore(';')?.trim()?.equals("application/pdf", ignoreCase = true) == true ||
-        filename?.endsWith(".pdf", ignoreCase = true) == true
 
 /**
  * First pages of downloaded PDFs, rendered small with the platform's [PdfRenderer] on a
@@ -108,7 +97,8 @@ private object PdfPages {
 
 /** The first page of the downloaded PDF [file], top part, cropped to [modifier]'s size. */
 @Composable
-fun PdfPagePreview(file: File?, modifier: Modifier = Modifier) {
+fun AndroidPdfPagePreview(path: String?, modifier: Modifier = Modifier) {
+    val file = remember(path) { path?.let(::File) }
     val context = LocalContext.current
     val page by produceState(file?.let(PdfPages::known), file) {
         if (file != null && value == null) value = PdfPages.firstPage(context.applicationContext, file)
@@ -120,23 +110,5 @@ fun PdfPagePreview(file: File?, modifier: Modifier = Modifier) {
         contentScale = ContentScale.Crop,
         alignment = Alignment.TopCenter,
         modifier = modifier,
-    )
-}
-
-/** In lists: the first page of a PDF that was downloaded before; never downloads it. */
-@Composable
-fun DownloadedPdfPreview(accountId: String, media: MediaInfo?, modifier: Modifier = Modifier) {
-    if (media == null || !media.isPdf()) return
-    val handle = rememberMedia(accountId, media.source, auto = false)
-    PdfPagePreview(handle?.file, modifier)
-}
-
-/** In a list of files: a PDF's first page (if it was downloaded before) as a banner above its name. */
-@Composable
-fun PdfListPreview(accountId: String, media: MediaInfo?) {
-    DownloadedPdfPreview(
-        accountId,
-        media,
-        Modifier.padding(bottom = 6.dp).fillMaxWidth().height(120.dp).clip(RoundedCornerShape(8.dp)),
     )
 }

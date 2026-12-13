@@ -66,6 +66,25 @@ fun Project.rustAbis(): Provider<List<String>> {
  */
 fun Project.rustWorkspaceDir(): File = rootDir.resolve("rust")
 
+/** Cargo's target directory (in the workspace) for Gradle's Android builds of the core. */
+internal const val ANDROID_TARGET_DIR = "target/android"
+
+/** Cargo's target directory (in the workspace) for Gradle's builds of the core for this computer. */
+internal const val HOST_TARGET_DIR = "target/host"
+
+/**
+ * File name of the shared library cargo builds for this computer from a crate whose library is
+ * named [name]: `estuary_core.dll`, `libestuary_core.so` or `libestuary_core.dylib`.
+ */
+fun hostLibraryFileName(name: String): String {
+    val os = System.getProperty("os.name").orEmpty()
+    return when {
+        os.startsWith("Windows") -> "$name.dll"
+        os.startsWith("Mac") -> "lib$name.dylib"
+        else -> "lib$name.so"
+    }
+}
+
 /**
  * Files that affect the Rust build, for Gradle's up-to-date checks. Cargo does its own fine-grained
  * incremental tracking; this only lets Gradle skip invoking cargo when nothing changed.
@@ -89,13 +108,16 @@ fun Project.rustWorkspaceSources(): FileTree = fileTree(rustWorkspaceDir()) {
  * Runs cargo with its own directory first on PATH, so cargo subcommands (`cargo ndk`) and the
  * rustup proxies (`rustc`) resolve even when the Gradle daemon was started without them on PATH.
  */
-internal fun ExecSpec.useCargo(cargo: String, workspace: File) {
+internal fun ExecSpec.useCargo(
+    cargo: String,
+    workspace: File,
+    targetDir: String = ANDROID_TARGET_DIR,
+) {
     val cargoFile = File(cargo)
-    // Gradle's builds get a target directory of their own: cargo locks its target directory for
+    // Gradle's builds get target directories of their own: cargo locks a target directory for
     // one build at a time, so `cargo check` / `clippy` / `test` by hand never wait for an APK
-    // build (or the other way round). They build for different targets anyway, so little is
-    // compiled twice.
-    environment("CARGO_TARGET_DIR", workspace.resolve("target/android").absolutePath)
+    // build (or the other way round), and Gradle's Android and host builds run side by side.
+    environment("CARGO_TARGET_DIR", workspace.resolve(targetDir).absolutePath)
     if (cargoFile.isAbsolute && !cargoFile.isFile) {
         throw GradleException(
             "cargo not found at $cargo. Install Rust with rustup, or set estuary.cargo in " +

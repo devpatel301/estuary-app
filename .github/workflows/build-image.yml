@@ -1,5 +1,5 @@
 # Builds the CI image (ci/Dockerfile) and pushes it to GitHub's container registry as
-# ghcr.io/estuary-chat/android/estuary-build:<tag>. Run it by hand (Actions › Build CI
+# ghcr.io/estuary-chat/app/estuary-build:<tag>. Run it by hand (Actions › Build CI
 # image › Run workflow) when rust-toolchain.toml, the NDK, the Gradle wrapper or many dependencies
 # change; the release workflow says when the image no longer matches. Then put the new tag in
 # release.yml's BUILD_IMAGE and commit that. ci/build-image.sh does the same from your machine.

@@ -144,7 +144,7 @@ class AppLock(context: Context, private val prefs: AppPrefsStore) : DefaultLifec
  * [AppLock]. Create one per activity in `onCreate`: the prompt's result then reaches the new
  * activity after it is recreated (e.g. rotated) mid-prompt.
  */
-class LockPrompt(private val activity: FragmentActivity, private val lock: AppLock) {
+class LockPrompt(private val activity: FragmentActivity, private val lock: AppLock) : UserCheck {
 
     private val _error = MutableStateFlow<String?>(null)
 
@@ -207,6 +207,10 @@ class LockPrompt(private val activity: FragmentActivity, private val lock: AppLo
 
     /** Whether the phone has a screen lock, which [authenticateFor] needs. */
     fun canAuthenticate(): Boolean = lock.isDeviceSecure()
+
+    override fun canCheck(): Boolean = canAuthenticate()
+
+    override fun check(title: String, onSuccess: () -> Unit) = authenticateFor(title, onSuccess)
 
     /**
      * Asks for fingerprint, face or the screen lock with [title] (e.g. to open locked chats) and

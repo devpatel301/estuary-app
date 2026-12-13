@@ -38,14 +38,6 @@ object Transcriber {
     private val done = MutableStateFlow<Map<String, Transcript>>(emptyMap())
     val transcripts: StateFlow<Map<String, Transcript>> = done.asStateFlow()
 
-    sealed interface Transcript {
-        data object Working : Transcript
-        data class Text(val text: String) : Transcript
-        data class Failed(val reason: Reason) : Transcript
-    }
-
-    enum class Reason { Unavailable, NoSpeech, Language, Other }
-
     /** The phone can transcribe on the device. */
     fun available(context: Context): Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -56,11 +48,11 @@ object Transcriber {
         if (done.value[key] is Transcript.Working) return
         done.value = done.value + (key to Transcript.Working)
         val result = if (!available(context) || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            Transcript.Failed(Reason.Unavailable)
+            Transcript.Failed(TranscriptFailure.Unavailable)
         } else {
             val pcm = withContext(Dispatchers.IO) { runCatching { decode(file, context.cacheDir) }.getOrNull() }
             if (pcm == null) {
-                Transcript.Failed(Reason.Other)
+                Transcript.Failed(TranscriptFailure.Other)
             } else {
                 try {
                     withContext(Dispatchers.Main) { recognize(context, pcm) }
@@ -107,10 +99,10 @@ object Transcriber {
                     when {
                         parts.isNotEmpty() -> text(parts)
                         error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
-                            Transcript.Failed(Reason.NoSpeech)
+                            Transcript.Failed(TranscriptFailure.NoSpeech)
                         error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
-                            error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> Transcript.Failed(Reason.Language)
-                        else -> Transcript.Failed(Reason.Other)
+                            error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> Transcript.Failed(TranscriptFailure.Language)
+                        else -> Transcript.Failed(TranscriptFailure.Other)
                     },
                 )
             })
@@ -131,7 +123,7 @@ object Transcriber {
         }
 
     private fun text(parts: List<String>): Transcript =
-        if (parts.isEmpty()) Transcript.Failed(Reason.NoSpeech) else Transcript.Text(parts.joinToString(" "))
+        if (parts.isEmpty()) Transcript.Failed(TranscriptFailure.NoSpeech) else Transcript.Text(parts.joinToString(" "))
 
     /**
      * [file] (a voice note: Opus, AAC, …) decoded to 16 kHz mono 16-bit PCM, in a file under

@@ -79,7 +79,7 @@ private class AppUriHandler(
     /** In the main screen, where its questions (account, joining a group) are asked. */
     private fun openInEstuary(app: EstuaryApplication, uri: android.net.Uri) {
         if (context.findActivity() is MainActivity) {
-            DeepLinks.handle(app, uri)
+            DeepLinks.handle(app, uri.toString())
         } else {
             // A bubble: the main screen opens with the link.
             context.startActivity(

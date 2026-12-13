@@ -1,6 +1,6 @@
 [package]
 name = "estuary-core"
-version = "0.6.0"
+version = "0.6.1"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
@@ -19,6 +19,9 @@ estuary-base.workspace = true
 estuary-matrix.workspace = true
 estuary-whatsapp.workspace = true
 futures-util.workspace = true
+ogg.workspace = true
+opus.workspace = true
+symphonia.workspace = true
 matrix-sdk.workspace = true
 matrix-sdk-ui.workspace = true
 rusqlite.workspace = true
@@ -31,6 +34,17 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 uniffi.workspace = true
 zeroize.workspace = true
+
+# libopus checks the CPU on Windows on ARM by running 32-bit ARM instructions and catching the
+# fault (SEH); in the desktop app's JVM that fault reaches the JVM's crash handler first and ends
+# the app. 64-bit ARM always has NEON, so the check is turned off there (x86 keeps its SSE/AVX
+# check; Android checks without faults).
+[target.'cfg(all(windows, target_arch = "aarch64"))'.dependencies]
+opusic-sys = { workspace = true, features = ["no-runtime-feature-detection"] }
+
+# Calls' media on the desktop (Android has the LiveKit Android SDK; the web, the browser's WebRTC).
+[target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
+estuary-desktop-calls.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni.workspace = true

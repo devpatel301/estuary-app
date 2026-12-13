@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wa_link_open_browser">Open in the browser</string>
+    <string name="wa_invite_title">Group invite</string>
+    <plurals name="wa_invite_kind_members">
+        <item quantity="one">%1$s · %2$d member</item>
+        <item quantity="other">%1$s · %2$d members</item>
+    </plurals>
+    <string name="wa_invite_approval">An admin has to approve you before you can see the group.</string>
+    <!-- WhatsApp links opened in Estuary (links/DeepLinks.kt, ui/links/WhatsAppLinkSheets.kt). -->
+    <string name="wa_link_pick_account">Open with which WhatsApp?</string>
+    <string name="link_pick_matrix_account">Open with which Matrix account?</string>
+    <string name="wa_invite_group">WhatsApp group</string>
+    <string name="wa_invite_community">WhatsApp community</string>
+    <string name="wa_invite_join">Join group</string>
+    <string name="wa_invite_ask">Ask to join</string>
+    <string name="wa_invite_open">Open group</string>
+    <string name="link_no_matrix_account">Add a Matrix account to open Matrix links</string>
+    <string name="link_no_whatsapp_account">Link WhatsApp to open WhatsApp links</string>
+    <string name="link_no_browser">No browser app to open the link</string>
+</resources>

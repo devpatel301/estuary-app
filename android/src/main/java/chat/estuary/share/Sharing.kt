@@ -1,5 +1,6 @@
 package chat.estuary.share
 
+import chat.estuary.notifications.from
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
@@ -7,12 +8,6 @@ import android.net.Uri
 import androidx.core.content.IntentCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import chat.estuary.notifications.ChatTarget
-
-/**
- * What another app shared with Estuary: text, files or both, and the chat it was shared to when
- * picked from Direct Share (a conversation shortcut) instead of the app.
- */
-data class SharePayload(val text: String?, val uris: List<Uri>, val target: ChatTarget?)
 
 /** Shortcut category of chats offered in other apps' share sheets (see `res/xml/shortcuts.xml`). */
 const val SHARE_TARGET_CATEGORY = "chat.estuary.category.SHARE_TARGET"
@@ -41,7 +36,7 @@ fun sharePayloadFrom(context: Context, intent: Intent?): SharePayload? {
             .firstOrNull { it.id == id }
             ?.let { ChatTarget.from(it.intent) }
     }
-    return SharePayload(text, uris, target)
+    return SharePayload(text, uris.map(Uri::toString), target)
 }
 
 /**
