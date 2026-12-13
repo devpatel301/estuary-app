@@ -181,8 +181,15 @@ jobs:
           if (-not $cert) { Write-Error 'The .pfx holds no certificate with its private key'; exit 1 }
           "ESTUARY_SIGN_CERT=$($cert.Thumbprint)" >> $env:GITHUB_ENV
 
-      # Rust comes from rustup on the runner, at the version rust/rust-toolchain.toml pins. The
-      # desktop build doesn't need an Android SDK (the Windows arm64 runner has none).
+      # Rust comes from rustup on the runner, at the version rust/rust-toolchain.toml pins,
+      # installed before Gradle starts: its two Rust builds (the dev core the bindings are read
+      # from, and the release core) would otherwise have rustup install it twice at once, and the
+      # second install fails.
+      - name: Rust toolchain
+        working-directory: rust
+        run: cargo --version
+
+      # The desktop build doesn't need an Android SDK (the Windows arm64 runner has none).
       - name: Build the installers
         env:
           TASKS: ${{ matrix.tasks }}

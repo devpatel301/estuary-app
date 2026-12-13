@@ -44,7 +44,7 @@ camerax = "1.7.0"
 zxing = "3.5.4"
 # Images, and animated GIF/WebP (coil-gif) (Apache-2.0). 3.3.x is the last line built with
 # Kotlin 2.2; later ones need 2.3+.
-coil = "3.3.0"
+coil = "3.6.3"
 # Animated (Lottie) WhatsApp stickers (Apache-2.0).
 lottie = "6.7.1"
 # Video and voice note playback, the playback service (Apache-2.0).

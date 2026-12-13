@@ -33,7 +33,7 @@ val hostArch = when (System.getProperty("os.arch").orEmpty().lowercase()) {
 }
 
 // Build-time tools (the icon renderer), kept out of the app.
-val tools: SourceSet by sourceSets.creating
+val tools: SourceSet = sourceSets.create("tools")
 
 dependencies {
     implementation(project(":shared"))

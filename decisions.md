@@ -193,7 +193,7 @@ so Play's builds and the APK can update each other. Estuary has no update checks
 - the APK or the app bundle isn't signed with the release certificate;
 - Android couldn't load one of the APK's classes (`ci/check-apk.py`): a class whose superclass or
   interface is package-private in another package, which R8 can produce (0.3.0 crashed at start
-  because of one; `android/proguard-rules.pro` keeps Kotlin's packages whole since).
+  because of one; `android/src/main/keepRules/app.keep` keeps Kotlin's packages whole since).
 
 **The build image.** The build runs in `ghcr.io/estuary-chat/app/estuary-build:<date>`
 (`ci/Dockerfile`; `BUILD_IMAGE` in `release.yml` names the tag; images made before the repository
@@ -1209,7 +1209,7 @@ Android (exact versions in `gradle/libs.versions.toml`):
 | CameraX (camera2, lifecycle, view), for the QR scanner | 1.7.0 | Apache-2.0 |
 | ZXing core (QR decoding) | 3.5.4 | Apache-2.0 |
 | emoji lists of AndroidX emoji2-emojipicker 1.7.0 (bundled as data in `shared/…/composeResources/files/emoji`, the library itself not used) | 1.7.0 | Apache-2.0 |
-| Coil (images; 3.3.x is the last line built with Kotlin 2.2) | 3.3.0 | Apache-2.0 |
+| Coil (images; 3.6.x is built on Skiko 0.150, as Compose Multiplatform 1.12; 3.7 wants 0.156) | 3.6.3 | Apache-2.0 |
 | media3 (exoplayer, ui, session, transformer, effect) | 1.11.1 | Apache-2.0 |
 | firebase-messaging (Matrix push) | 26.0.3 | Apache-2.0 |
 | └ Google Play services client libraries | | Android SDK License |
@@ -1250,8 +1250,10 @@ Assets:
 The font lives in `assets/` rather than `res/font/`: Compose only applies a variable font's weight
 reliably to asset fonts on recent Android versions.
 
-material-color-utilities is still on 4.0.x and Coil on 3.3.x, the last lines built for Kotlin 2.2;
-the app is on Kotlin 2.4 now, so they can move up (not done yet).
+material-color-utilities is still on 4.0.x, the last line built for Kotlin 2.2; the app is on
+Kotlin 2.4 now, so it can move up (not done yet). Coil moved to 3.6.3 for the desktop: 3.3 was
+built on Skiko 0.9, which Compose Multiplatform 1.12's Skiko 0.150 replaces (its compatibility
+check warned).
 
 Compose BOM 2026.11.x (Compose 1.13) needs compileSdk 37.1; install SDK Platform 37.1 before
 bumping it.

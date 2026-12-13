@@ -11,5 +11,5 @@
 
 # --- rustls-platform-verifier ------------------------------------------------------------------
 # Called only from Rust over JNI (TLS certificate checks), so R8 sees it as dead code. Its other
-# rules (-dontobfuscate, -keepattributes) are app-wide and stay in android/proguard-rules.pro.
+# rules (-dontobfuscate, -keepattributes) are app-wide and stay in android/src/main/keepRules/app.keep.
 -keep, includedescriptorclasses class org.rustls.platformverifier.** { *; }

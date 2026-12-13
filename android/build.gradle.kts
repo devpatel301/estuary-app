@@ -33,7 +33,7 @@ android {
         if (googleServices.exists()) {
             @Suppress("UNCHECKED_CAST")
             val json = groovy.json.JsonSlurper().parse(googleServices) as Map<String, Any?>
-            val project = json["project_info"] as Map<String, Any?>
+            val project = json["project_info"] as Map<*, *>
             @Suppress("UNCHECKED_CAST")
             val client = (json["client"] as List<Map<String, Any?>>).first {
                 val info = it["client_info"] as Map<*, *>
@@ -83,9 +83,7 @@ android {
             optimization {
                 enable = true
                 packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
-                keepRules {
-                    files.add(file("proguard-rules.pro"))
-                }
+                // The app's own rules: src/main/keepRules/app.keep.
             }
             signingConfig = signingConfigs.findByName("release")
         }

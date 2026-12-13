@@ -1,5 +1,6 @@
-# R8 rules for release builds (android/build.gradle.kts › optimization › keepRules). R8 only
-# optimizes the packages in `packageScope` there; everything else is kept as it is.
+# R8 rules for release builds: every *.keep file in src/<variant>/keepRules is one (AGP 9.3+). R8
+# only optimizes the packages in `packageScope` (android/build.gradle.kts › optimization);
+# everything else is kept as it is.
 
 # Kotlin's standard library builds some classes (kotlin.text.StringsKt, CollectionsKt, …) as a
 # chain of classes extending each other, some of them package-private. R8 moved parts of such a
