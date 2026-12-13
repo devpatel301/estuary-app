@@ -8,7 +8,7 @@
 /// participants' keys; ours is "").
 pub(crate) const PEER: &str = "peer";
 
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[cfg(desktop_calls)]
 mod desktop {
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
@@ -194,15 +194,15 @@ mod desktop {
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[cfg(desktop_calls)]
 pub(crate) use desktop::Video;
 
 /// The app does the video here: nothing to do.
-#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+#[cfg(not(desktop_calls))]
 #[derive(Clone, Default)]
 pub(crate) struct Video;
 
-#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+#[cfg(not(desktop_calls))]
 #[allow(clippy::unused_self)]
 impl Video {
     pub(crate) fn start(

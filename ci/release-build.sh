@@ -44,8 +44,14 @@ keyAlias=$KEY_ALIAS
 keyPassword=$KEY_PASSWORD
 EOF
 
-# The image's Gradle (the wrapper's version), so nothing is downloaded for it.
-gradle :android:assembleRelease :android:bundleRelease --no-daemon --console=plain
+# The image's Gradle (the wrapper's version), so nothing is downloaded for it. One Rust build at a
+# time (the runner has 16 GB, which two at once can run out of): the core for this computer that
+# the bindings are read from, without the desktop's call media (the same bindings; this image
+# can't build LiveKit's WebRTC), then the Android core with fat LTO, then the app.
+build() { gradle --no-daemon --console=plain -Pestuary.hostCoreCalls=false "$@"; }
+build :bindings:uniffiBindgen
+build :android:cargoNdkBuildRelease
+build :android:assembleRelease :android:bundleRelease
 rm -f keystore.properties keys/estuary-release.jks
 
 # Check the APK is signed with the release key.

@@ -29,8 +29,10 @@
 # decisions.md for the desktop's settings (locally the same names in .env).
 #
 # The Android build runs in the CI image (ci/Dockerfile; the "Build CI image" workflow makes it),
-# which brings the toolchains and most dependencies. Both cores are built with fat LTO: expect
-# 30–60 minutes.
+# which brings the toolchains and most dependencies. Both jobs build their cores one after the
+# other (the bindings' quick one, then the release core with fat LTO): a runner has 16 GB, which
+# two Rust builds at once can run out of. Expect 30–60 minutes for Android, up to about 1.5 hours
+# for the desktop.
 
 name: Release
 
@@ -153,11 +155,26 @@ jobs:
           java-version: '25'
 
       # rpmbuild for the RPM (the DEB needs only what the runner has), ALSA's headers for the
-      # core's call audio (cpal), libclang for the camera's V4L2 bindings (bindgen), and clang and
-      # GLib's headers for LiveKit's WebRTC (its libc++ needs clang).
+      # core's call audio (cpal), libclang for the camera's V4L2 bindings (bindgen), GLib's headers
+      # for LiveKit's WebRTC, and clang 21 for it: it's built with Chromium's libc++, which wants
+      # clang 21 or later (Ubuntu 24.04 has 18). That clang comes from LLVM's own packages
+      # (apt.llvm.org), whose signing key is checked against its fingerprint.
       - name: Linux packaging tools
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install --yes rpm libasound2-dev pkg-config libclang-dev clang libglib2.0-dev
+        env:
+          LLVM_KEY: 6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
+        run: |
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o "$RUNNER_TEMP/llvm.asc"
+          fingerprint="$(gpg --show-keys --with-colons "$RUNNER_TEMP/llvm.asc" | awk -F: '/^fpr/ { print $10; exit }')"
+          [ "$fingerprint" = "$LLVM_KEY" ] || { echo "::error::LLVM's apt key isn't the expected one: $fingerprint"; exit 1; }
+          gpg --dearmor < "$RUNNER_TEMP/llvm.asc" | sudo tee /usr/share/keyrings/llvm.gpg > /dev/null
+          codename="$(. /etc/os-release && echo "$VERSION_CODENAME")"
+          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/$codename/ llvm-toolchain-$codename-21 main" \
+            | sudo tee /etc/apt/sources.list.d/llvm-21.list
+          sudo apt-get update
+          sudo apt-get install --yes rpm libasound2-dev pkg-config libclang-dev clang-21 libglib2.0-dev
+          clang++-21 --version
+          echo "CXX=clang++-21" >> "$GITHUB_ENV"
 
       # The code-signing certificate into the runner's certificate store, where signtool finds it
       # by its thumbprint (ESTUARY_SIGN_CERT); the .pfx file is deleted at once.
@@ -182,14 +199,16 @@ jobs:
           "ESTUARY_SIGN_CERT=$($cert.Thumbprint)" >> $env:GITHUB_ENV
 
       # Rust comes from rustup on the runner, at the version rust/rust-toolchain.toml pins,
-      # installed before Gradle starts: its two Rust builds (the dev core the bindings are read
-      # from, and the release core) would otherwise have rustup install it twice at once, and the
-      # second install fails.
+      # installed here before any build: two cargo runs that both find it missing install it at
+      # once, and the second install fails.
       - name: Rust toolchain
         working-directory: rust
         run: cargo --version
 
       # The desktop build doesn't need an Android SDK (the Windows arm64 runner has none).
+      # One Rust build at a time (the runners have 16 GB): the core the bindings are read from
+      # (without the desktop's call media: the same bindings, in a fraction of the time), the
+      # release core the installers carry, then the app and its installers.
       - name: Build the installers
         env:
           TASKS: ${{ matrix.tasks }}
@@ -198,7 +217,11 @@ jobs:
           ESTUARY_MSIX_PUBLISHER_NAME: ${{ vars.ESTUARY_MSIX_PUBLISHER_NAME }}
           ESTUARY_SIGN_TIMESTAMP_URL: ${{ vars.ESTUARY_SIGN_TIMESTAMP_URL }}
         # Through bash: gradlew may lack its executable bit (committed from Windows).
-        run: bash ./gradlew --no-daemon $TASKS -Pestuary.desktopCore=release
+        run: |
+          build() { bash ./gradlew --no-daemon -Pestuary.desktopCore=release -Pestuary.hostCoreCalls=false "$@"; }
+          build :bindings:uniffiBindgen
+          build :bindings:cargoHostReleaseBuild
+          build $TASKS
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

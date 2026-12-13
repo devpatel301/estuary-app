@@ -44,7 +44,15 @@ opusic-sys = { workspace = true, features = ["no-runtime-feature-detection"] }
 
 # Calls' media on the desktop (Android has the LiveKit Android SDK; the web, the browser's WebRTC).
 [target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
-estuary-desktop-calls.workspace = true
+estuary-desktop-calls = { workspace = true, optional = true }
+
+[features]
+default = ["desktop-calls"]
+# The desktop's call media (above; the code's `desktop_calls` cfg, see build.rs). Without it a
+# desktop core can't make calls, but builds without LiveKit and what it needs (clang 21, ALSA,
+# GLib, V4L) and in much less time. The API, and so the bindings read from it, is the same:
+# release builds read the bindings from such a core (-Pestuary.hostCoreCalls=false).
+desktop-calls = ["dep:estuary-desktop-calls"]
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni.workspace = true

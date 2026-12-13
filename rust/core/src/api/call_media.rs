@@ -44,7 +44,7 @@ pub struct ScreenShareSource {
 /// system).
 #[uniffi::export]
 pub fn screen_share_sources() -> Vec<ScreenShareSource> {
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    #[cfg(desktop_calls)]
     {
         estuary_desktop_calls::ScreenCapture::sources()
             .into_iter()
@@ -55,7 +55,7 @@ pub fn screen_share_sources() -> Vec<ScreenShareSource> {
             })
             .collect()
     }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    #[cfg(not(desktop_calls))]
     {
         Vec::new()
     }
@@ -71,11 +71,11 @@ pub struct CallAudioOutput {
 /// How many cameras this computer has (desktop; 0 on Android, whose app looks itself).
 #[uniffi::export]
 pub fn camera_count() -> u32 {
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    #[cfg(desktop_calls)]
     {
         u32::try_from(estuary_desktop_calls::CameraCapture::count()).unwrap_or(u32::MAX)
     }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    #[cfg(not(desktop_calls))]
     {
         0
     }
@@ -102,7 +102,7 @@ pub trait CallMediaListener: Send + Sync {
 /// A call's media, connected by the core ([`MatrixCall::connect_media`]).
 #[derive(uniffi::Object)]
 pub struct CallMedia {
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    #[cfg(desktop_calls)]
     inner: Arc<estuary_desktop_calls::MatrixMedia>,
 }
 
@@ -119,7 +119,7 @@ impl MatrixCall {
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[cfg(desktop_calls)]
 async fn connect(
     connection: super::types::CallConnection,
     listener: Arc<dyn CallMediaListener>,
@@ -164,7 +164,7 @@ async fn connect(
     }))
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+#[cfg(not(desktop_calls))]
 async fn connect(
     _connection: super::types::CallConnection,
     _listener: Arc<dyn CallMediaListener>,
@@ -178,37 +178,37 @@ async fn connect(
 impl CallMedia {
     /// Another device's media key (from `MatrixCallListener::on_key`).
     pub fn set_key(&self, participant_id: String, index: u32, key: Vec<u8>) {
-        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        #[cfg(desktop_calls)]
         {
             // Called from the app's threads: LiveKit expects to be inside the core's runtime.
             let _runtime = runtime::handle().enter();
             self.inner.set_key(&participant_id, index, key);
         }
-        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        #[cfg(not(desktop_calls))]
         let _ = (participant_id, index, key);
     }
 
     /// Turns this device's microphone on or off.
     pub fn set_microphone(&self, on: bool) {
-        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        #[cfg(desktop_calls)]
         {
             // Muting tells the media server, from a task on the runtime.
             let _runtime = runtime::handle().enter();
             self.inner.set_microphone(on);
         }
-        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        #[cfg(not(desktop_calls))]
         let _ = on;
     }
 
     /// Turns this device's camera on (sent as its camera, seen with `video_frame("")`) or off.
     pub async fn set_camera(self: Arc<Self>, on: bool) -> Result<(), CoreError> {
-        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        #[cfg(desktop_calls)]
         {
             let media = self.inner.clone();
             runtime::run(async move { media.set_camera(on).await.map_err(CoreError::unsupported) })
                 .await
         }
-        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        #[cfg(not(desktop_calls))]
         {
             let _ = on;
             Err(CoreError::unsupported(
@@ -219,13 +219,13 @@ impl CallMedia {
 
     /// Switches to the next camera while ours is on (with several).
     pub async fn flip_camera(self: Arc<Self>) -> Result<(), CoreError> {
-        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        #[cfg(desktop_calls)]
         {
             let media = self.inner.clone();
             runtime::run(async move { media.flip_camera().await.map_err(CoreError::unsupported) })
                 .await
         }
-        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        #[cfg(not(desktop_calls))]
         {
             Err(CoreError::unsupported(
                 "the app plays call media itself here",
@@ -235,7 +235,7 @@ impl CallMedia {
 
     /// The sound outputs the call can play on.
     pub fn audio_outputs(&self) -> Vec<CallAudioOutput> {
-        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        #[cfg(desktop_calls)]
         {
             self.inner
                 .audio_outputs()
@@ -246,7 +246,7 @@ impl CallMedia {
                 })
                 .collect()
         }
-        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        #[cfg(not(desktop_calls))]
         {
             Vec::new()
         }
@@ -254,14 +254,14 @@ impl CallMedia {
 
     /// Plays the call on output `id` (from [`Self::audio_outputs`]).
     pub fn set_audio_output(&self, id: String) -> Result<(), CoreError> {
-        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        #[cfg(desktop_calls)]
         {
             let _runtime = runtime::handle().enter();
             self.inner
                 .set_audio_output(&id)
                 .map_err(CoreError::unsupported)
         }
-        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        #[cfg(not(desktop_calls))]
         {
             let _ = id;
             Err(CoreError::unsupported(
@@ -275,7 +275,7 @@ impl CallMedia {
         self: Arc<Self>,
         source: Option<ScreenShareSource>,
     ) -> Result<(), CoreError> {
-        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        #[cfg(desktop_calls)]
         {
             let media = self.inner.clone();
             let source = source.map(|s| estuary_desktop_calls::ShareSource {
@@ -291,7 +291,7 @@ impl CallMedia {
             })
             .await
         }
-        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        #[cfg(not(desktop_calls))]
         {
             let _ = source;
             Err(CoreError::unsupported(
@@ -310,7 +310,7 @@ impl CallMedia {
         max_width: u32,
         max_height: u32,
     ) -> Option<CallVideoFrame> {
-        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        #[cfg(desktop_calls)]
         {
             self.inner
                 .picture(&participant_id, after, max_width, max_height)
@@ -321,7 +321,7 @@ impl CallMedia {
                     rgba: p.rgba,
                 })
         }
-        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        #[cfg(not(desktop_calls))]
         {
             let _ = (participant_id, after, max_width, max_height);
             None
@@ -331,7 +331,7 @@ impl CallMedia {
     /// Ends the media (leave the call itself with [`MatrixCall::leave`]). Not `close`: the
     /// bindings give every object a `close` that frees it.
     pub async fn disconnect(self: Arc<Self>) {
-        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        #[cfg(desktop_calls)]
         {
             let media = self.clone();
             let _ = runtime::run(async move {

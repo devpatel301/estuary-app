@@ -27,6 +27,11 @@ val hostLibrary = hostLibraryFileName("estuary_core")
 
 // The core for this computer, in the dev profile: what the bindings are read from, and what the
 // desktop tests load. Its own target directory, so it runs alongside the Android build.
+// -Pestuary.hostCoreCalls=false builds it without the desktop's call media (the core's
+// desktop-calls feature): the same API, so the same bindings, without LiveKit's build and what it
+// needs (clang 21, ALSA, GLib, V4L). The release builds (CI) read the bindings from that; a
+// desktop app run on that core can't make calls.
+val hostCoreCalls = providers.gradleProperty("estuary.hostCoreCalls").map { it != "false" }.orElse(true)
 val cargoHostBuild = tasks.register<CargoHostBuildTask>("cargoHostBuild") {
     group = "rust"
     description = "Builds the Rust core for this computer."
@@ -36,6 +41,7 @@ val cargoHostBuild = tasks.register<CargoHostBuildTask>("cargoHostBuild") {
     cargoPackage.set("estuary-core")
     cargoProfile.set("dev")
     locked.set(true)
+    defaultFeatures.set(hostCoreCalls)
     libraryFileName.set(hostLibrary)
     outputDir.set(layout.buildDirectory.dir("rust/host"))
 }

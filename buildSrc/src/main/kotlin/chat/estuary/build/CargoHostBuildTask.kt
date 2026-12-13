@@ -50,6 +50,14 @@ abstract class CargoHostBuildTask @Inject constructor(
     @get:Input
     abstract val locked: Property<Boolean>
 
+    /** The package's default features; false passes `--no-default-features`. */
+    @get:Input
+    abstract val defaultFeatures: Property<Boolean>
+
+    init {
+        defaultFeatures.convention(true)
+    }
+
     /** The shared library cargo writes, e.g. `estuary_core.dll`. */
     @get:Input
     abstract val libraryFileName: Property<String>
@@ -65,6 +73,7 @@ abstract class CargoHostBuildTask @Inject constructor(
             workingDir = workspace
             args("build", "--package", cargoPackage.get(), "--lib", "--profile", cargoProfile.get())
             if (locked.get()) args("--locked")
+            if (!defaultFeatures.get()) args("--no-default-features")
         }
 
         // Cargo names the dev profile's directory `debug`; every other profile's after itself.

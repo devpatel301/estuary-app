@@ -234,7 +234,11 @@ this computer's. Being separate, the two run side by side. The task classes live
    `cargo ndk -t <abi>… -P <minSdk> -o <dir> build -p estuary-core --profile <dev|release>`
    and registers `<dir>` as a generated `jniLibs` source.
 2. **`:bindings:cargoHostBuild`** builds the core for this computer (dev profile, `--locked`):
-   `estuary_core.dll` / `libestuary_core.so` / `libestuary_core.dylib`.
+   `estuary_core.dll` / `libestuary_core.so` / `libestuary_core.dylib`. With
+   `-Pestuary.hostCoreCalls=false` it leaves out the desktop's call media (the core's
+   `desktop-calls` feature, on by default; the code checks the `desktop_calls` cfg that
+   `rust/core/build.rs` sets): the API is the same, so the bindings are too (checked byte for
+   byte), without LiveKit's build or what it needs. The release builds read the bindings from that.
 3. **`:bindings:uniffiBindgen`** runs the workspace's own `uniffi-bindgen` in library mode against
    that library, and the generated `estuary_core.kt` becomes `:bindings`' common code, for Android
    and the desktop alike. The core's API is the same on every platform (nothing exported depends on
@@ -309,6 +313,7 @@ samples (`rust/core/src/api/audio.rs`):
 | `estuary.cargo=/path/to/cargo` | Use this cargo. By default the build looks in `$CARGO_HOME/bin`, then `~/.cargo/bin`, then `PATH` |
 | `-Pestuary.rustProfile=dev` | Release builds only: build the Rust core with this Cargo profile instead of `release`. `dev` reuses the debug build's core, so a local release APK (to check R8 and other release-only behaviour) takes minutes instead of a fat-LTO build. Never for APKs that ship: CI always builds `release` |
 | `-Pestuary.desktopCore=release` | Desktop installers: bundle the core built in the `release` profile (`:bindings:cargoHostReleaseBuild`, fat LTO, slow) instead of the dev one. Installers that ship always use it |
+| `-Pestuary.hostCoreCalls=false` | Build the dev core for this computer (`:bindings:cargoHostBuild`) without the desktop's call media: quicker, and it needs none of LiveKit's tools, but a desktop app run on it can't make calls. For builds that only read the bindings from it: CI's Android and desktop releases |
 
 By default only `arm64-v8a` is built (every current phone); add `armeabi-v7a` (32-bit phones) or
 `x86_64` (emulators) to `RUST_ANDROID_ABIS` if needed. When Android Studio deploys to a device, it
@@ -331,8 +336,11 @@ administrator); its upgrade UUID in `desktop/build.gradle.kts` must never change
 build machine's: x64 installers come from an x64 machine. DMG waits for a decision on macOS.
 Building on Linux needs ALSA's headers (`libasound2-dev`, for the core's call audio),
 `pkg-config`, CMake, libclang (`libclang-dev`: the camera's V4L2 bindings are generated with
-bindgen), clang and GLib's headers (`clang`, `libglib2.0-dev`: LiveKit's WebRTC is built against
-Chromium's own libc++, which only clang compiles correctly against); the first build of the core
+bindgen), clang 21 or later and GLib's headers (`libglib2.0-dev`: LiveKit's WebRTC is built
+against Chromium's own libc++, which only clang compiles correctly against, and which states
+clang 21 as its floor; webrtc-sys takes `CXX` or else `clang++`). Ubuntu 24.04 has clang 18, so
+CI adds LLVM's own packages (apt.llvm.org, `clang-21`, their key checked by fingerprint) and
+sets `CXX=clang++-21`; Ubuntu 26.04 has 21. The first build of the core
 downloads LiveKit's prebuilt WebRTC (about 110 MB). The Linux core links GLib, GObject and GIO
 itself (`crates/desktop-calls/build.rs`): webrtc-sys compiles WebRTC's screen capture (the desktop
 portal, over GLib's D-Bus) against GLib's headers but leaves the linking to whatever loaded GLib
@@ -345,7 +353,9 @@ release core, next to the Android release, from a version tag (pushed, or chosen
 release environment gives its secrets only to tags matching v*). The MSI, EXE, DEB, RPM and
 AppImage files go into the GitHub release; the MSIX (Store identity) stays in the run's
 `desktop-windows-*` artifacts for the Microsoft Store. A failed desktop build doesn't hold back
-the Android release. The desktop's
+the Android release. Each job runs one Rust build at a time (the runners have 16 GB; the first
+Android run, with two at once, was killed): the bindings' core (`-Pestuary.hostCoreCalls=false`),
+then the release core, then the rest. The desktop's
 open-source notices are `desktop/src/main/resources/licenses.json` (`python tools/gen_licenses.py
 desktop`: the core's crates for the desktop targets, the JVM libraries the installers carry and the
 Java runtime). Still to do: the store key on macOS (the Keychain; until then the app doesn't start

@@ -4,7 +4,7 @@
 //! Android's app records and plays the sound itself, so there [`Sound::start`] says it isn't done
 //! here and the rest does nothing.
 
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[cfg(desktop_calls)]
 mod desktop {
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
@@ -133,15 +133,15 @@ mod desktop {
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[cfg(desktop_calls)]
 pub(crate) use desktop::Sound;
 
 /// The app plays and records the sound here: nothing to do.
-#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+#[cfg(not(desktop_calls))]
 #[derive(Clone, Default)]
 pub(crate) struct Sound;
 
-#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+#[cfg(not(desktop_calls))]
 impl Sound {
     pub(crate) fn start(
         &self,

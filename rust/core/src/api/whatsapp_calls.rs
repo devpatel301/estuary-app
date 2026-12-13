@@ -386,7 +386,7 @@ impl WhatsAppCall {
 
     /// The desktop: the sound outputs the call can play on.
     pub fn audio_outputs(&self) -> Vec<CallAudioOutput> {
-        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        #[cfg(desktop_calls)]
         {
             estuary_desktop_calls::DeviceAudio::outputs()
                 .into_iter()
@@ -396,7 +396,7 @@ impl WhatsAppCall {
                 })
                 .collect()
         }
-        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        #[cfg(not(desktop_calls))]
         {
             Vec::new()
         }
