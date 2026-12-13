@@ -1,4 +1,4 @@
-"""Writes app/src/main/assets/licenses.json: the open-source libraries in the app and their
+"""Writes android/src/main/assets/licenses.json: the open-source libraries in the app and their
 licence texts, for the Open-source licences screen. Run it before a release (from the repository
 root, with cargo on PATH): python tools/gen_licenses.py
 
@@ -14,7 +14,7 @@ import re
 import subprocess
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT = os.path.join(ROOT, 'app', 'src', 'main', 'assets', 'licenses.json')
+OUT = os.path.join(ROOT, 'android', 'src', 'main', 'assets', 'licenses.json')
 LICENSE_FILE = re.compile(r'^(licen[cs]e|copying|notice|copyright)', re.I)
 
 # (name, licence, url, texts): texts are 'apache', ('mit', copyright holders),
@@ -129,7 +129,9 @@ THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE."""
 def cargo_metadata():
     out = subprocess.run(
         ['cargo', 'metadata', '--format-version', '1', '--filter-platform', 'aarch64-linux-android',
-         '--manifest-path', os.path.join(ROOT, 'core', 'Cargo.toml')],
+         '--manifest-path', os.path.join(ROOT, 'rust', 'core', 'Cargo.toml')],
+        # In the workspace, so rustup uses the toolchain rust/rust-toolchain.toml pins.
+        cwd=os.path.join(ROOT, 'rust'),
         check=True, capture_output=True, text=True, encoding='utf-8',
     ).stdout
     return json.loads(out)

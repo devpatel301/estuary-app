@@ -15,7 +15,7 @@ import org.gradle.api.provider.ValueSourceParameters
  */
 fun Project.cargoLockedVersion(crate: String): Provider<String> =
     providers.of(CargoLockVersion::class.java) {
-        parameters.lockFile.set(rootProject.layout.projectDirectory.file("Cargo.lock"))
+        parameters.lockFile.set(rootProject.layout.projectDirectory.file("rust/Cargo.lock"))
         parameters.crate.set(crate)
     }
 

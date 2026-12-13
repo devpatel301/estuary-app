@@ -1,11 +1,5 @@
-import chat.estuary.build.CargoNdkBuildTask
 import chat.estuary.build.RUST_ANDROID_ABIS
-import chat.estuary.build.UniffiBindgenTask
 import chat.estuary.build.WhatsNewAssetTask
-import chat.estuary.build.cargoExecutable
-import chat.estuary.build.cargoLockedVersion
-import chat.estuary.build.rustAbis
-import chat.estuary.build.rustWorkspaceSources
 import java.util.Properties
 
 plugins {
@@ -28,7 +22,7 @@ android {
 
     defaultConfig {
         applicationId = "chat.estuary"
-        // Firebase (Matrix push): its settings from app/google-services.json, the strings Google's
+        // Firebase (Matrix push): its settings from android/google-services.json, the strings Google's
         // plugin would make. Without the file the app builds without Firebase push.
         val googleServices = file("google-services.json")
         if (googleServices.exists()) {
@@ -107,68 +101,11 @@ composeCompiler {
     stabilityConfigurationFiles.add(layout.projectDirectory.file("compose-stability.conf"))
 }
 
-// ---------------------------------------------------------------------------------------------
-// Rust core: for every variant, cross-compile core/ with cargo-ndk into a generated jniLibs
-// directory, then generate the Kotlin bindings from that library with UniFFI.
-// Task classes live in buildSrc/; see decisions.md for the knobs (estuary.abis, estuary.cargo).
-// ---------------------------------------------------------------------------------------------
-val rustCargo = cargoExecutable()
-val rustAbiSelection = rustAbis()
-val rustSources = rustWorkspaceSources()
-
-// rustls-platform-verifier's Kotlin half is our own copy (app/src/main/java/org/rustls/
-// platformverifier/), which must match the Rust crate exactly or TLS fails at runtime.
-run {
-    val inCargoLock = cargoLockedVersion("rustls-platform-verifier-android").get()
-    val copied = libs.versions.rustlsPlatformVerifier.get()
-    check(inCargoLock == copied) {
-        "Cargo.lock has rustls-platform-verifier-android $inCargoLock, but the Kotlin copy in " +
-            "app/src/main/java/org/rustls/platformverifier/ is from $copied. Update the copy from " +
-            "that release (keeping Estuary's changes), then rustlsPlatformVerifier in gradle/libs.versions.toml."
-    }
-}
-
-// The Rust profile of release builds. A local release build can take a quicker one
-// (-Pestuary.rustProfile=dev reuses the debug build's core) to check release-only behaviour such as
-// R8; shipped APKs (CI) always use `release`.
-val releaseRustProfile = providers.gradleProperty("estuary.rustProfile").orElse("release")
+// The Rust core comes from :bindings (bindings/build.gradle.kts), which compiles it.
 
 androidComponents {
-    val ndkDirectory = sdkComponents.ndkDirectory
-
     onVariants { variant ->
         val suffix = variant.name.replaceFirstChar { it.uppercase() }
-        val isRelease = variant.buildType == "release"
-
-        val cargoBuild = tasks.register<CargoNdkBuildTask>("cargoNdkBuild$suffix") {
-            group = "rust"
-            description = "Cross-compiles the Rust core for the ${variant.name} variant."
-            workspaceDir.set(rootDir)
-            sources.from(rustSources)
-            cargoExecutable.set(rustCargo)
-            cargoPackage.set("estuary-core")
-            if (isRelease) cargoProfile.set(releaseRustProfile) else cargoProfile.set("dev")
-            locked.set(isRelease)
-            abis.set(rustAbiSelection)
-            apiLevel.set(variant.minSdk.apiLevel)
-            ndkPath.set(ndkDirectory.map { it.asFile.absolutePath })
-        }
-        variant.sources.jniLibs?.addGeneratedSourceDirectory(
-            cargoBuild,
-            CargoNdkBuildTask::jniLibsDir,
-        )
-
-        val bindgen = tasks.register<UniffiBindgenTask>("uniffiBindgen$suffix") {
-            group = "rust"
-            description = "Generates Kotlin bindings for the Rust core (${variant.name})."
-            workspaceDir.set(rootDir)
-            sources.from(rustSources)
-            cargoExecutable.set(rustCargo)
-            locked.set(isRelease)
-            jniLibsDir.set(cargoBuild.flatMap { it.jniLibsDir })
-            libraryFileName.set("libestuary_core.so")
-        }
-        variant.sources.kotlin?.addGeneratedSourceDirectory(bindgen, UniffiBindgenTask::outputDir)
 
         // This version's release notes (changelog/<versionName>.md), shown once after updating.
         val whatsNew = tasks.register<WhatsNewAssetTask>("whatsNewAsset$suffix") {
@@ -181,6 +118,8 @@ androidComponents {
 }
 
 dependencies {
+    // The Rust core: libestuary_core.so, its Kotlin bindings (chat.estuary.core) and JNA.
+    implementation(project(":bindings"))
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.annotation)
@@ -223,8 +162,6 @@ dependencies {
     implementation(libs.androidx.media3.session)
     implementation(libs.androidx.media3.transformer)
     implementation(libs.androidx.media3.effect)
-    // The AAR variant bundles libjnidispatch.so for each Android ABI.
-    implementation(libs.jna) { artifact { type = "aar" } }
     implementation(libs.livekit.android)
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))

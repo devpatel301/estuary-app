@@ -12,7 +12,7 @@ captures/
 local.properties
 
 # Native libraries copied in by hand (the Gradle build writes them under build/)
-/app/src/main/jniLibs/
+/android/src/main/jniLibs/
 
 # Android Studio / IntelliJ (keep shared code style and run configs, drop per-user state)
 .idea/
@@ -21,7 +21,7 @@ local.properties
 # Rust / Cargo
 # ---------------------------------------------------------------------------
 # Cargo.lock is committed on purpose: this is an application, builds must be reproducible.
-/target/
+/rust/target/
 **/*.rs.bk
 *.pdb
 

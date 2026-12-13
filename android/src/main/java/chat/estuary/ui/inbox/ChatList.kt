@@ -315,9 +315,10 @@ internal fun previewText(preview: ChatPreview, isDirect: Boolean): AnnotatedStri
     val text = eventContentText(preview.content, preview.isOwn)
     if (preview.content is EventContent.State) return AnnotatedString(text)
     // "You: " / "Alice: " before the (formatted) message.
+    val senderName = preview.senderName
     val prefix = when {
         preview.isOwn -> stringResource(R.string.preview_own, "")
-        !isDirect && preview.senderName != null -> stringResource(R.string.preview_sender, preview.senderName, "")
+        !isDirect && senderName != null -> stringResource(R.string.preview_sender, senderName, "")
         else -> ""
     }
     val html = when (val body = (preview.content as? EventContent.Message)?.body) {

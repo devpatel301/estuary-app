@@ -9,7 +9,7 @@ import android.content.Context
  * calls back into the JVM and needs an application [Context]. This is the core's only plain-JNI
  * entry point; everything else goes through the UniFFI bindings.
  */
-internal object NativePlatform {
+object NativePlatform {
 
     @Volatile
     private var initialized = false

@@ -61,7 +61,7 @@ Estuary has no update checks of its own.
 | Android Studio / Android SDK | SDK Platform 37 | `local.properties` → `sdk.dir` (Studio writes it) |
 | Android NDK | **27.1.12297006** | SDK Manager → SDK Tools → NDK (Side by side). Set in `gradle/libs.versions.toml` (`ndk`) |
 | JDK | 25 | Gradle daemon toolchain (`gradle/gradle-daemon-jvm.properties`) |
-| rustup | any recent | <https://rustup.rs>. The toolchain itself is pinned by `rust-toolchain.toml` |
+| rustup | any recent | <https://rustup.rs>. The toolchain itself is pinned by `rust/rust-toolchain.toml` |
 | Rust | **1.100.0** | Installed automatically on first `cargo` run, with the Android targets |
 | cargo-ndk | **4.1.2** | `cargo install cargo-ndk --version 4.1.2 --locked` |
 
@@ -73,8 +73,8 @@ link host tools. On Windows on ARM, the NDK's x86-64 clang runs under emulation;
 From the repository root:
 
 ```sh
-./gradlew assembleDebug        # debug APK → app/build/outputs/apk/debug/
-./gradlew installDebug         # build and install on the connected device
+./gradlew :android:assembleDebug   # debug APK → android/build/outputs/apk/debug/
+./gradlew :android:installDebug    # build and install on the connected device
 ```
 
 In Android Studio, just press **Run**. The Rust core is compiled as part of the normal build.

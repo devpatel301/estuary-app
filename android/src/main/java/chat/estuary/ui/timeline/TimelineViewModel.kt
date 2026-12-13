@@ -385,12 +385,13 @@ class TimelineViewModel(
         )
         val mentions = message.mentions
         val privateReply = _state.value.privateReply
-        if (privateReply != null && privateReply.event.eventId != null) {
+        val privateReplyEventId = privateReply?.event?.eventId
+        if (privateReply != null && privateReplyEventId != null) {
             _state.update { it.copy(privateReply = null) }
             stopTyping()
             viewModelScope.launch {
                 try {
-                    opened.await().sendPrivateReplyFormatted(text, mentions, privateReply.fromChat.id, privateReply.event.eventId)
+                    opened.await().sendPrivateReplyFormatted(text, mentions, privateReply.fromChat.id, privateReplyEventId)
                 } catch (e: CoreException) {
                     _state.update { it.copy(error = e.userMessage()) }
                 }

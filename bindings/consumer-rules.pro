@@ -1,4 +1,4 @@
-# Project-specific R8 rules. AGP combines every keep rule file in src/main/keepRules.
+# R8 rules for apps that use this library (bindings/build.gradle.kts › consumerProguardFiles).
 # See https://d.android.com/r/tools/r8/keep-rules
 
 # --- Rust core bindings (UniFFI + JNA) -------------------------------------------------------
@@ -10,5 +10,6 @@
 -keep class chat.estuary.core.** { *; }
 
 # --- rustls-platform-verifier ------------------------------------------------------------------
-# Called only from Rust over JNI (TLS certificate checks), so R8 sees it as dead code.
+# Called only from Rust over JNI (TLS certificate checks), so R8 sees it as dead code. Its other
+# rules (-dontobfuscate, -keepattributes) are app-wide and stay in android/proguard-rules.pro.
 -keep, includedescriptorclasses class org.rustls.platformverifier.** { *; }

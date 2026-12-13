@@ -4,7 +4,7 @@
 # repository needed when the image was built (newer ones are still fetched by the build).
 #
 # Build and push it with the "Build CI image" workflow (or ci/build-image.sh from the repository
-# root) whenever a version below, rust-toolchain.toml, the Gradle wrapper or many dependencies
+# root) whenever a version below, rust/rust-toolchain.toml, the Gradle wrapper or many dependencies
 # change. The release build checks that the image matches the repository and says when it doesn't.
 #
 # It can be built on an ARM machine for the x86_64 runner: Docker then emulates x86_64, which is
@@ -25,7 +25,7 @@ ARG CARGO_NDK_VERSION=4.1.2
 FROM --platform=$BUILDPLATFORM alpine:3.22 AS inputs
 COPY . /src
 RUN cd /src && mkdir -p /cargo /gradle \
-    && { echo Cargo.lock; find . -path ./target -prune -o -path ./server -prune -o -name Cargo.toml -print; } \
+    && { echo rust/Cargo.lock; find . -path ./rust/target -prune -o -path ./server -prune -o -name Cargo.toml -print; } \
         | tar -cf - -T - | tar -xf - -C /cargo \
     && find /cargo -name Cargo.toml | while read -r manifest; do \
         crate="${manifest#/cargo/}"; crate="${crate%Cargo.toml}"; \
@@ -33,7 +33,7 @@ RUN cd /src && mkdir -p /cargo /gradle \
             if [ -f "/src/${crate}src/$target" ]; then mkdir -p "/cargo/${crate}src"; : > "/cargo/${crate}src/$target"; fi; \
         done; \
     done \
-    && { for f in settings.gradle.kts build.gradle.kts gradle.properties Cargo.lock app/build.gradle.kts ci/prefetch.init.gradle.kts; do \
+    && { for f in settings.gradle.kts build.gradle.kts gradle.properties rust/Cargo.lock android/build.gradle.kts bindings/build.gradle.kts ci/prefetch.init.gradle.kts; do \
             [ -f "$f" ] && echo "$f"; \
         done; find gradle buildSrc -type f; } \
         | tar -cf - -T - | tar -xf - -C /gradle
@@ -54,7 +54,7 @@ RUN apt-get update -qq \
         esac; \
     fi \
     && rm -rf /var/lib/apt/lists/*
-COPY rust-toolchain.toml /tmp/toolchain/rust-toolchain.toml
+COPY rust/rust-toolchain.toml /tmp/toolchain/rust-toolchain.toml
 RUN case "$TARGETARCH" in \
         amd64) target=x86_64-unknown-linux-gnu ;; \
         arm64) target=aarch64-unknown-linux-gnu ;; \
@@ -75,7 +75,7 @@ COPY --from=inputs /cargo /tmp/estuary
 # RUSTUP_TOOLCHAIN: the pinned toolchain without the components and Android targets
 # rust-toolchain.toml would add here (the image gets those below).
 RUN . /root/.cargo/env \
-    && cd /tmp/estuary \
+    && cd /tmp/estuary/rust \
     && RUSTUP_TOOLCHAIN="$(cat /out/rust-channel)" cargo fetch --locked
 
 # --- The image -------------------------------------------------------------------------------------
@@ -114,7 +114,7 @@ RUN mkdir -p "$ANDROID_HOME/cmdline-tools" \
 # Rust: rustup and the toolchain rust-toolchain.toml pins, with its components and Android
 # targets (only downloaded and unpacked: nothing runs rustc here). Then cargo-ndk and the crates
 # from the first stage.
-COPY rust-toolchain.toml /tmp/toolchain/rust-toolchain.toml
+COPY rust/rust-toolchain.toml /tmp/toolchain/rust-toolchain.toml
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
         | sh -s -- -y --profile minimal --default-toolchain none \
     && cd /tmp/toolchain && rustup toolchain install

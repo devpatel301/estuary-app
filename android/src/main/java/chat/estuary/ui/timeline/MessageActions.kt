@@ -245,7 +245,8 @@ fun MessageActionsSheet(
             }
             // A Matrix photo or sticker: into the user's own sticker pack.
             val picture = (event.content as? EventContent.Message)?.body as? MessageBody.Media
-            val source = picture?.media?.source
+            val pictureMedia = picture?.media
+            val source = pictureMedia?.source
             if (linkChat != null && sent && source != null &&
                 (picture.kind == MediaKind.IMAGE || picture.kind == MediaKind.STICKER)
             ) {
@@ -255,7 +256,7 @@ fun MessageActionsSheet(
                     app.appScope.launch {
                         val result = runCatching {
                             val path = app.core.get().loadMedia(linkChat.accountId, source)
-                            addStickerFromFile(app, linkChat.accountId, java.io.File(path), picture.media.filename ?: picture.caption.takeIf { it.isNotBlank() })
+                            addStickerFromFile(app, linkChat.accountId, java.io.File(path), pictureMedia.filename ?:picture.caption.takeIf { it.isNotBlank() })
                         }
                         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                             Toast.makeText(

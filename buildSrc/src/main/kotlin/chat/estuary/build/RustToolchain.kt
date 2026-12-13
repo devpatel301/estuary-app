@@ -61,12 +61,18 @@ fun Project.rustAbis(): Provider<List<String>> {
 }
 
 /**
+ * Root of the Cargo workspace (`rust/` in the repository): cargo runs there, so its
+ * rust-toolchain.toml and .cargo/config.toml apply.
+ */
+fun Project.rustWorkspaceDir(): File = rootDir.resolve("rust")
+
+/**
  * Files that affect the Rust build, for Gradle's up-to-date checks. Cargo does its own fine-grained
  * incremental tracking; this only lets Gradle skip invoking cargo when nothing changed.
  *
  * When a new crate is added to the Cargo workspace, add its directory here.
  */
-fun Project.rustWorkspaceSources(): FileTree = fileTree(rootDir) {
+fun Project.rustWorkspaceSources(): FileTree = fileTree(rustWorkspaceDir()) {
     include(
         "Cargo.toml",
         "Cargo.lock",

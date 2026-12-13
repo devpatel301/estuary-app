@@ -19,14 +19,14 @@ VERSION="${TAG#v}"
 fail() { echo "$*" >&2; exit 1; }
 
 # The tag is the version.
-grep -q "versionName = \"$VERSION\"" app/build.gradle.kts \
-    || fail "Tag $TAG doesn't match versionName in app/build.gradle.kts"
+grep -q "versionName = \"$VERSION\"" android/build.gradle.kts \
+    || fail "Tag $TAG doesn't match versionName in android/build.gradle.kts"
 [ -s "changelog/$VERSION.md" ] || fail "changelog/$VERSION.md is missing: write what's new before tagging"
 
 # The image must have the NDK, Rust and Gradle the repository pins; else build a new one.
 . /etc/estuary-image
 NDK="$(sed -n 's/^ndk = "\(.*\)"/\1/p' gradle/libs.versions.toml)"
-RUST="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+RUST="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust/rust-toolchain.toml)"
 GRADLE_VERSION="$(sed -n 's#^distributionUrl=.*/gradle-\(.*\)-bin\.zip#\1#p' gradle/wrapper/gradle-wrapper.properties)"
 if [ "$NDK" != "$IMAGE_NDK" ] || [ "$RUST" != "$IMAGE_RUST" ] || [ "$GRADLE_VERSION" != "$IMAGE_GRADLE" ]; then
     fail "The build image has NDK $IMAGE_NDK, Rust $IMAGE_RUST, Gradle $IMAGE_GRADLE; the repository" \
@@ -45,11 +45,11 @@ keyPassword=$KEY_PASSWORD
 EOF
 
 # The image's Gradle (the wrapper's version), so nothing is downloaded for it.
-gradle :app:assembleRelease :app:bundleRelease --no-daemon --console=plain
+gradle :android:assembleRelease :android:bundleRelease --no-daemon --console=plain
 rm -f keystore.properties keys/estuary-release.jks
 
 # Check the APK is signed with the release key.
-APK=app/build/outputs/apk/release/app-release.apk
+APK=android/build/outputs/apk/release/android-release.apk
 BUILD_TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
 CERT="$("$BUILD_TOOLS/apksigner" verify --print-certs "$APK" | sed -n 's/.*certificate SHA-256 digest: //p' | head -n 1)"
 [ "$CERT" = "$EXPECTED_CERT_SHA256" ] || fail "The APK isn't signed with the release key (certificate $CERT)"
@@ -62,7 +62,7 @@ for dex in build/apk-check/classes*.dex; do "$BUILD_TOOLS/dexdump" "$dex" > "${d
 python3 ci/check-apk.py build/apk-check/classes*.txt
 
 # The bundle for Google Play, signed with the same key (its upload key).
-AAB=app/build/outputs/bundle/release/app-release.aab
+AAB=android/build/outputs/bundle/release/android-release.aab
 AAB_CERT="$(keytool -printcert -jarfile "$AAB" | sed -n 's/^[[:space:]]*SHA256: //p' | head -n 1 | tr -d ':' | tr 'A-F' 'a-f')"
 [ "$AAB_CERT" = "$EXPECTED_CERT_SHA256" ] || fail "The app bundle isn't signed with the release key (certificate $AAB_CERT)"
 

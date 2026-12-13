@@ -8,8 +8,9 @@ local.properties
 .kotlin/
 .idea/
 build/
-target/
-app/build/
+rust/target/
+android/build/
+bindings/build/
 buildSrc/build/
 buildSrc/.gradle/
 server/node_modules/

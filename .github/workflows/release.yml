@@ -1,7 +1,7 @@
 # Builds the signed release APK and app bundle when a version tag is pushed (v0.5.1, v0.6.0, …)
 # and attaches both, with their SHA-256 (SHA256SUMS), to the GitHub release for that tag. The
 # bundle (.aab) is what goes to Google Play; Estuary has no update server of its own. The tag must
-# match `versionName` in app/build.gradle.kts (v0.5.1 ↔ "0.5.1"), `versionCode` must have gone up
+# match `versionName` in android/build.gradle.kts (v0.5.1 ↔ "0.5.1"), `versionCode` must have gone up
 # since the last release (Play refuses it otherwise), and changelog/<version>.md must exist: it is
 # the release's notes on GitHub and in the app ("what's new"). The steps are in
 # ci/release-build.sh.
