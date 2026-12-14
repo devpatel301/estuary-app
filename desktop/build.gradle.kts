@@ -1,5 +1,6 @@
 import chat.estuary.build.AppImageTask
 import chat.estuary.build.MsixTask
+import chat.estuary.build.WindowsPe
 import chat.estuary.build.WindowsSigning
 import javax.inject.Inject
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
@@ -194,7 +195,9 @@ tasks.register<MsixTask>("packageMsix") {
 // Windows code signing when ESTUARY_SIGN_CERT names a certificate (WindowsSigning, buildSrc): the
 // launcher and the core in the app folder (which the MSIX is made from; the Store signs the MSIX
 // itself), and the MSI and EXE files. Compose's MSI and EXE tasks run jpackage on their own copy of
-// the app, with no step between, so the launcher inside those stays unsigned.
+// the app, with no step between, so the launcher inside those stays unsigned (and, from a JDK whose
+// jpackage templates are signed, with the stale certificate table WindowsPe describes; Windows
+// doesn't read it to run the file).
 interface SigningServices {
     @get:Inject
     val exec: ExecOperations
@@ -212,10 +215,11 @@ tasks.matching { it.name == "createDistributable" || it.name == "createReleaseDi
     val sdkBin = windowsSdkBin
     inputs.property("signingCertificate", signCert.orEmpty())
     doLast {
+        val launcher = File(app, "Estuary.exe")
+        // Signed or not: the Store signs the MSIX's launcher, and refuses one with a stale table too.
+        WindowsPe.dropStaleCertificateTable(launcher, logger)
         val core = File(app, "app/resources").listFiles { file -> file.extension == "dll" }.orEmpty().toList()
-        // The launcher is rebranded by jpackage like its EXE installer, which signtool on GitHub's
-        // runners refused (below): signed if it can be, else unsigned with a warning.
-        WindowsSigning.sign(services.exec, logger, cert, timestamp, sdkBin, listOf(File(app, "Estuary.exe")) + core, required = false)
+        WindowsSigning.sign(services.exec, logger, cert, timestamp, sdkBin, listOf(launcher) + core)
     }
 }
 tasks.matching { it.name in setOf("packageMsi", "packageExe", "packageReleaseMsi", "packageReleaseExe") }.configureEach {
@@ -228,10 +232,9 @@ tasks.matching { it.name in setOf("packageMsi", "packageExe", "packageReleaseMsi
     inputs.property("signingCertificate", signCert.orEmpty())
     doLast {
         val installers = out.listFiles { file -> file.extension == kind }.orEmpty().toList()
-        // The EXE is jpackage's own wrapper around the MSI. signtool on GitHub's Windows runners
-        // refused it ("bad EXE format", 0x800700C1), though signtool 10.0.22621 and 10.0.26100
-        // both sign it locally, with the same certificate: unsigned rather than no release.
-        WindowsSigning.sign(services.exec, logger, cert, timestamp, sdkBin, installers, required = kind == "msi")
+        // The EXE is jpackage's own wrapper around the MSI, made from a template like the launcher.
+        installers.forEach { WindowsPe.dropStaleCertificateTable(it, logger) }
+        WindowsSigning.sign(services.exec, logger, cert, timestamp, sdkBin, installers)
     }
 }
 

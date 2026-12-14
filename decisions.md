@@ -357,12 +357,16 @@ the Android release. Each job runs one Rust build at a time (the runners have 16
 Android run, with two at once, was killed): the bindings' core (`-Pestuary.hostCoreCalls=false`),
 then the release core, then the rest. A run for a release that exists builds only what it lacks
 (the `plan` job; Run workflow › builds chooses by hand), and publish keeps the files the release
-has: moving the tag to a fix rebuilds just the failed installers. signtool on GitHub's Windows
-runners refused jpackage's EXE installer (0x800700C1, "bad EXE format"; locally signtool
-10.0.22621 and 10.0.26100 both sign it with the same certificate and timestamp server, so the
-cause is still open), so the EXE, and the launcher and core in the app folder (jpackage rebrands
-the launcher the same way), are signed when signtool can and otherwise ship unsigned with a
-warning in the build's log; the MSI must sign. The desktop's
+has: moving the tag to a fix rebuilds just the failed installers.
+jpackage makes the launcher and the EXE installer from template executables in the JDK and
+rewrites their resources. Microsoft's JDK 25.0.5 (CI's) ships those templates signed, 25.0.3
+doesn't, and the rewrite keeps the header's certificate table pointing at a signature that is no
+longer there. signtool refuses such a file ("bad EXE format", 0x800700C1), and so did the
+Microsoft Store, which signs the MSIX's launcher. `WindowsPe.dropStaleCertificateTable`
+(buildSrc) clears that table on the app folder's launcher and on the EXE after jpackage, before
+signing; a real signature is left alone. The launcher inside the MSI and the EXE can't be reached
+after jpackage and keeps the stale table (Windows doesn't read it to run the file).
+With `ESTUARY_SIGN_CERT` set, the launcher, the core, the MSI and the EXE must sign. The desktop's
 open-source notices are `desktop/src/main/resources/licenses.json` (`python tools/gen_licenses.py
 desktop`: the core's crates for the desktop targets, the JVM libraries the installers carry and the
 Java runtime). Still to do: the store key on macOS (the Keychain; until then the app doesn't start
