@@ -29,12 +29,24 @@ object WindowsSigning {
             timestamp?.let { addAll(listOf("/tr", it, "/td", "SHA256")) }
             present.forEach { add(it.absolutePath) }
         }
-        val result = exec.exec {
-            commandLine(command)
-            isIgnoreExitValue = true
+        // jpackage leaves the files it rebrands read-only (the launcher, the EXE installer), and
+        // signtool writes the signature into the file ("Access is denied" otherwise). They're
+        // writable while it signs, then read-only again, as jpackage made them.
+        val readOnly = present.filter { !it.canWrite() }
+        readOnly.forEach { it.setWritable(true) }
+        val result = try {
+            exec.exec {
+                commandLine(command)
+                isIgnoreExitValue = true
+            }
+        } finally {
+            readOnly.forEach { it.setReadOnly() }
         }
         if (result.exitValue != 0) {
-            throw GradleException("signtool couldn't sign ${present.joinToString { it.name }} (${result.exitValue}): is the certificate $cert in Cert:\\CurrentUser\\My?")
+            throw GradleException(
+                "signtool couldn't sign ${present.joinToString { it.name }} (${result.exitValue}; its output above " +
+                    "says why): is the certificate $cert in Cert:\\CurrentUser\\My, and the files not in use?",
+            )
         }
     }
 }

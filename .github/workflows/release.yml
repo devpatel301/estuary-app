@@ -13,7 +13,8 @@
 #   Microsoft Store (the run's desktop-windows-* artifacts), not into the release.
 # - publish: the GitHub release for the tag, with the APK, the bundle, the MSI, EXE, DEB, RPM and
 #   AppImage files and their SHA-256 (SHA256SUMS). A desktop build that failed doesn't hold back
-#   the Android release: re-run it, and publish adds its files.
+#   the Android release: re-run it (or move the tag to a fix and run again), and publish adds the
+#   files the release lacks, keeping those it has.
 #
 # In Settings › Environments › release (deployment rule: tags matching v*):
 #   Secrets  ESTUARY_KEYSTORE_BASE64    keys/estuary-release.jks, base64-encoded
@@ -154,8 +155,9 @@ jobs:
           distribution: microsoft
           java-version: '25'
 
-      # rpmbuild for the RPM (the DEB needs only what the runner has), ALSA's headers for the
-      # core's call audio (cpal), libclang for the camera's V4L2 bindings (bindgen), GLib's headers
+      # rpmbuild for the RPM (the DEB needs only what the runner has), EGL and OpenGL for Skia,
+      # which renders the icons during the build (the arm64 runner hasn't EGL), ALSA's headers for
+      # the core's call audio (cpal), libclang for the camera's V4L2 bindings (bindgen), GLib's headers
       # for LiveKit's WebRTC, and clang 21 for it: it's built with Chromium's libc++, which wants
       # clang 21 or later (Ubuntu 24.04 has 18). That clang comes from LLVM's own packages
       # (apt.llvm.org), whose signing key is checked against its fingerprint.
@@ -172,7 +174,7 @@ jobs:
           echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/$codename/ llvm-toolchain-$codename-21 main" \
             | sudo tee /etc/apt/sources.list.d/llvm-21.list
           sudo apt-get update
-          sudo apt-get install --yes rpm libasound2-dev pkg-config libclang-dev clang-21 libglib2.0-dev
+          sudo apt-get install --yes rpm libegl1 libgl1 libasound2-dev pkg-config libclang-dev clang-21 libglib2.0-dev
           clang++-21 --version
           echo "CXX=clang++-21" >> "$GITHUB_ENV"
 
@@ -251,6 +253,8 @@ jobs:
       # packages have it already. The MSIX stays out: it's for the Store.
       - name: Collect the files
         env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
           VERSION="${TAG#v}"
@@ -268,6 +272,15 @@ jobs:
               cp "$file" dist/
             done
           done
+          # A run for a release that exists (re-run, or the tag moved for a fix) keeps the files
+          # it already has: people may have downloaded them, and a rebuild isn't byte-for-byte the
+          # same. Only files it lacks are added, and SHA256SUMS covers them all.
+          mkdir -p published
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release download "$TAG" --dir published
+            rm -f published/SHA256SUMS
+            cp published/* dist/ 2> /dev/null || true
+          fi
           (cd dist && sha256sum -- * > SHA256SUMS)
           ls -l dist
           cat dist/SHA256SUMS
@@ -279,7 +292,12 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release upload "$TAG" dist/* --clobber
+            new=()
+            for file in dist/*; do
+              [ -e "published/${file#dist/}" ] || new+=("$file")
+            done
+            echo "Adding: ${new[*]#dist/}"
+            gh release upload "$TAG" "${new[@]}" --clobber
           else
             gh release create "$TAG" dist/* --verify-tag --title "Estuary $TAG" --notes-file notes.md
           fi
