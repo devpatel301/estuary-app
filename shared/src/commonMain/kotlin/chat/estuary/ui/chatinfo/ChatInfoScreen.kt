@@ -491,8 +491,9 @@ private enum class Confirm(val title: StringResource, val text: StringResource, 
 
 @Composable
 private fun Header(details: ChatDetails, onChangeAvatar: (() -> Unit)?, onEditTopic: (() -> Unit)? = null) {
+    val desktop = LocalApp.current.platform.mouseAndKeyboard
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth().padding(16.dp)) {
-        Box(Modifier.clip(RoundedCornerShape(50)).let { if (onChangeAvatar != null) it.clickable(onClick = onChangeAvatar) else it }) {
+        Box(Modifier.clip(RoundedCornerShape(50)).let { if (!desktop && onChangeAvatar != null) it.clickable(onClick = onChangeAvatar) else it }) {
             InitialsAvatar(
                 details.name,
                 details.chat.id,
@@ -500,7 +501,11 @@ private fun Header(details: ChatDetails, onChangeAvatar: (() -> Unit)?, onEditTo
                 network = details.chat.network,
                 avatarUrl = details.avatarUrl,
                 accountId = details.chat.accountId,
+                onClick = onChangeAvatar,
             )
+        }
+        if (desktop && onChangeAvatar != null) {
+            TextButton(onClick = onChangeAvatar) { Text(stringResource(Res.string.profile_change_photo)) }
         }
         Spacer(Modifier.height(12.dp))
         Text(details.name, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
