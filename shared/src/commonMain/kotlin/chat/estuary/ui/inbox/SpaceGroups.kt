@@ -9,6 +9,10 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,6 +23,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Checkbox
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -30,10 +37,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -116,7 +126,7 @@ fun groupBySpace(chats: List<ChatSummary>, grouped: Map<String, SpaceSummary>): 
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun SpaceGroupRow(group: SpaceGroup, onClick: () -> Unit, onLongClick: () -> Unit, modifier: Modifier = Modifier) {
+fun SpaceGroupRow(group: SpaceGroup, onClick: () -> Unit, onLongClick: () -> Unit, modifier: Modifier = Modifier, expanded: Boolean? = null) {
     val space = group.space
     val newest = group.chats.first()
     val loud = group.chats.filterNot { it.isMuted }
@@ -126,6 +136,10 @@ fun SpaceGroupRow(group: SpaceGroup, onClick: () -> Unit, onLongClick: () -> Uni
     val colors = MaterialTheme.colorScheme
     val appearance = LocalAppearance.current
     val compact = appearance.density == ListDensity.Compact
+    val desktop = LocalApp.current.platform.mouseAndKeyboard
+    val hover = remember { MutableInteractionSource() }
+    val hovered by hover.collectIsHoveredAsState()
+    var focused by remember { mutableStateOf(false) }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
@@ -133,8 +147,9 @@ fun SpaceGroupRow(group: SpaceGroup, onClick: () -> Unit, onLongClick: () -> Uni
             .padding(horizontal = 8.dp)
             .clip(MaterialTheme.shapes.large)
             .background(colors.surface)
+            .then(if (desktop) Modifier.hoverable(hover).onFocusChanged { focused = it.hasFocus }.focusGroup() else Modifier)
             .onSecondaryClick(onLongClick)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .combinedClickable(onClick = onClick, onLongClick = if (desktop) null else onLongClick)
             .padding(horizontal = 8.dp, vertical = if (compact) 6.dp else 10.dp),
     ) {
         InitialsAvatar(
@@ -204,6 +219,10 @@ fun SpaceGroupRow(group: SpaceGroup, onClick: () -> Unit, onLongClick: () -> Uni
                 }
             }
         }
+        if (expanded != null) {
+            Icon(if (expanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowRight, contentDescription = null)
+        }
+        if (desktop) RowOptionsButton(hovered || focused, onLongClick)
     }
 }
 
@@ -235,7 +254,7 @@ private fun GroupUnread(group: SpaceGroup, unreadCount: Long, quietCount: Long) 
 /** Long-press options of a grouped space: show its chats separately again. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SpaceGroupSheet(group: SpaceGroup, onDismiss: () -> Unit) {
+fun SpaceGroupSheet(group: SpaceGroup, onDismiss: () -> Unit, onOpenSpace: (() -> Unit)? = null) {
     val app = LocalApp.current
     val space = group.space
     AppPopup(onDismissRequest = onDismiss) {
@@ -256,6 +275,14 @@ fun SpaceGroupSheet(group: SpaceGroup, onDismiss: () -> Unit) {
                 Spacer(Modifier.width(12.dp))
                 Text(space.name, style = chatNameStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            if (onOpenSpace != null) ListItem(
+                headlineContent = { Text(stringResource(Res.string.space_group_open)) },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                modifier = Modifier.clickable {
+                    onDismiss()
+                    onOpenSpace()
+                },
+            )
             ListItem(
                 headlineContent = { Text(stringResource(Res.string.space_group_separate)) },
                 supportingContent = { Text(stringResource(Res.string.space_group_separate_summary)) },
