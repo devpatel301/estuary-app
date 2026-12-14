@@ -163,6 +163,8 @@ fun ChatsTab(
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
     var optionsFor by remember { mutableStateOf<ChatSummary?>(null) }
     var groupOptionsFor by remember { mutableStateOf<SpaceGroup?>(null) }
+    val desktop = app.platform.mouseAndKeyboard
+    var expandedGroups by remember { mutableStateOf(emptySet<ChatRef>()) }
     // The space or community of each chat: shown on its row and after its name, and the grouped
     // spaces' chats under one row (Settings › Preferences › Chats). The list is never filtered to
     // one space (that's the space's own screen, whose rows don't show it). A chat's long-press
@@ -184,7 +186,13 @@ fun ChatsTab(
             space = allChatSpaces.spaceOf(current),
         )
     }
-    groupOptionsFor?.let { group -> SpaceGroupSheet(group, onDismiss = { groupOptionsFor = null }) }
+    groupOptionsFor?.let { group ->
+        SpaceGroupSheet(
+            group,
+            onDismiss = { groupOptionsFor = null },
+            onOpenSpace = if (desktop && onOpenSpace != null) ({ onOpenSpace(group.space.space, group.space.name) }) else null,
+        )
+    }
     Scaffold(
         modifier = modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         snackbarHost = { SnackbarHost(snackbarHostState, Modifier.padding(bottom = bottomClearance)) },
@@ -257,8 +265,14 @@ fun ChatsTab(
                     }
                     // Grouped spaces only in the full list: a filter looks for single chats.
                     val grouping = state.filters.isEmpty()
-                    val entries = remember(joined, groupedSpaces, grouping) {
-                        groupBySpace(joined, if (grouping) groupedSpaces else emptyMap())
+                    val entries = remember(joined, groupedSpaces, grouping, expandedGroups) {
+                        groupBySpace(joined, if (grouping) groupedSpaces else emptyMap()).flatMap { entry ->
+                            if (entry is ChatListEntry.Group && entry.group.space.space in expandedGroups) {
+                                listOf(entry) + entry.group.chats.map { ChatListEntry.Chat(it) }
+                            } else {
+                                listOf(entry)
+                            }
+                        }
                     }
                     val listState = rememberLazyListState()
                     // A chat moving to the top while the list is at its top: the list stays at the
@@ -348,8 +362,15 @@ fun ChatsTab(
                                         val space = entry.group.space
                                         SpaceGroupRow(
                                             group = entry.group,
-                                            onClick = { onOpenSpace?.invoke(space.space, space.name) },
+                                            onClick = {
+                                                if (desktop) {
+                                                    expandedGroups = if (space.space in expandedGroups) expandedGroups - space.space else expandedGroups + space.space
+                                                } else {
+                                                    onOpenSpace?.invoke(space.space, space.name)
+                                                }
+                                            },
                                             onLongClick = { groupOptionsFor = entry.group },
+                                            expanded = if (desktop) space.space in expandedGroups else null,
                                         )
                                     }
                                 }

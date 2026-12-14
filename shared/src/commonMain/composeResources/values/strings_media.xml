@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="gallery_select_album">Select album</string>
+    <string name="gallery_deselect_album">Deselect album</string>
     <!-- A small label on GIFs in chats. -->
     <string name="media_gif">GIF</string>
     <!-- Round video notes play muted; this describes the muted icon. -->
@@ -21,6 +23,7 @@
     <string name="sticker_pack_remove_title">Remove "%1$s"?</string>
     <string name="sticker_pack_remove_text">It goes from your stickers on this phone. Add it again from the chat it was shared in.</string>
     <string name="sticker_pack_remove">Remove</string>
+    <string name="sticker_pack_remove_action">Remove pack</string>
     <!-- Sticker packs (WhatsApp) -->
     <string name="content_sticker_pack">Sticker pack: %1$s</string>
     <string name="voice_transcribe_unavailable">This phone can't turn speech into text on the device</string>

@@ -16,6 +16,10 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,18 +34,25 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,6 +99,10 @@ fun ChatRow(
     val appearance = LocalAppearance.current
     val compact = appearance.density == ListDensity.Compact
     val background = if (selected) colors.secondaryContainer else colors.surface
+    val desktop = if (androidx.compose.ui.platform.LocalInspectionMode.current) false else LocalApp.current.platform.mouseAndKeyboard
+    val hover = remember { MutableInteractionSource() }
+    val hovered by hover.collectIsHoveredAsState()
+    var focused by remember { mutableStateOf(false) }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
@@ -95,8 +110,9 @@ fun ChatRow(
             .padding(horizontal = 8.dp)
             .clip(MaterialTheme.shapes.large)
             .background(background)
+            .then(if (desktop && onLongClick != null) Modifier.hoverable(hover).onFocusChanged { focused = it.hasFocus }.focusGroup() else Modifier)
             .onSecondaryClick(onLongClick)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .combinedClickable(onClick = onClick, onLongClick = if (desktop) null else onLongClick)
             .padding(horizontal = 8.dp, vertical = if (compact) 6.dp else 10.dp),
     ) {
         val avatarSize = if (compact) 40.dp else 52.dp
@@ -105,7 +121,7 @@ fun ChatRow(
         val avatarTap = if (onAvatarClick != null) {
             Modifier.combinedClickable(
                 onClickLabel = stringResource(Res.string.ci_title),
-                onLongClick = onLongClick,
+                onLongClick = if (desktop) null else onLongClick,
                 onClick = onAvatarClick,
             )
         } else {
@@ -206,6 +222,14 @@ fun ChatRow(
                 }
             }
         }
+        if (desktop && onLongClick != null) RowOptionsButton(hovered || focused, onLongClick)
+    }
+}
+
+@Composable
+internal fun RowOptionsButton(visible: Boolean, onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = Modifier.size(32.dp).alpha(if (visible) 1f else 0f)) {
+        Icon(Icons.Default.MoreVert, stringResource(Res.string.space_more_options))
     }
 }
 

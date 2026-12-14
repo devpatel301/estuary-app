@@ -8,6 +8,7 @@
     <string name="space_group_separate">Show chats separately</string>
     <string name="space_group_separate_summary">Its chats show one by one in the Chats list again</string>
     <string name="space_more_options">More options</string>
+    <string name="space_group_open">Open group</string>
     <plurals name="space_group_chats">
         <item quantity="one">%1$d chat</item>
         <item quantity="other">%1$d chats</item>

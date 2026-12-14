@@ -1,5 +1,9 @@
 package chat.estuary.ui.timeline
 
+import chat.estuary.app.LocalApp
+import chat.estuary.resources.Res
+import chat.estuary.resources.gallery_select_album
+import chat.estuary.resources.gallery_deselect_album
 import chat.estuary.ui.common.onSecondaryClick
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -20,10 +24,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,6 +49,7 @@ import chat.estuary.ui.common.InitialsAvatar
 import chat.estuary.ui.common.formatTime
 import chat.estuary.ui.media.ViewerItem
 import chat.estuary.ui.media.rememberMedia
+import org.jetbrains.compose.resources.stringResource
 
 // Photos and videos sent together (a WhatsApp album, or several picked at once on either network)
 // show as one grid, like WhatsApp: four or more in a row from one person, without captions or
@@ -174,12 +184,15 @@ fun GalleryRow(
     accountId: String,
     onOpen: (TimelineEvent, ViewerItem) -> Unit,
     selecting: Boolean,
+    albumSelected: Boolean,
     onToggleSelect: () -> Unit,
     onToggleReaction: (TimelineEvent, String) -> Unit,
 ) {
     val first = row.events.first()
     val own = first.isOwn
     val colors = MaterialTheme.colorScheme
+    val desktop = LocalApp.current.platform.mouseAndKeyboard
+    var showOptions by remember { mutableStateOf(false) }
     val reactions = remember(row.events) { galleryReactions(row.events) }
     Box(Modifier.fillMaxWidth().padding(top = if (row.groupStart) 8.dp else 2.dp)) {
         if (row.avatarSlot && row.groupEnd) {
@@ -210,17 +223,24 @@ fun GalleryRow(
             // of its photos at once, like a message's.
             Column(
                 horizontalAlignment = if (own) Alignment.End else Alignment.Start,
-                modifier = Modifier.onSecondaryClick(onToggleSelect).combinedClickable(
+                modifier = Modifier.combinedClickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = { if (selecting) onToggleSelect() },
-                    onLongClick = onToggleSelect,
+                    onLongClick = if (desktop) null else onToggleSelect,
                 ),
             ) {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(3.dp),
-                    modifier = Modifier.width(260.dp).clip(RoundedCornerShape(14.dp)),
+                    modifier = Modifier.width(260.dp).clip(RoundedCornerShape(14.dp))
+                        .onSecondaryClick(if (desktop) ({ showOptions = true }) else null),
                 ) {
+                    DropdownMenu(expanded = showOptions, onDismissRequest = { showOptions = false }) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(if (albumSelected) Res.string.gallery_deselect_album else Res.string.gallery_select_album)) },
+                            onClick = { showOptions = false; onToggleSelect() },
+                        )
+                    }
                     shown.chunked(2).forEachIndexed { r, pair ->
                         Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                             pair.forEachIndexed { c, event ->
@@ -237,10 +257,9 @@ fun GalleryRow(
                                         .weight(1f)
                                         .aspectRatio(1f)
                                         .background(colors.surfaceVariant)
-                                        .onSecondaryClick(onToggleSelect)
                                         .combinedClickable(
                                             onClick = { if (selecting) onToggleSelect() else onOpen(event, item) },
-                                            onLongClick = onToggleSelect,
+                                            onLongClick = if (desktop) null else onToggleSelect,
                                         ),
                                 ) {
                                     handle?.path?.let { file ->

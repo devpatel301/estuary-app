@@ -15,9 +15,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.ui.text.style.TextAlign
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -37,7 +39,10 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -96,8 +101,8 @@ object StickerFavorites {
 
 /**
  * WhatsApp: favourite stickers, then the ones sent or received recently, newest first; tapping
- * one sends it, long-pressing makes it a favourite (or not). [onMake] turns a photo into a
- * sticker and sends it.
+ * one sends it. Right-click on desktop or long-press on touch to toggle its favourite status.
+ * [onMake] turns a photo into a sticker and sends it.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -113,6 +118,8 @@ fun RecentStickerGrid(
     // The pack shown (its id); `null`: the recent ones.
     var shown by remember(accountId) { mutableStateOf<String?>(null) }
     var removing by remember { mutableStateOf<InstalledPack?>(null) }
+    val desktop = LocalApp.current.platform.mouseAndKeyboard
+    var packOptions by remember { mutableStateOf<String?>(null) }
     var addingLink by remember { mutableStateOf(false) }
     val pack = mine.firstOrNull { it.id == shown }
     Column(Modifier.fillMaxSize()) {
@@ -128,13 +135,29 @@ fun RecentStickerGrid(
                 }
                 items(mine.size, key = { mine[it].id }) { i ->
                     val p = mine[i]
-                    PackTab(
-                        selected = pack?.id == p.id,
-                        label = p.name,
-                        onClick = { shown = p.id },
-                        onLongClick = { removing = p },
-                    ) {
-                        (p.tray ?: p.stickers.firstOrNull())?.let { PackSticker(it, Modifier.fillMaxSize()) }
+                    Box {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            PackTab(
+                                selected = pack?.id == p.id,
+                                label = p.name,
+                                onClick = { shown = p.id },
+                                onLongClick = if (desktop) null else ({ removing = p }),
+                                onSecondaryClick = { if (desktop) packOptions = p.id else removing = p },
+                            ) {
+                                (p.tray ?: p.stickers.firstOrNull())?.let { PackSticker(it, Modifier.fillMaxSize()) }
+                            }
+                            if (desktop && pack?.id == p.id) {
+                                IconButton(onClick = { packOptions = p.id }, modifier = Modifier.size(32.dp)) {
+                                    Icon(Icons.Default.MoreVert, stringResource(Res.string.space_more_options))
+                                }
+                            }
+                        }
+                        DropdownMenu(expanded = packOptions == p.id, onDismissRequest = { packOptions = null }) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(Res.string.sticker_pack_remove_action)) },
+                                onClick = { packOptions = null; removing = p },
+                            )
+                        }
                     }
                 }
                 // Adding a pack by its link (wa.me/stickerpack/…).
@@ -185,14 +208,21 @@ fun RecentStickerGrid(
 /** A tab of the sticker panel: the recent stickers, or a pack (long-press to remove it). */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun PackTab(selected: Boolean, label: String, onClick: () -> Unit, onLongClick: (() -> Unit)? = null, icon: @Composable () -> Unit) {
+private fun PackTab(
+    selected: Boolean,
+    label: String,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+    onSecondaryClick: (() -> Unit)? = onLongClick,
+    icon: @Composable () -> Unit,
+) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(44.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent)
-            .onSecondaryClick(onLongClick)
+            .onSecondaryClick(onSecondaryClick)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick, onClickLabel = label)
             .padding(6.dp),
     ) { icon() }
@@ -266,19 +296,21 @@ private fun RecentGrid(accountId: String, onSend: SendRecentSticker, onMake: ((S
             }
             items(list, key = { it.source }) { sticker ->
                 val handle = rememberMedia(accountId, sticker.source)
+                val toggleFavourite = {
+                    val adding = sticker.source !in mine
+                    StickerFavorites.toggle(app, accountId, sticker.source)
+                    platform.toast(if (adding) Res.string.sticker_favorite_added else Res.string.sticker_favorite_removed)
+                }
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .padding(4.dp)
                         .aspectRatio(1f)
                         .clip(RoundedCornerShape(8.dp))
+                        .onSecondaryClick(if (platform.mouseAndKeyboard) toggleFavourite else null)
                         .combinedClickable(
                             onClick = { onSend(sticker) },
-                            onLongClick = {
-                                val adding = sticker.source !in mine
-                                StickerFavorites.toggle(app, accountId, sticker.source)
-                                platform.toast(if (adding) Res.string.sticker_favorite_added else Res.string.sticker_favorite_removed)
-                            },
+                            onLongClick = if (platform.mouseAndKeyboard) null else toggleFavourite,
                         ),
                 ) {
                     val file = handle?.path

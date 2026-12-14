@@ -6,6 +6,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Modifier
+import chat.estuary.app.LocalApp
 
 /**
  * What the message around a piece of media does with presses: long-press opens the message's
@@ -29,6 +30,7 @@ val LocalMessageGestures = compositionLocalOf<MessageGestures?> { null }
 @Composable
 fun Modifier.mediaClickable(enabled: Boolean = true, onClick: () -> Unit): Modifier {
     val gestures = LocalMessageGestures.current ?: return clickable(enabled = enabled, onClick = onClick)
+    val desktop = LocalApp.current.platform.mouseAndKeyboard
     return combinedClickable(
         onClick = {
             when {
@@ -36,6 +38,8 @@ fun Modifier.mediaClickable(enabled: Boolean = true, onClick: () -> Unit): Modif
                 enabled -> onClick()
             }
         },
-        onLongClick = { if (gestures.selecting) gestures.onToggleSelect() else gestures.onLongPress() },
+        onLongClick = if (desktop) null else {
+            { if (gestures.selecting) gestures.onToggleSelect() else gestures.onLongPress() }
+        },
     )
 }

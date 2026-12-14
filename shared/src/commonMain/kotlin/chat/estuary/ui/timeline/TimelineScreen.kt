@@ -31,6 +31,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.runtime.CompositionLocalProvider
 import chat.estuary.ui.media.LocalMessageGestures
 import chat.estuary.ui.media.MessageGestures
@@ -67,6 +68,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -435,6 +437,7 @@ private fun TimelineContent(
         }
     }
 
+    AppBackHandler(enabled = app.platform.mouseAndKeyboard && state.selected.isNotEmpty(), onBack = viewModel::clearSelection)
     Scaffold(
         // Files dragged onto the chat (desktop): the same screen as attaching them.
         modifier = modifier.dropToSend { picked = it },
@@ -1154,6 +1157,7 @@ private fun TimelineList(
                                     viewer = item
                                 },
                                 selecting = state.selected.isNotEmpty(),
+                                albumSelected = row.events.mapNotNull { it.eventId }.let { it.isNotEmpty() && state.selected.containsAll(it) },
                                 onToggleSelect = { viewModel.toggleSelectedAll(row.events) },
                                 onToggleReaction = viewModel::toggleReaction,
                             )
@@ -1430,19 +1434,20 @@ private fun MessageBubble(
             val hoverable = LocalApp.current.platform.mouseAndKeyboard
             val hover = remember { MutableInteractionSource() }
             val hovered by hover.collectIsHoveredAsState()
+            var focused by remember { mutableStateOf(false) }
             // The message's touch area: the bubble and the gutter beside it on its open side, so a
             // short message can be swiped, pressed or selected from next to it too.
             Box(
                 contentAlignment = if (own) Alignment.CenterEnd else Alignment.CenterStart,
                 modifier = Modifier
-                    .then(if (hoverable) Modifier.hoverable(hover) else Modifier)
+                    .then(if (hoverable) Modifier.hoverable(hover).onFocusChanged { focused = it.hasFocus }.focusGroup() else Modifier)
                     .onSecondaryClick(onHold)
                     .then(replyGesture)
                     .combinedClickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         onClick = onPress,
-                        onLongClick = onHold,
+                        onLongClick = if (hoverable) null else onHold,
                     )
                     .padding(start = if (own) BUBBLE_GUTTER else 0.dp, end = if (own) 0.dp else BUBBLE_GUTTER),
             ) {
@@ -1452,7 +1457,7 @@ private fun MessageBubble(
                     contentColor = if (bigEmoji > 0) colors.onSurface else onContainer,
                     modifier = Modifier
                         .widthIn(max = 520.dp)
-                        .combinedClickable(onClick = onPress, onLongClick = onHold),
+                        .combinedClickable(onClick = onPress, onLongClick = if (hoverable) null else onHold),
                 ) {
                     CompositionLocalProvider(LocalMessageGestures provides gestures) {
                         Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 6.dp)) {
@@ -1523,7 +1528,7 @@ private fun MessageBubble(
                     }
                     }
                 }
-                if (hoverable && hovered && !selecting) {
+                if (hoverable && (hovered || focused) && !selecting) {
                     MessageHoverBar(
                         event,
                         canReply = event.canReply && event.eventId != null,
@@ -2407,6 +2412,12 @@ private fun Composer(
                 // Tap sends; hold to send later.
                 val haptics = LocalHapticFeedback.current
                 val canSchedule = onSchedule != null && editing == null
+                val desktop = LocalApp.current.platform.mouseAndKeyboard
+                if (desktop && canSchedule) {
+                    IconButton(onClick = { scheduling = true }, modifier = Modifier.size(32.dp, 44.dp)) {
+                        Icon(Icons.Default.KeyboardArrowDown, stringResource(Res.string.schedule_title))
+                    }
+                }
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -2418,8 +2429,8 @@ private fun Composer(
                         .onSecondaryClick(if (canSchedule) ({ scheduling = true }) else null)
                         .combinedClickable(
                             onClickLabel = stringResource(Res.string.composer_send),
-                            onLongClickLabel = if (canSchedule) stringResource(Res.string.schedule_title) else null,
-                            onLongClick = if (canSchedule) {
+                            onLongClickLabel = if (canSchedule && !desktop) stringResource(Res.string.schedule_title) else null,
+                            onLongClick = if (canSchedule && !desktop) {
                                 {
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     scheduling = true
