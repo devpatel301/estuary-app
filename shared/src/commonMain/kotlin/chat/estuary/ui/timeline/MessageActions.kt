@@ -9,6 +9,7 @@ import chat.estuary.app.LocalApp
 import chat.estuary.resources.*
 import chat.estuary.ui.common.SheetDialog
 import chat.estuary.ui.common.AppPopup
+import chat.estuary.ui.common.onSecondaryClick
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
@@ -38,9 +39,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TooltipAnchorPosition
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,6 +73,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.painterResource
+import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
 
 /** Reactions offered first, like other messengers. */
@@ -433,41 +440,73 @@ fun ReactionKey(key: String, accountId: String, size: androidx.compose.ui.unit.T
     }
 }
 
-/** Reactions under a message; tap one to add or take back yours, long-press to see who reacted. */
+/** Tap to toggle yours. On desktop, hover for a preview and right-click for the full list. */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun ReactionChips(reactions: List<ReactionGroup>, accountId: String, onToggle: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val desktop = LocalApp.current.platform.mouseAndKeyboard
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
         modifier = Modifier.padding(top = 2.dp),
     ) {
         reactions.forEach { reaction ->
-            var showWho by remember { mutableStateOf(false) }
+            var showWho by remember(reaction.key) { mutableStateOf(false) }
+            val tooltipState = if (desktop && reaction.reactors.isNotEmpty()) rememberTooltipState() else null
+            val showReactors = {
+                tooltipState?.dismiss()
+                showWho = true
+            }
             Box {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (reaction.isOwn) colors.primaryContainer else colors.surfaceContainerHigh,
-                    border = if (reaction.isOwn) BorderStroke(1.dp, colors.primary) else null,
-                    modifier = Modifier.combinedClickable(
-                        onClick = { onToggle(reaction.key) },
-                        onLongClick = { showWho = true },
-                    ),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                val chip: @Composable () -> Unit = {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (reaction.isOwn) colors.primaryContainer else colors.surfaceContainerHigh,
+                        border = if (reaction.isOwn) BorderStroke(1.dp, colors.primary) else null,
+                        modifier = Modifier
+                            .onSecondaryClick(if (desktop) showReactors else null)
+                            .combinedClickable(
+                                onClick = { onToggle(reaction.key) },
+                                onLongClick = if (desktop) null else showReactors,
+                            ),
                     ) {
-                        ReactionKey(reaction.key, accountId, 15.sp)
-                        if (reaction.count > 1u) {
-                            Text(
-                                " ${reaction.count}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (reaction.isOwn) colors.onPrimaryContainer else colors.onSurfaceVariant,
-                            )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        ) {
+                            ReactionKey(reaction.key, accountId, 15.sp)
+                            if (reaction.count > 1u) {
+                                Text(
+                                    " ${reaction.count}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (reaction.isOwn) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
+                }
+                if (tooltipState == null) {
+                    chip()
+                } else {
+                    TooltipBox(
+                        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+                        state = tooltipState,
+                        enableUserInput = !showWho,
+                        tooltip = {
+                            PlainTooltip {
+                                Column {
+                                    val preview = reaction.reactors.take(5)
+                                    preview.forEach { Text(it.name, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                    val others = reaction.reactors.size - preview.size
+                                    if (others > 0) {
+                                        Text(pluralStringResource(Res.plurals.timeline_seen_by_more, others, others))
+                                    }
+                                }
+                            }
+                        },
+                        content = chip,
+                    )
                 }
                 DropdownMenu(expanded = showWho, onDismissRequest = { showWho = false }) {
                     val openPerson = LocalOpenPerson.current
