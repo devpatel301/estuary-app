@@ -355,7 +355,14 @@ AppImage files go into the GitHub release; the MSIX (Store identity) stays in th
 `desktop-windows-*` artifacts for the Microsoft Store. A failed desktop build doesn't hold back
 the Android release. Each job runs one Rust build at a time (the runners have 16 GB; the first
 Android run, with two at once, was killed): the bindings' core (`-Pestuary.hostCoreCalls=false`),
-then the release core, then the rest. The desktop's
+then the release core, then the rest. A run for a release that exists builds only what it lacks
+(the `plan` job; Run workflow › builds chooses by hand), and publish keeps the files the release
+has: moving the tag to a fix rebuilds just the failed installers. signtool on GitHub's Windows
+runners refused jpackage's EXE installer (0x800700C1, "bad EXE format"; locally signtool
+10.0.22621 and 10.0.26100 both sign it with the same certificate and timestamp server, so the
+cause is still open), so the EXE, and the launcher and core in the app folder (jpackage rebrands
+the launcher the same way), are signed when signtool can and otherwise ship unsigned with a
+warning in the build's log; the MSI must sign. The desktop's
 open-source notices are `desktop/src/main/resources/licenses.json` (`python tools/gen_licenses.py
 desktop`: the core's crates for the desktop targets, the JVM libraries the installers carry and the
 Java runtime). Still to do: the store key on macOS (the Keychain; until then the app doesn't start

@@ -15,7 +15,19 @@ import java.io.File
  * "Desktop installers" in decisions.md.
  */
 object WindowsSigning {
-    fun sign(exec: ExecOperations, logger: Logger, cert: String?, timestamp: String?, sdkBin: String?, files: List<File>) {
+    /**
+     * Signs [files]. If signtool fails and they aren't [required], they stay unsigned, as they were
+     * (a warning, not a failed build).
+     */
+    fun sign(
+        exec: ExecOperations,
+        logger: Logger,
+        cert: String?,
+        timestamp: String?,
+        sdkBin: String?,
+        files: List<File>,
+        required: Boolean = true,
+    ) {
         if (!System.getProperty("os.name").orEmpty().startsWith("Windows")) return
         val present = files.filter { it.isFile }
         if (present.isEmpty()) return
@@ -23,7 +35,13 @@ object WindowsSigning {
             logger.lifecycle("Not signed (no ESTUARY_SIGN_CERT): ${present.joinToString { it.name }}")
             return
         }
+        // One at a time when they may stay unsigned, so a file signtool refuses leaves the others signed.
+        if (!required && present.size > 1) {
+            present.forEach { sign(exec, logger, cert, timestamp, sdkBin, listOf(it), required = false) }
+            return
+        }
         val signtool = WindowsSdk.tool("signtool.exe", sdkBin)
+        logger.lifecycle("Signing with $signtool: ${present.joinToString { "${it.name} (${it.length() / 1_048_576} MB)" }}")
         val command = buildList {
             addAll(listOf(signtool.absolutePath, "sign", "/fd", "SHA256", "/s", "My", "/sha1", cert))
             timestamp?.let { addAll(listOf("/tr", it, "/td", "SHA256")) }
@@ -33,21 +51,28 @@ object WindowsSigning {
         // signtool writes the signature into the file ("Access is denied" otherwise). They're
         // writable while it signs, then read-only again, as jpackage made them.
         val readOnly = present.filter { !it.canWrite() }
-        readOnly.forEach { it.setWritable(true) }
-        val result = try {
-            exec.exec {
+        // Files that may stay unsigned: copies to put back if signtool fails partway.
+        val copies = if (required) emptyMap() else present.associateWith { File(it.parentFile, "${it.name}.unsigned") }
+        copies.forEach { (file, copy) -> file.copyTo(copy, overwrite = true) }
+        var signed = false
+        try {
+            readOnly.forEach { it.setWritable(true) }
+            signed = exec.exec {
                 commandLine(command)
                 isIgnoreExitValue = true
-            }
+            }.exitValue == 0
+            if (!signed) copies.forEach { (file, copy) -> copy.copyTo(file, overwrite = true) }
         } finally {
             readOnly.forEach { it.setReadOnly() }
+            copies.values.forEach { it.delete() }
         }
-        if (result.exitValue != 0) {
-            throw GradleException(
-                "signtool couldn't sign ${present.joinToString { it.name }} (${result.exitValue}; its output above " +
-                    "says why): is the certificate $cert in Cert:\\CurrentUser\\My, and the files not in use?",
-            )
+        if (signed) return
+        val failed = "signtool couldn't sign ${present.joinToString { it.name }} (its output above says why)"
+        if (!required) {
+            logger.warn("$failed; ${if (present.size == 1) "it stays" else "they stay"} unsigned.")
+            return
         }
+        throw GradleException("$failed: is the certificate $cert in Cert:\\CurrentUser\\My, and the files not in use?")
     }
 }
 

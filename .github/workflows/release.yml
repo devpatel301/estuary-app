@@ -13,8 +13,9 @@
 #   Microsoft Store (the run's desktop-windows-* artifacts), not into the release.
 # - publish: the GitHub release for the tag, with the APK, the bundle, the MSI, EXE, DEB, RPM and
 #   AppImage files and their SHA-256 (SHA256SUMS). A desktop build that failed doesn't hold back
-#   the Android release: re-run it (or move the tag to a fix and run again), and publish adds the
-#   files the release lacks, keeping those it has.
+#   the Android release: re-run it, or move the tag to a fix and push it again. A run for a release
+#   that exists builds only what it lacks (plan; by hand, Run workflow › builds chooses), and
+#   publish adds those files, keeping the ones it has.
 #
 # In Settings › Environments › release (deployment rule: tags matching v*):
 #   Secrets  ESTUARY_KEYSTORE_BASE64    keys/estuary-release.jks, base64-encoded
@@ -41,6 +42,12 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      builds:
+        description: What to build (missing = what the tag's release doesn't have yet)
+        type: choice
+        options: [missing, all, android, windows, linux]
+        default: missing
 
 permissions:
   contents: read
@@ -50,7 +57,53 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # What to build. A pushed tag builds what its release lacks: everything for a new release; for
+  # one that exists (the tag moved to a fix), only the builds whose files it hasn't got (publish
+  # keeps the files it has). By hand, the builds chosen ("all" for the MSIX of a published release).
+  plan:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      android: ${{ steps.plan.outputs.android }}
+      desktop: ${{ steps.plan.outputs.desktop }}
+    steps:
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          BUILDS: ${{ inputs.builds || 'missing' }}
+        run: |
+          VERSION="${TAG#v}"
+          published="$(gh release view "$TAG" --json assets --jq '.assets[].name' 2> /dev/null || true)"
+          # wanted <build> <the file that shows the release has it>
+          wanted() {
+            case "$BUILDS" in
+              all) true ;;
+              missing) ! grep -qxF "$2" <<< "$published" ;;
+              *) [ "$BUILDS" = "${1%%-*}" ] ;;
+            esac
+          }
+          windows=':desktop:packageMsi :desktop:packageExe :desktop:packageMsix'
+          linux=':desktop:packageDeb :desktop:packageRpm :desktop:packageAppImageFile'
+          desktop='[]'
+          add() {
+            desktop="$(jq -c --arg os "$1" --arg name "$2" --arg tasks "$3" '. + [{os: $os, name: $name, tasks: $tasks}]' <<< "$desktop")"
+          }
+          if wanted windows-x64 "Estuary-$VERSION-x64.msi"; then add windows-2025 windows-x64 "$windows"; fi
+          if wanted windows-arm64 "Estuary-$VERSION-arm64.msi"; then add windows-11-arm windows-arm64 "$windows"; fi
+          if wanted linux-x64 "estuary_${VERSION}_amd64.deb"; then add ubuntu-24.04 linux-x64 "$linux"; fi
+          if wanted linux-arm64 "estuary_${VERSION}_arm64.deb"; then add ubuntu-24.04-arm linux-arm64 "$linux"; fi
+          android=false
+          if wanted android "Estuary-$VERSION.apk"; then android=true; fi
+          echo "Builds ($BUILDS): android=$android, desktop=$(jq -r 'map(.name) | join(", ")' <<< "$desktop")"
+          echo "android=$android" >> "$GITHUB_OUTPUT"
+          echo "desktop=$desktop" >> "$GITHUB_OUTPUT"
+
   android:
+    needs: plan
+    if: ${{ needs.plan.outputs.android == 'true' }}
     runs-on: ubuntu-24.04
     environment: release
     permissions:
@@ -106,23 +159,15 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  # One build per system and CPU, as plan lists them: windows-x64 (windows-2025), windows-arm64
+  # (windows-11-arm), linux-x64 (ubuntu-24.04), linux-arm64 (ubuntu-24.04-arm).
   desktop:
+    needs: plan
+    if: ${{ needs.plan.outputs.desktop != '[]' }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-2025
-            name: windows-x64
-            tasks: ':desktop:packageMsi :desktop:packageExe :desktop:packageMsix'
-          - os: windows-11-arm
-            name: windows-arm64
-            tasks: ':desktop:packageMsi :desktop:packageExe :desktop:packageMsix'
-          - os: ubuntu-24.04
-            name: linux-x64
-            tasks: ':desktop:packageDeb :desktop:packageRpm :desktop:packageAppImageFile'
-          - os: ubuntu-24.04-arm
-            name: linux-arm64
-            tasks: ':desktop:packageDeb :desktop:packageRpm :desktop:packageAppImageFile'
+        include: ${{ fromJSON(needs.plan.outputs.desktop) }}
     runs-on: ${{ matrix.os }}
     environment: release
     permissions:
@@ -238,9 +283,9 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [android, desktop]
-    # With the Android release built, whatever the desktop builds made.
-    if: ${{ !cancelled() && needs.android.result == 'success' }}
+    needs: [plan, android, desktop]
+    # With the Android release built (or already published), whatever the desktop builds made.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.android.result == 'success' || needs.android.result == 'skipped') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write # create the release and attach the files
@@ -259,8 +304,13 @@ jobs:
         run: |
           VERSION="${TAG#v}"
           mkdir -p dist
-          cp "artifacts/android/Estuary-$VERSION.apk" "artifacts/android/Estuary-$VERSION.aab" dist/
-          cp artifacts/android/notes.md notes.md
+          if [ -d artifacts/android ]; then
+            cp "artifacts/android/Estuary-$VERSION.apk" "artifacts/android/Estuary-$VERSION.aab" dist/
+            cp artifacts/android/notes.md notes.md
+          elif ! gh release view "$TAG" > /dev/null 2>&1; then
+            echo "::error::A new release needs the Android build: run with builds = missing or all"
+            exit 1
+          fi
           shopt -s nullglob
           for cpu in x64 arm64; do
             for kind in msi exe; do
