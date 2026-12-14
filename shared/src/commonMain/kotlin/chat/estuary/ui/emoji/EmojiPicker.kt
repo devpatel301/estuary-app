@@ -11,6 +11,7 @@ import org.jetbrains.compose.resources.painterResource
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.foundation.border
 import androidx.compose.foundation.text.BasicTextField
@@ -35,6 +36,7 @@ import chat.estuary.platform.countryNames
 import chat.estuary.platform.unicodeName
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -509,6 +511,7 @@ private fun EmojiCell(
 ) {
     var choosing by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
+    val desktop = LocalApp.current.platform.mouseAndKeyboard
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
@@ -518,17 +521,26 @@ private fun EmojiCell(
             .onSecondaryClick(if (variants.isNotEmpty()) ({ choosing = true }) else null)
             .combinedClickable(
                 onClick = { onPick(emoji) },
-                onLongClick = if (variants.isNotEmpty()) {
+                onLongClick = if (!desktop && variants.isNotEmpty()) {
                     { choosing = true }
                 } else {
                     null
                 },
-                onLongClickLabel = if (variants.isNotEmpty()) versions else null,
+                onLongClickLabel = if (!desktop && variants.isNotEmpty()) versions else null,
             )
             .semantics { contentDescription = emoji },
     ) {
         Text(emoji, style = EMOJI_STYLE, maxLines = 1)
-        if (variants.isNotEmpty()) {
+        if (desktop && variants.isNotEmpty()) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(2.dp).size(16.dp)
+                    .background(colors.surfaceContainerHighest, CircleShape)
+                    .clickable(onClickLabel = versions) { choosing = true },
+            ) {
+                Icon(Icons.Default.KeyboardArrowDown, contentDescription = versions, modifier = Modifier.size(14.dp))
+            }
+        } else if (variants.isNotEmpty()) {
             // Like Gboard: a corner mark for emoji with more versions.
             Box(
                 Modifier

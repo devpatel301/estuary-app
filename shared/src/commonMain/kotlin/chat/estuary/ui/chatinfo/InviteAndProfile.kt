@@ -320,8 +320,11 @@ fun ProfileScreen(accountId: String, network: NetworkKind, onBack: () -> Unit, m
             modifier = Modifier.padding(padding).padding(16.dp).fillMaxWidth(),
         ) {
             val p = profile
-            Box(Modifier.clickable(enabled = !busy) { pick() }) {
-                InitialsAvatar(p?.name ?: accountId, accountId, size = 112.dp, avatarUrl = p?.avatarUrl, accountId = accountId)
+            Box(Modifier.clickable(enabled = !busy && !app.platform.mouseAndKeyboard) { pick() }) {
+                InitialsAvatar(
+                    p?.name ?: accountId, accountId, size = 112.dp, avatarUrl = p?.avatarUrl, accountId = accountId,
+                    onClick = { if (!busy) pick() },
+                )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(enabled = !busy, onClick = { pick() }) {

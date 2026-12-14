@@ -31,9 +31,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -142,6 +144,11 @@ fun ChatRow(
                     NameWithSpace(space, Modifier.weight(1f)) { name(Modifier) }
                 } else {
                     name(Modifier.weight(1f))
+                }
+                if (onAvatarClick != null && !androidx.compose.ui.platform.LocalInspectionMode.current && LocalApp.current.platform.mouseAndKeyboard) {
+                    IconButton(onClick = onAvatarClick, modifier = Modifier.size(24.dp)) {
+                        Icon(Icons.Default.Info, stringResource(Res.string.ci_title), modifier = Modifier.size(16.dp))
+                    }
                 }
                 if (chat.isFavourite) {
                     Icon(

@@ -36,6 +36,7 @@ import chat.estuary.core.NetworkKind
 import chat.estuary.ui.theme.WhatsAppGreen
 import chat.estuary.ui.media.rememberAvatarPath
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -146,13 +147,18 @@ fun InitialsAvatar(
     val appearance = LocalAppearance.current
     val picture = rememberAvatarPath(accountId, avatarUrl)
     var viewing by remember { mutableStateOf(false) }
-    // Long-press a picture to see it full size.
-    val press = when {
-        picture == null -> Modifier
-        onClick != null -> Modifier
-            .onSecondaryClick { viewing = true }
-            .combinedClickable(onClick = onClick, onLongClick = { viewing = true })
-        else -> Modifier.longPressToView { viewing = true }
+    val press = if (picture == null) {
+        Modifier
+    } else {
+        val desktop = LocalApp.current.platform.mouseAndKeyboard
+        val viewPhoto = { viewing = true }
+        when {
+            desktop -> Modifier.clickable(onClick = viewPhoto)
+            onClick != null -> Modifier
+                .onSecondaryClick(viewPhoto)
+                .combinedClickable(onClick = onClick, onLongClick = viewPhoto)
+            else -> Modifier.longPressToView(viewPhoto)
+        }
     }
     if (viewing && picture != null && accountId != null && avatarUrl != null) {
         AvatarViewer(accountId, avatarUrl, name, picture, onDismiss = { viewing = false })
