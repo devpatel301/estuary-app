@@ -461,6 +461,7 @@
     <string name="viewer_more">More</string>
     <string name="composer_attach">Attach</string>
     <string name="composer_record">Hold to record a voice message</string>
+    <string name="composer_start_recording">Record a voice message</string>
     <string name="media_caption">Add a caption</string>
     <string name="editor_title">Edit</string>
     <string name="editor_done">Done</string>

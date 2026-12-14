@@ -2092,6 +2092,7 @@ private fun Composer(
     var showHelp by remember { mutableStateOf(false) }
     if (showHelp) CommandHelpDialog(whatsApp, onDismiss = { showHelp = false })
     val services = LocalApp.current
+    val desktopRecording = services.platform.mouseAndKeyboard
     val recorder = remember { services.voiceRecorder() }
     var recording by remember { mutableStateOf(false) }
     var cancelling by remember { mutableStateOf(false) }
@@ -2099,6 +2100,11 @@ private fun Composer(
     val recordScope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val micPermission = rememberPermission(AppPermission.Microphone)
+    val cancelRecording = {
+        recorder.cancel()
+        recording = false
+    }
+    AppBackHandler(enabled = desktopRecording && recording, onBack = cancelRecording)
     LaunchedEffect(recording) {
         while (recording) {
             elapsed = recorder.elapsedMs
@@ -2339,7 +2345,7 @@ private fun Composer(
                 }
             }
             if (recording) {
-                RecordingBar(elapsed, cancelling, Modifier.weight(1f))
+                RecordingBar(elapsed, cancelling, Modifier.weight(1f), showSlideHint = !desktopRecording)
             } else {
                 // The editor's text field refuses keyboard content, so it's taken here (GIFs and
                 // stickers from the keyboard are sent right away, like WhatsApp does).
@@ -2401,7 +2407,17 @@ private fun Composer(
                     )
                 }
             }
-            if (onlyAdmins && text.isBlank() && editing == null) {
+            if (desktopRecording && recording) {
+                IconButton(onClick = cancelRecording) {
+                    Icon(Icons.Default.Close, stringResource(Res.string.action_cancel))
+                }
+                IconButton(onClick = {
+                    recording = false
+                    recorder.stop()?.let(onVoice)
+                }) {
+                    Icon(Icons.AutoMirrored.Filled.Send, stringResource(Res.string.composer_send), tint = colors.primary)
+                }
+            } else if (onlyAdmins && text.isBlank() && editing == null) {
                 // No voice messages either; the field is for commands.
             } else if (text.isNotBlank() || editing != null) {
                 // Tap sends; hold to send later.
@@ -2436,6 +2452,17 @@ private fun Composer(
                         tint = colors.onPrimary,
                         modifier = Modifier.size(20.dp),
                     )
+                }
+            } else if (desktopRecording) {
+                IconButton(onClick = {
+                    if (!micPermission.granted) {
+                        micPermission.request()
+                    } else if (recorder.start(recordScope)) {
+                        elapsed = 0
+                        recording = true
+                    }
+                }) {
+                    Icon(painterResource(Res.drawable.ic_mic), stringResource(Res.string.composer_start_recording), tint = colors.primary)
                 }
             } else {
                 // Hold to record; slide left to cancel; let go to send.
@@ -2532,7 +2559,7 @@ private const val KEYBOARD_HEIGHT = "keyboard_height"
 
 /** While recording: a red dot, the time, and how to cancel. */
 @Composable
-private fun RecordingBar(elapsedMs: Long, cancelling: Boolean, modifier: Modifier = Modifier) {
+private fun RecordingBar(elapsedMs: Long, cancelling: Boolean, modifier: Modifier = Modifier, showSlideHint: Boolean = true) {
     val colors = MaterialTheme.colorScheme
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -2544,7 +2571,7 @@ private fun RecordingBar(elapsedMs: Long, cancelling: Boolean, modifier: Modifie
             style = MaterialTheme.typography.bodyLarge,
             modifier = Modifier.padding(start = 8.dp),
         )
-        Text(
+        if (showSlideHint) Text(
             stringResource(if (cancelling) Res.string.recording_release_cancel else Res.string.recording_slide_cancel),
             style = MaterialTheme.typography.bodyMedium,
             color = if (cancelling) colors.error else colors.onSurfaceVariant,
