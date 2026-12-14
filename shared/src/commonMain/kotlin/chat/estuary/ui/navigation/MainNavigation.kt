@@ -13,19 +13,29 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
 import androidx.compose.material3.adaptive.navigation3.ListDetailSceneStrategy
 import androidx.compose.material3.adaptive.navigation3.rememberListDetailSceneStrategy
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
@@ -284,7 +294,32 @@ fun MainNavigation(modifier: Modifier = Modifier) {
             nav.push(if (otherUserId == null) Route.MatrixSecurity(accountId) else Route.VerifyUser(accountId, otherUserId, null))
         },
     )
-    val listDetail = rememberListDetailSceneStrategy<Route>()
+    val listDetail = rememberListDetailSceneStrategy<Route>(
+        paneExpansionDragHandle = if (app.platform.mouseAndKeyboard) {
+            { state ->
+                val interactionSource = remember { MutableInteractionSource() }
+                val hovered by interactionSource.collectIsHoveredAsState()
+                val dragWidth = 8.dp
+                Box(
+                    modifier = Modifier
+                        .width(dragWidth)
+                        .fillMaxHeight()
+                        .pointerHoverIcon(app.platform.horizontalResizeCursor)
+                        .hoverable(interactionSource)
+                        .paneExpansionDraggable(
+                            state = state,
+                            minTouchTargetSize = dragWidth,
+                            interactionSource = interactionSource,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (hovered) 0.75f else 0.3f))
+                }
+            }
+        } else {
+            null
+        },
+    )
     // The desktop: every other screen opens beside the list (in the detail pane), so the list and
     // its rail stay on the left (a phone or a narrow window shows one at a time either way).
     val pane: Map<String, Any> = if (app.platform.mouseAndKeyboard) ListDetailSceneStrategy.detailPane() else emptyMap()

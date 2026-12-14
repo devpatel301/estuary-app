@@ -1,5 +1,6 @@
 package chat.estuary.platform
 
+import androidx.compose.ui.input.pointer.PointerIcon
 import kotlinx.coroutines.flow.StateFlow
 import chat.estuary.core.OAuthClient
 import chat.estuary.notifications.ChatTarget
@@ -21,6 +22,8 @@ interface Platform {
      * shortcuts work. On touch screens a long press selects messages instead.
      */
     val mouseAndKeyboard: Boolean get() = false
+
+    val horizontalResizeCursor: PointerIcon get() = PointerIcon.Default
 
     /**
      * The app can find where this device is by itself ([locate]): the desktop (Windows' location

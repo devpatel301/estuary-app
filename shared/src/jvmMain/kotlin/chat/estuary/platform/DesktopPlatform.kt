@@ -1,5 +1,6 @@
 package chat.estuary.platform
 
+import androidx.compose.ui.input.pointer.PointerIcon
 import chat.estuary.resources.event_no_app
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,6 +24,7 @@ import chat.estuary.resources.media_saved_to
 import chat.estuary.resources.media_show_in_folder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.awt.Cursor
 import java.awt.Desktop
 import java.io.File
 import java.awt.Toolkit
@@ -36,6 +38,8 @@ class DesktopPlatform(private val scope: CoroutineScope, private val dataDir: Fi
     val toasts = ToastQueue()
 
     override val mouseAndKeyboard: Boolean get() = true
+
+    override val horizontalResizeCursor = PointerIcon(Cursor.getPredefinedCursor(Cursor.E_RESIZE_CURSOR))
 
     override val chatWindows: Boolean get() = true
 
