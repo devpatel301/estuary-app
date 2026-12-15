@@ -9,10 +9,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.focusGroup
-import androidx.compose.foundation.hoverable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -37,13 +33,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -137,9 +130,6 @@ fun SpaceGroupRow(group: SpaceGroup, onClick: () -> Unit, onLongClick: () -> Uni
     val appearance = LocalAppearance.current
     val compact = appearance.density == ListDensity.Compact
     val desktop = LocalApp.current.platform.mouseAndKeyboard
-    val hover = remember { MutableInteractionSource() }
-    val hovered by hover.collectIsHoveredAsState()
-    var focused by remember { mutableStateOf(false) }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
@@ -147,8 +137,8 @@ fun SpaceGroupRow(group: SpaceGroup, onClick: () -> Unit, onLongClick: () -> Uni
             .padding(horizontal = 8.dp)
             .clip(MaterialTheme.shapes.large)
             .background(colors.surface)
-            .then(if (desktop) Modifier.hoverable(hover).onFocusChanged { focused = it.hasFocus }.focusGroup() else Modifier)
             .onSecondaryClick(onLongClick)
+            .rowOptionsShortcut(if (desktop) onLongClick else null)
             .combinedClickable(onClick = onClick, onLongClick = if (desktop) null else onLongClick)
             .padding(horizontal = 8.dp, vertical = if (compact) 6.dp else 10.dp),
     ) {
@@ -222,7 +212,6 @@ fun SpaceGroupRow(group: SpaceGroup, onClick: () -> Unit, onLongClick: () -> Uni
         if (expanded != null) {
             Icon(if (expanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowRight, contentDescription = null)
         }
-        if (desktop) RowOptionsButton(hovered || focused, onLongClick)
     }
 }
 
