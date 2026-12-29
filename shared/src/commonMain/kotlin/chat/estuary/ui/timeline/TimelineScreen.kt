@@ -8,6 +8,7 @@ import chat.estuary.prefs.DoubleTap
 import chat.estuary.prefs.ReplySwipe
 import chat.estuary.ui.common.SwipeToReplyArrow
 import chat.estuary.ui.common.swipeToReply
+import chat.estuary.ui.common.trackpadSwipeToReply
 import chat.estuary.ui.emoji.EmojiPrefs
 import chat.estuary.widgets.WidgetMode
 import androidx.compose.foundation.layout.statusBars
@@ -1917,6 +1918,14 @@ private fun MessageBubble(
                 Modifier
             } else {
                 Modifier.swipeToReply(event.eventId, swipe, looks.replySwipe, replyDistance, looks.swipeVibration) { onReply(event) }
+                    // The phone's trackpads and mice drag, as a finger does.
+                    .then(
+                        if (LocalApp.current.platform.touch) {
+                            Modifier
+                        } else {
+                            Modifier.trackpadSwipeToReply(event.eventId, swipe, looks.replySwipe, replyDistance) { onReply(event) }
+                        },
+                    )
             }
             val onPress = {
                 when {

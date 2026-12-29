@@ -15,6 +15,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerEvent
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isBackPressed
+import androidx.compose.ui.input.pointer.isForwardPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
@@ -63,6 +68,81 @@ fun Modifier.swipeToReply(
             scope.launch { offset.snapTo(far * way) }
         }
     }
+}
+
+/**
+ * [swipeToReply] with two fingers on a trackpad, over what this is on. The system doesn't say when
+ * the fingers are lifted, so this replies as soon as the swipe has gone [distance], once, and the
+ * next swipe starts after a pause.
+ */
+@Composable
+fun Modifier.trackpadSwipeToReply(
+    key: Any?,
+    offset: Animatable<Float, AnimationVector1D>,
+    towards: ReplySwipe,
+    distance: Float,
+    onReply: () -> Unit,
+): Modifier {
+    val scope = rememberCoroutineScope()
+    val reply by rememberUpdatedState(onReply)
+    val way = if (towards == ReplySwipe.Right) 1f else -1f
+    return pointerInput(key, way, distance) {
+        awaitPointerEventScope {
+            while (true) {
+                var event: PointerEvent? = awaitScroll()
+                // Which way it starts is the way it goes: scrolling the chat never replies.
+                val sideways = event!!.let { abs(it.sidewaysScroll()) > abs(it.changes.first().scrollDelta.y) }
+                var far = 0f
+                var replied = false
+                while (event != null) {
+                    if (sideways && !replied) {
+                        // Scrolling right moves what is on screen to the left.
+                        far = (far - event.sidewaysScroll() * SCROLL_STEP.toPx() * way).coerceIn(0f, distance)
+                        val now = far * way
+                        if (far >= distance) {
+                            replied = true
+                            reply()
+                            scope.launch {
+                                offset.snapTo(now)
+                                offset.animateTo(0f)
+                            }
+                        } else {
+                            scope.launch { offset.snapTo(now) }
+                        }
+                    }
+                    if (sideways) event.changes.forEach { it.consume() }
+                    event = withTimeoutOrNull(SWIPE_PAUSE_MS) { awaitScroll() }
+                }
+                if (sideways && !replied) scope.launch { offset.animateTo(0f) }
+            }
+        }
+    }
+}
+
+/** How far one step of scrolling moves, as in Compose's own scrolling on macOS. */
+private val SCROLL_STEP = 10.dp
+
+private const val SWIPE_PAUSE_MS = 200L
+
+/** The next scroll that nothing inside (a wide code block) has used. */
+private suspend fun AwaitPointerEventScope.awaitScroll(): PointerEvent {
+    while (true) {
+        val event = awaitPointerEvent()
+        if (event.changes.any { it.isConsumed }) continue
+        if (event.sidewaysScroll() != 0f || event.changes.any { it.scrollDelta.y != 0f }) return event
+    }
+}
+
+private val onLinux = System.getProperty("os.name").orEmpty().startsWith("Linux")
+
+/** How far [this] scrolls to the right (left: less than 0). */
+private fun PointerEvent.sidewaysScroll(): Float = when {
+    type == PointerEventType.Scroll -> changes.first().scrollDelta.x
+    // X11 has buttons for scrolling sideways, which Java passes on as the 4th and 5th (a mouse's
+    // own side buttons come after them).
+    onLinux && type == PointerEventType.Press && buttons.isBackPressed -> -1f
+    onLinux && type == PointerEventType.Press && buttons.isForwardPressed -> 1f
+    else -> 0f
 }
 
 /** The arrow a message swiped to reply uncovers, growing until letting go replies. */
