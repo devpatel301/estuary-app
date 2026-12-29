@@ -31,6 +31,8 @@ interface CallLauncher {
     /** Opens WhatsApp chat [chat] in the WhatsApp app (to call from there). */
     fun openInWhatsApp(chat: ChatRef)
 
+    val canOpenInWhatsApp: Boolean get() = false
+
     /**
      * Joins the call of WhatsApp call link [link] with account [accountId], shown as [name];
      * [video]: with the camera on (a video call's link).

@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -32,16 +33,17 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.ui.PlayerView
 import chat.estuary.resources.*
+import chat.estuary.core.MediaKind
 import coil3.compose.AsyncImage
-import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
 import java.io.File
 
 /** The one viewing, full screen, with screenshots and screen recording blocked. */
 @Composable
-fun AndroidViewOnceViewer(path: String, isVideo: Boolean, caption: String, onClose: () -> Unit) {
+fun AndroidViewOnceViewer(path: String, kind: MediaKind, caption: String, onClose: () -> Unit) {
     val file = remember(path) { File(path) }
     Dialog(
         onDismissRequest = onClose,
@@ -53,8 +55,11 @@ fun AndroidViewOnceViewer(path: String, isVideo: Boolean, caption: String, onClo
             onDispose { }
         }
         Box(Modifier.fillMaxSize().background(Color.Black)) {
-            if (isVideo) {
-                OnceVideo(file)
+            if (kind != MediaKind.IMAGE) {
+                OncePlayback(file, audioOnly = kind == MediaKind.AUDIO, onClose = onClose)
+                if (kind == MediaKind.AUDIO) {
+                    Text(stringResource(Res.string.wa_view_once_voice), color = Color.White, modifier = Modifier.align(Alignment.Center))
+                }
             } else {
                 AsyncImage(model = file, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
             }
@@ -78,17 +83,25 @@ fun AndroidViewOnceViewer(path: String, isVideo: Boolean, caption: String, onClo
 }
 
 @Composable
-private fun OnceVideo(file: File) {
+private fun OncePlayback(file: File, audioOnly: Boolean, onClose: () -> Unit) {
     val context = LocalContext.current
-    val player = remember { chat.estuary.media.Players.exoPlayer(context) }
-    DisposableEffect(file) {
+    val player = remember(file) { chat.estuary.media.Players.exoPlayer(context) }
+    val close by rememberUpdatedState(onClose)
+    DisposableEffect(player) {
+        player.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (audioOnly && playbackState == Player.STATE_ENDED) close()
+            }
+        })
         player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
         player.prepare()
         player.playWhenReady = true
         onDispose { player.release() }
     }
-    AndroidView(
-        factory = { PlayerView(it).apply { this.player = player } },
-        modifier = Modifier.fillMaxSize(),
-    )
+    if (!audioOnly) {
+        AndroidView(
+            factory = { PlayerView(it).apply { this.player = player } },
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
 }

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
@@ -24,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -40,8 +42,12 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import chat.estuary.ui.common.ValueSlider
 import chat.estuary.app.LocalApp
+import chat.estuary.core.MediaKind
+import chat.estuary.media.DesktopAudioPlayer
 import chat.estuary.platform.FullScreenDialog
 import chat.estuary.resources.Res
+import chat.estuary.resources.action_close
+import chat.estuary.resources.wa_view_once_voice
 import chat.estuary.resources.ic_pause
 import chat.estuary.resources.ic_volume_off
 import chat.estuary.resources.ic_volume_up
@@ -298,18 +304,64 @@ internal object DesktopMediaViews : MediaViews {
     @Composable
     override fun PdfPage(path: String?, modifier: Modifier) = PlainMediaViews.PdfPage(path, modifier)
 
-    /** Full screen; a video plays once with sound. */
     @Composable
-    override fun ViewOnce(path: String, isVideo: Boolean, caption: String, onClose: () -> Unit) {
-        if (!isVideo) {
-            PlainMediaViews.ViewOnce(path, isVideo, caption, onClose)
-            return
-        }
+    override fun ViewOnce(path: String, kind: MediaKind, caption: String, onClose: () -> Unit) {
         FullScreenDialog(onDismissRequest = onClose, systemBarsShown = true) {
             Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-                Video(path, sound = true, modifier = Modifier.fillMaxSize(), onEnded = onClose, onProgress = null)
+                when (kind) {
+                    MediaKind.IMAGE -> ZoomableImage(path, onTap = null, onDismiss = onClose)
+                    MediaKind.VIDEO -> OnceVideo(path, onClose)
+                    MediaKind.AUDIO -> OnceAudio(path, onClose)
+                    else -> Unit
+                }
+                IconButton(onClick = onClose, modifier = Modifier.align(Alignment.TopStart)) {
+                    Icon(Icons.Default.Close, stringResource(Res.string.action_close), tint = Color.White)
+                }
+                if (caption.isNotBlank()) {
+                    Text(caption, color = Color.White, modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp))
+                }
             }
         }
+    }
+
+    @Composable
+    private fun OnceVideo(path: String, onClose: () -> Unit) {
+        val player = rememberPlayer()
+        if (player == null || player.error != null) {
+            Text(stringResource(Res.string.media_cannot_play), color = Color.White)
+        } else {
+            val close by rememberUpdatedState(onClose)
+            LaunchedEffect(player, path) {
+                player.loop = false
+                player.volume = 1f
+                player.onPlaybackEnded = { close() }
+                player.openUri(path, InitialPlayerState.PLAY)
+            }
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Picture(player, path, crop = false, Modifier.fillMaxSize())
+                if (player.isLoading) CircularProgressIndicator(color = Color.White)
+            }
+        }
+    }
+
+    @Composable
+    private fun OnceAudio(path: String, onClose: () -> Unit) {
+        val player = LocalApp.current.audioPlayer as DesktopAudioPlayer
+        val label = stringResource(Res.string.wa_view_once_voice)
+        val close by rememberUpdatedState(onClose)
+        DisposableEffect(path, player) {
+            player.toggle(path, path, label)
+            onDispose { player.stop(path) }
+        }
+        val playback by player.state.collectAsState()
+        val finished = playback.id == path && !playback.playing
+        LaunchedEffect(finished) {
+            if (finished && playback.positionMs > 0) close()
+        }
+        Text(
+            if (finished) stringResource(Res.string.media_cannot_play) else label,
+            color = Color.White,
+        )
     }
 
     /** Animated GIFs and WebPs move ([AnimatedPicture]). */

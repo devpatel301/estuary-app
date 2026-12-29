@@ -2290,14 +2290,20 @@ private fun BubbleBody(
             // user's own or already opened.)
             val chat = LocalBubbleExtras.current?.chat
             val eventType = (body as? MessageBody.Unsupported)?.eventType
+            val app = LocalApp.current
             val inWhatsApp = chat != null && chat.network == NetworkKind.WHATS_APP && eventType != null &&
-                (eventType == "view_once_unavailable" || !eventType.startsWith("view_once"))
+                (eventType == "view_once_unavailable" || !eventType.startsWith("view_once")) &&
+                app.calls.canOpenInWhatsApp
             // Verifying this device is what's missing: a tap leads there.
             val verify = LocalBubbleExtras.current?.onVerifyDevice.takeIf {
                 (body as? MessageBody.UnableToDecrypt)?.reason.let { it == UndecryptableReason.NEEDS_VERIFICATION || it == UndecryptableReason.ONLY_VERIFIED_DEVICES }
             }
-            val app = LocalApp.current
-            val text = if (body is MessageBody.Redacted) deletedText(deletion) else messageBodyText(body)
+            val text = when {
+                body is MessageBody.Redacted -> deletedText(deletion)
+                eventType == "view_once_unavailable" && !inWhatsApp ->
+                    stringResource(Res.string.wa_view_once_open_on_phone)
+                else -> messageBodyText(body)
+            }
             Text(
                 // "Unsupported message: Group invite · Open in WhatsApp" (the view-once text says so itself).
                 if (inWhatsApp && eventType != "view_once_unavailable") stringResource(Res.string.wa_unsupported_open, text) else text,
@@ -2305,7 +2311,7 @@ private fun BubbleBody(
                 fontStyle = FontStyle.Italic,
                 color = if (inWhatsApp || verify != null) MaterialTheme.colorScheme.primary else muted,
                 modifier = when {
-                    inWhatsApp -> Modifier.clickable { app.calls.openInWhatsApp(chat) }
+                    inWhatsApp && chat != null -> Modifier.clickable { app.calls.openInWhatsApp(chat) }
                     verify != null -> Modifier.clickable(onClick = verify)
                     else -> Modifier
                 },

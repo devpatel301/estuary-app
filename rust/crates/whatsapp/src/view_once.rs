@@ -21,7 +21,7 @@ use super::{
     WhatsAppNetwork, convert,
     messages::{StoredBody, StoredMedia},
 };
-use estuary_base::{api::types::MessageBody, error::CoreError, networks::Network};
+use estuary_base::{api::types::MessageBody, error::CoreError};
 
 /// Someone else's view-once message whose file WhatsApp kept from this device.
 pub(crate) const UNAVAILABLE: &str = "view_once_unavailable";
@@ -191,8 +191,10 @@ pub(crate) fn message_body(body: &StoredBody, at: Option<(&str, &str)>) -> Messa
         return convert::message_body(body, at);
     };
     let event_type = match (kind, at) {
-        // Openable: a photo or video of someone else's, with its file, not opened yet.
-        (Some(kind @ (StoredMedia::Image | StoredMedia::Video)), Some(_)) if !opened && !own => {
+        // Openable: media from someone else that arrived with its file and hasn't been opened.
+        (Some(kind @ (StoredMedia::Image | StoredMedia::Video | StoredMedia::Audio)), Some(_))
+            if !opened && !own =>
+        {
             let media = StoredBody::Media {
                 kind: *kind,
                 caption: caption.clone(),
@@ -214,7 +216,7 @@ pub(crate) fn message_body(body: &StoredBody, at: Option<(&str, &str)>) -> Messa
         _ if *opened => OPENED,
         // Where it can't be opened anyway (a quote, a pinned message): what it is.
         (Some(_), None) => kind_type(*kind),
-        // Kept from this device, or a voice message (not playable here).
+        // Kept from this device.
         _ => UNAVAILABLE,
     };
     MessageBody::Unsupported {
@@ -251,7 +253,7 @@ impl WhatsAppNetwork {
                 "this view-once message can't be opened here",
             ));
         }
-        self.load_media(source).await
+        self.download_media(source, true).await
     }
 
     /// The view-once message was seen: marks it opened, forgets its file and tells the sender.
@@ -421,5 +423,28 @@ mod tests {
         };
         assert_eq!(placeholder(&opened, at), OPENED);
         assert_eq!(convert::quote_text(&opened), "View once photo");
+    }
+
+    #[test]
+    fn received_view_once_voice_uses_the_dedicated_viewer() {
+        let body = StoredBody::ViewOnce {
+            kind: Some(StoredMedia::Audio),
+            caption: None,
+            info: None,
+            opened: false,
+            own: false,
+        };
+        assert!(matches!(
+            message_body(&body, Some(("chat", "voice"))),
+            MessageBody::Media {
+                kind: estuary_base::api::types::MediaKind::Audio,
+                media: Some(media),
+                ..
+            } if media.view_once && media.thumbnail.is_none()
+        ));
+        assert!(matches!(
+            message_body(&body, None),
+            MessageBody::Unsupported { .. }
+        ));
     }
 }

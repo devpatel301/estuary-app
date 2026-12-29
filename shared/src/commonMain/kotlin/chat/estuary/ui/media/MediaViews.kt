@@ -14,6 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.layout.onVisibilityChanged
 import chat.estuary.app.LocalApp
+import chat.estuary.core.MediaKind
 
 /** WhatsApp's animated (Lottie) stickers' MIME type. */
 const val LOTTIE_STICKER_TYPE = "application/was"
@@ -40,9 +41,9 @@ interface MediaViews {
     @Composable
     fun PdfPage(path: String?, modifier: Modifier)
 
-    /** A WhatsApp view-once photo or video, full screen, with screenshots blocked where it can. */
+    /** WhatsApp view-once media, with no export actions and capture protection where supported. */
     @Composable
-    fun ViewOnce(path: String, isVideo: Boolean, caption: String, onClose: () -> Unit)
+    fun ViewOnce(path: String, kind: MediaKind, caption: String, onClose: () -> Unit)
 
     /**
      * A picture file (a sticker, a GIF, a photo); animated GIFs and WebPs move. Android: Coil,
@@ -122,10 +123,10 @@ object PlainMediaViews : MediaViews {
 
     /** A photo full screen; videos can't play here yet. */
     @Composable
-    override fun ViewOnce(path: String, isVideo: Boolean, caption: String, onClose: () -> Unit) {
+    override fun ViewOnce(path: String, kind: MediaKind, caption: String, onClose: () -> Unit) {
         chat.estuary.platform.FullScreenDialog(onDismissRequest = onClose, systemBarsShown = true) {
             Box(androidx.compose.ui.Modifier.fillMaxSize()) {
-                if (!isVideo) ZoomableImage(path, onTap = null, onDismiss = onClose)
+                if (kind == MediaKind.IMAGE) ZoomableImage(path, onTap = null, onDismiss = onClose)
             }
         }
     }

@@ -2,6 +2,7 @@ package chat.estuary.ui.media
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import chat.estuary.core.MediaKind
 
 /** [MediaViews] on Android: ExoPlayer, Lottie and PdfRenderer. */
 object AndroidMediaViews : MediaViews {
@@ -21,6 +22,6 @@ object AndroidMediaViews : MediaViews {
     override fun PdfPage(path: String?, modifier: Modifier) = AndroidPdfPagePreview(path, modifier)
 
     @Composable
-    override fun ViewOnce(path: String, isVideo: Boolean, caption: String, onClose: () -> Unit) =
-        AndroidViewOnceViewer(path, isVideo, caption, onClose)
+    override fun ViewOnce(path: String, kind: MediaKind, caption: String, onClose: () -> Unit) =
+        AndroidViewOnceViewer(path, kind, caption, onClose)
 }

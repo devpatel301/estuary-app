@@ -2001,6 +2001,11 @@ impl WhatsAppNetwork {
             }
             // The user read the chat on another of their devices.
             ReceiptType::ReadSelf | ReceiptType::PlayedSelf => {
+                if matches!(receipt.r#type, ReceiptType::PlayedSelf) {
+                    for id in receipt.message_ids.iter() {
+                        self.store.open_view_once(&chat, &id.to_string()).await?;
+                    }
+                }
                 self.store.mark_read_elsewhere(&chat).await
             }
             _ => Ok(()),
@@ -4273,6 +4278,112 @@ impl WhatsAppNetwork {
             }
         }
     }
+
+    async fn download_media(&self, source: &str, viewing_once: bool) -> Result<Vec<u8>, CoreError> {
+        use whatsapp_rust::{prelude::MessageExt as _, protobuf::Message as _};
+        let (thumbnail, chat, id) = convert::parse_media_source(source)
+            .ok_or_else(|| CoreError::invalid_argument("bad media source"))?;
+        if chat != status::STATUS_CHAT {
+            let view_once = matches!(
+                self.store.message_body(chat, id).await?,
+                Some((StoredBody::ViewOnce { .. }, ..))
+            );
+            if view_once != viewing_once {
+                return Err(CoreError::unsupported(
+                    "view-once media requires its dedicated viewer",
+                ));
+            }
+        }
+        let blob = if chat == status::STATUS_CHAT {
+            // A status update's: by its author and id.
+            let (author, id) = status::parse_media_id(id)
+                .ok_or_else(|| CoreError::invalid_argument("bad media source"))?;
+            self.store.status_media(author, id).await?
+        } else {
+            self.store.media_blob(chat, id).await?
+        }
+        .ok_or_else(|| CoreError::not_found("that file"))?;
+        let message = wa::Message::decode_from_slice(&blob)
+            .map_err(|e| CoreError::storage(format!("cannot read the stored message: {e}")))?;
+        let base = message.get_base_message();
+        if thumbnail {
+            return [
+                base.image_message
+                    .as_option()
+                    .and_then(|m| m.jpeg_thumbnail.clone()),
+                base.video_message
+                    .as_option()
+                    .and_then(|m| m.jpeg_thumbnail.clone()),
+                base.ptv_message
+                    .as_option()
+                    .and_then(|m| m.jpeg_thumbnail.clone()),
+                base.document_message
+                    .as_option()
+                    .and_then(|m| m.jpeg_thumbnail.clone()),
+                // An animated sticker's still picture.
+                base.sticker_message
+                    .as_option()
+                    .and_then(convert::lottie_still)
+                    .map(<[u8]>::to_vec),
+            ]
+            .into_iter()
+            .flatten()
+            .find(|t| !t.is_empty())
+            .ok_or_else(|| CoreError::not_found("that preview"));
+        }
+        let client = self.client()?;
+        let media: &dyn whatsapp_rust::download::Downloadable =
+            if let Some(m) = base.image_message.as_option() {
+                m
+            } else if let Some(m) = base.video_message.as_option().or(base.ptv_message.as_option()) {
+                m
+            } else if let Some(m) = base.audio_message.as_option() {
+                m
+            } else if let Some(m) = base.sticker_pack_message.as_option() {
+                m
+            } else if let Some(m) = base.document_message.as_option() {
+                m
+            } else if let Some(m) = base.sticker_message.as_option() {
+                m
+            } else {
+                return Err(CoreError::not_found("a file in that message"));
+            };
+        let can_reupload = chat != status::STATUS_CHAT;
+        // Uploaded again by its sender's phone before (it had expired): from there.
+        if can_reupload
+            && let Ok(Some(bytes)) = self
+                .download_reuploaded(&client, chat, id, media, false)
+                .await
+        {
+            return Ok(bytes);
+        }
+        let error = match client
+            .download(media, whatsapp_rust::download::DownloadLimits::default())
+            .await
+        {
+            Ok(bytes) => return Ok(bytes),
+            Err(e) => e,
+        };
+        // An animated (Lottie) sticker whose animation is gone: its still picture.
+        if let Some(still) = base.sticker_message.as_option().and_then(convert::lottie_still) {
+            return Ok(still.to_vec());
+        }
+        // Expired on WhatsApp's servers: the sender's phone may still have it and upload it
+        // again (not status updates: they last a day).
+        if can_reupload {
+            match self
+                .download_reuploaded(&client, chat, id, media, true)
+                .await
+            {
+                Ok(Some(bytes)) => return Ok(bytes),
+                Ok(None) => {}
+                Err(e) => warn!("cannot get an expired WhatsApp file again: {e}"),
+            }
+        }
+        Err(CoreError::network(format!(
+            "cannot download the file (it may have expired): {error}"
+        )))
+    }
 }
 
 #[async_trait]
@@ -4401,98 +4512,7 @@ impl Network for WhatsAppNetwork {
     }
 
     async fn load_media(&self, source: &str) -> Result<Vec<u8>, CoreError> {
-        use whatsapp_rust::{prelude::MessageExt as _, protobuf::Message as _};
-        let (thumbnail, chat, id) = convert::parse_media_source(source)
-            .ok_or_else(|| CoreError::invalid_argument("bad media source"))?;
-        let blob = if chat == status::STATUS_CHAT {
-            // A status update's: by its author and id.
-            let (author, id) = status::parse_media_id(id)
-                .ok_or_else(|| CoreError::invalid_argument("bad media source"))?;
-            self.store.status_media(author, id).await?
-        } else {
-            self.store.media_blob(chat, id).await?
-        }
-        .ok_or_else(|| CoreError::not_found("that file"))?;
-        let message = wa::Message::decode_from_slice(&blob)
-            .map_err(|e| CoreError::storage(format!("cannot read the stored message: {e}")))?;
-        let base = message.get_base_message();
-        if thumbnail {
-            return [
-                base.image_message
-                    .as_option()
-                    .and_then(|m| m.jpeg_thumbnail.clone()),
-                base.video_message
-                    .as_option()
-                    .and_then(|m| m.jpeg_thumbnail.clone()),
-                base.ptv_message
-                    .as_option()
-                    .and_then(|m| m.jpeg_thumbnail.clone()),
-                base.document_message
-                    .as_option()
-                    .and_then(|m| m.jpeg_thumbnail.clone()),
-                // An animated sticker's still picture.
-                base.sticker_message
-                    .as_option()
-                    .and_then(convert::lottie_still)
-                    .map(<[u8]>::to_vec),
-            ]
-            .into_iter()
-            .flatten()
-            .find(|t| !t.is_empty())
-            .ok_or_else(|| CoreError::not_found("that preview"));
-        }
-        let client = self.client()?;
-        let media: &dyn whatsapp_rust::download::Downloadable =
-            if let Some(m) = base.image_message.as_option() {
-                m
-            } else if let Some(m) = base.video_message.as_option().or(base.ptv_message.as_option()) {
-                m
-            } else if let Some(m) = base.audio_message.as_option() {
-                m
-            } else if let Some(m) = base.sticker_pack_message.as_option() {
-                m
-            } else if let Some(m) = base.document_message.as_option() {
-                m
-            } else if let Some(m) = base.sticker_message.as_option() {
-                m
-            } else {
-                return Err(CoreError::not_found("a file in that message"));
-            };
-        let own_chat = chat != status::STATUS_CHAT;
-        // Uploaded again by its sender's phone before (it had expired): from there.
-        if own_chat
-            && let Ok(Some(bytes)) = self
-                .download_reuploaded(&client, chat, id, media, false)
-                .await
-        {
-            return Ok(bytes);
-        }
-        let error = match client
-            .download(media, whatsapp_rust::download::DownloadLimits::default())
-            .await
-        {
-            Ok(bytes) => return Ok(bytes),
-            Err(e) => e,
-        };
-        // An animated (Lottie) sticker whose animation is gone: its still picture.
-        if let Some(still) = base.sticker_message.as_option().and_then(convert::lottie_still) {
-            return Ok(still.to_vec());
-        }
-        // Expired on WhatsApp's servers: the sender's phone may still have it and upload it
-        // again (not status updates: they last a day).
-        if own_chat {
-            match self
-                .download_reuploaded(&client, chat, id, media, true)
-                .await
-            {
-                Ok(Some(bytes)) => return Ok(bytes),
-                Ok(None) => {}
-                Err(e) => warn!("cannot get an expired WhatsApp file again: {e}"),
-            }
-        }
-        Err(CoreError::network(format!(
-            "cannot download the file (it may have expired): {error}"
-        )))
+        self.download_media(source, false).await
     }
 
     async fn load_avatar(&self, avatar: &str) -> Result<Option<Vec<u8>>, CoreError> {

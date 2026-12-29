@@ -4148,7 +4148,7 @@ impl MessageStore {
                     tx.execute(
                         "UPDATE messages SET body = json_set(body, '$.opened', json('true')),
                              media = NULL
-                         WHERE chat = ?1 AND id = ?2",
+                         WHERE chat = ?1 AND id = ?2 AND from_me = 0",
                         params![chat_owned, id],
                     )?;
                 }

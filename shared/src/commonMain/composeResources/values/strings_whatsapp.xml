@@ -2,10 +2,12 @@
 <resources>
     <!-- Under a view-once photo or video that can be opened here. -->
     <string name="wa_view_once_tap">Tap to view. It opens only once.</string>
+    <string name="wa_view_once_listen">Tap to listen. It plays once.</string>
     <string name="privacy_default_timer">Default message timer</string>
     <string name="wa_unsupported_open">%1$s · Open in WhatsApp</string>
     <!-- View-once messages (WhatsApp). Received ones usually open only on the phone. -->
     <string name="wa_view_once_unavailable">View once message · Tap to open it in WhatsApp</string>
+    <string name="wa_view_once_open_on_phone">View once message · Open in WhatsApp on your phone</string>
     <string name="wa_view_once_opened">View once · Opened</string>
     <string name="wa_view_once_photo">View once photo</string>
     <string name="wa_view_once_video">View once video</string>
