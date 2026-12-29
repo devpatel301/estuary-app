@@ -13,6 +13,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
 import chat.estuary.EstuaryApplication
 import chat.estuary.MainActivity
 import chat.estuary.R
@@ -27,6 +29,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import kotlin.time.Duration
 
@@ -58,7 +61,7 @@ class SyncService : Service() {
             ServiceCompat.startForeground(
                 this,
                 NOTIFICATION_ID,
-                notification(Status.Connecting),
+                notification(lastStatus ?: Status.Connecting),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
             )
         } catch (e: IllegalStateException) {
@@ -116,6 +119,12 @@ class SyncService : Service() {
                 }
             }
         }
+        // Android drops it while notifications are off, and doesn't bring it back once they're on.
+        scope.launch {
+            ProcessLifecycleOwner.get().lifecycle.currentStateFlow
+                .filter { it == Lifecycle.State.RESUMED }
+                .collect { lastStatus?.let(::show) }
+        }
         watchNetwork()
     }
 
@@ -130,11 +139,15 @@ class SyncService : Service() {
         }
     }
 
-    private var lastStatus: Status? = null
+    @Volatile private var lastStatus: Status? = null
 
     private fun update(status: Status) {
         if (status == lastStatus) return
         lastStatus = status
+        show(status)
+    }
+
+    private fun show(status: Status) {
         try {
             NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, notification(status))
         } catch (_: SecurityException) {
