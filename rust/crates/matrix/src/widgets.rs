@@ -43,11 +43,12 @@ use matrix_sdk::{
         events::{AnySyncStateEvent, StateEventType},
         serde::Raw,
     },
+    sync::{RoomUpdate, State},
     widget::{Capabilities, CapabilitiesProvider, WidgetDriver, WidgetDriverHandle, WidgetSettings},
 };
 use reqwest::Url;
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{broadcast::error::RecvError, mpsc, oneshot};
 use tracing::info;
 
 use super::MatrixNetwork;
@@ -283,8 +284,6 @@ pub struct WidgetRun {
     /// What it was opened with, if it's a dialog's widget.
     modal: Option<Arc<Modal>>,
     _tasks: Vec<AbortOnDrop<()>>,
-    /// Keeps [`full_state::FullState`] current from the live sync while the widget runs.
-    _state_updates: matrix_sdk::event_handler::EventHandlerDropGuard,
 }
 
 impl WidgetRun {
@@ -1103,37 +1102,8 @@ impl MatrixNetwork {
         let grants = Arc::new(Mutex::new(None));
         // The room's whole state, which the store lacks with sliding sync (see `full_state`).
         let full = Arc::new(full_state::FullState::new(room.room_id().to_string()));
-        let state_updates = {
-            let full = full.clone();
-            let handler = self.client.add_room_event_handler(room.room_id(), move |raw: Raw<AnySyncStateEvent>| {
-                let full = full.clone();
-                async move {
-                    if let Ok(event) = raw.deserialize_as_unchecked::<Value>() {
-                        full.update(event);
-                    }
-                }
-            });
-            self.client.event_handler_drop_guard(handler)
-        };
-        let fetching = {
-            let (full, client, room) = (full.clone(), self.client.clone(), room.clone());
-            runtime::spawn_guarded(async move {
-                let events = if room.joined_members_count() > MAX_FETCH_MEMBERS {
-                    None
-                } else {
-                    match client.send(get_state_events::v3::Request::new(room.room_id().to_owned())).await {
-                        Ok(response) => Some(
-                            response.room_state.into_iter().filter_map(|raw| raw.deserialize_as_unchecked::<Value>().ok()).collect(),
-                        ),
-                        Err(error) => {
-                            info!(?error, "fetching the room's state for a widget failed");
-                            None
-                        }
-                    }
-                };
-                full.set_fetched(events);
-            })
-        };
+        let (changes, mut changed) = mpsc::unbounded_channel();
+        let following = runtime::spawn_guarded(follow_state(self.client.clone(), room.clone(), full.clone(), changes));
         let approvals = Arc::new(Approvals::default());
         let provider = AskUser { events: events.clone(), grants: grants.clone(), full: full.clone(), approvals: approvals.clone() };
         let encrypted = room.latest_encryption_state().await.is_ok_and(|state| state.is_encrypted());
@@ -1151,7 +1121,17 @@ impl MatrixNetwork {
             let modal = modal.clone();
             let widget_id = widget_id.to_owned();
             runtime::spawn_guarded(async move {
-                while let Some(message) = handle.recv().await {
+                loop {
+                    let message = tokio::select! {
+                        message = handle.recv() => match message {
+                            Some(message) => message,
+                            None => break,
+                        },
+                        Some(state) = changed.recv() => {
+                            events.message(own_request(&approvals, &widget_id, "update_state", json!({ "state": state })));
+                            continue;
+                        }
+                    };
                     log_refusal(&message);
                     let message = approvals.complete(full.complete(with_renegotiation(message)).await);
                     let negotiated = is_notify_capabilities(&message);
@@ -1179,9 +1159,75 @@ impl MatrixNetwork {
             room,
             encrypted,
             modal,
-            _tasks: vec![driving, forwarding, fetching],
-            _state_updates: state_updates,
+            _tasks: vec![driving, forwarding, following],
         })
+    }
+}
+
+/// Keeps `full` current while a widget runs: fetches the room's state, follows the live sync, and
+/// fetches it again when that may have left something out. Sends what the widget is to be told of.
+async fn follow_state(
+    client: matrix_sdk::Client,
+    room: Room,
+    full: Arc<full_state::FullState>,
+    changes: mpsc::UnboundedSender<Vec<Value>>,
+) {
+    // Before the fetch, so nothing falls between the two.
+    let mut updates = room.subscribe_to_updates();
+    let tell = |events: Vec<Value>| {
+        if !events.is_empty() {
+            let _ = changes.send(events);
+        }
+    };
+    let fetch = || {
+        full.fetching();
+        Box::pin(whole_state(&client, &room))
+    };
+    let mut fetching = Some(fetch());
+    // Asked for while a fetch is on its way, which may be too early for it.
+    let mut again = false;
+    loop {
+        let stale = tokio::select! {
+            fetched = async { fetching.as_mut().expect("only polled while there is one").await }, if fetching.is_some() => {
+                fetching = None;
+                tell(full.set_fetched(fetched));
+                std::mem::take(&mut again)
+            }
+            update = updates.recv() => match update {
+                Ok(RoomUpdate::Joined { updates, .. }) => {
+                    let (State::Before(state) | State::After(state)) = &updates.state;
+                    full.update(state.iter().filter_map(|raw| raw.deserialize_as_unchecked::<Value>().ok()));
+                    let timeline = updates.timeline.events.iter().filter_map(|event| event.raw().deserialize_as_unchecked::<Value>().ok());
+                    let changed = full.timeline(timeline);
+                    tell(changed.events);
+                    changed.unclear || updates.timeline.limited
+                }
+                Ok(_) => false,
+                Err(RecvError::Lagged(_)) => true,
+                Err(RecvError::Closed) => return,
+            },
+        };
+        if stale && fetching.is_some() {
+            again = true;
+        } else if stale {
+            fetching = Some(fetch());
+        }
+    }
+}
+
+/// The room's state from the server; `None` if that fails or the room is too big for it.
+async fn whole_state(client: &matrix_sdk::Client, room: &Room) -> Option<Vec<Value>> {
+    if room.joined_members_count() > MAX_FETCH_MEMBERS {
+        return None;
+    }
+    match client.send(get_state_events::v3::Request::new(room.room_id().to_owned())).await {
+        Ok(response) => {
+            Some(response.room_state.into_iter().filter_map(|raw| raw.deserialize_as_unchecked::<Value>().ok()).collect())
+        }
+        Err(error) => {
+            info!(?error, "fetching the room's state for a widget failed");
+            None
+        }
     }
 }
 

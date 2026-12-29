@@ -13,7 +13,7 @@ the Android and desktop apps, over a Rust core that does the networking and stor
 
 ## Status
 
-Version 0.11.1 (version code 24), package `chat.estuary`. It runs on:
+Version 0.11.2 (version code 25), package `chat.estuary`. It runs on:
 
 - arm64 phones and tablets with Android 12 or later;
 - Windows 10 and 11, x64 and ARM64;

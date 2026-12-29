@@ -54,8 +54,8 @@ android {
         minSdk = 31
         targetSdk = 37
         // 5 was the 0.3.99 update test.
-        versionCode = 24
-        versionName = "0.11.1"
+        versionCode = 25
+        versionName = "0.11.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

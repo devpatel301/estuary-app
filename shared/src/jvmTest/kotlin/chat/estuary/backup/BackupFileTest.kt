@@ -19,6 +19,7 @@ class BackupFileTest {
             BackupFile.addEntry(zip, BackupFile.MANIFEST, BackupFile.manifest("desktop", "0.6.0", 1L).toByteArray())
             BackupFile.addEntry(zip, BackupFile.STORE_KEY, ByteArray(32) { it.toByte() })
             BackupFile.addEntry(zip, "core/data.bin", big)
+            BackupFile.addEntry(zip, "core/accounts/0a1b/account.json", "{}".toByteArray())
             BackupFile.addEntry(zip, "prefs/app_prefs.properties", "enter_sends=true\n".toByteArray())
         }
     }.toByteArray()
@@ -30,6 +31,14 @@ class BackupFileTest {
         assertArrayEquals(big, staging.resolve("core/data.bin").readBytes())
         assertEquals(32, staging.resolve(BackupFile.STORE_KEY).length())
         assertTrue(staging.resolve(BackupFile.MANIFEST).readText().contains("\"platform\":\"desktop\""))
+    }
+
+    @Test
+    fun itsAccountsAreMarkedForTheCore() {
+        val staging = Files.createTempDirectory("backup").toFile().resolve("staging")
+        BackupFile.read(ByteArrayInputStream(backup("a long passphrase")), "a long passphrase".toCharArray(), staging)
+        // The name `accounts.rs` in the core looks for.
+        assertEquals(setOf("account.json", "from-backup"), staging.resolve("core/accounts/0a1b").list().orEmpty().toSet())
     }
 
     @Test

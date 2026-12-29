@@ -9,13 +9,16 @@
 //! `update_state` after capabilities are negotiated (the state the widget may read), and replies
 //! to its state reads (`read_events` with a `state_key`). Only events the widget's granted
 //! capabilities cover are added, and only those the driver's own answer lacks.
+//!
+//! The driver likewise says only of those few types that they changed (it takes the sync's state
+//! section for that). Others come in the timeline, and here they're told to the widget as the
+//! same `update_state`: without it, a widget went on with state from when it was opened (Estuary's
+//! own games jumped back to where they'd been). After a gap in the sync the state is fetched again,
+//! and the widget is told what changed in it.
 
 use std::{
-    collections::HashMap,
-    sync::{
-        Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering},
-    },
+    collections::{HashMap, HashSet},
+    sync::{Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
@@ -30,65 +33,116 @@ const WAIT: Duration = Duration::from_secs(8);
 
 pub(super) struct FullState {
     room_id: String,
-    /// `None` until fetched, and if it couldn't be (the driver's answers then stand).
-    events: Mutex<Option<HashMap<StateKey, Value>>>,
-    /// Live events that came while the fetch was on its way (newer than what it brings).
-    early: Mutex<Vec<Value>>,
+    known: Mutex<Known>,
+    /// Whether the first fetch is over, however it went.
     fetched: watch::Sender<bool>,
+}
+
+#[derive(Default)]
+struct Known {
+    events: HashMap<StateKey, Value>,
+    /// What the live sync brought while a fetch is on its way.
+    live: HashSet<StateKey>,
     /// The capabilities granted at the last negotiation.
-    granted: Mutex<Vec<String>>,
-    /// Whether the next `update_state` is the first after a negotiation.
-    initial: AtomicBool,
+    granted: Vec<String>,
+    /// Whether the next `update_state` is the first after a negotiation: what's known goes with it.
+    initial: bool,
+    /// Whether that one has gone: from then on the widget is told of each change.
+    told: bool,
+}
+
+/// What a sync's timeline changed.
+#[derive(Default, Debug, PartialEq)]
+pub(super) struct Changed {
+    /// For the widget.
+    pub(super) events: Vec<Value>,
+    /// Whether something older than what's known came: the server has to say what holds.
+    pub(super) unclear: bool,
 }
 
 impl FullState {
     pub(super) fn new(room_id: String) -> Self {
-        Self {
-            room_id,
-            events: Mutex::new(None),
-            early: Mutex::new(Vec::new()),
-            fetched: watch::channel(false).0,
-            granted: Mutex::new(Vec::new()),
-            initial: AtomicBool::new(false),
-        }
+        Self { room_id, known: Mutex::new(Known::default()), fetched: watch::channel(false).0 }
     }
 
-    /// The fetch's result (`None`: not fetched, the driver's answers stand).
-    pub(super) fn set_fetched(&self, events: Option<Vec<Value>>) {
-        // Held throughout (as `update` holds it), so no live event slips in between.
-        let mut slot = self.events.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(events) = events {
-            let mut map = HashMap::new();
-            let early = std::mem::take(&mut *self.early.lock().unwrap_or_else(PoisonError::into_inner));
-            for event in events.into_iter().chain(early) {
-                if let Some(key) = key_of(&event) {
-                    map.insert(key, self.with_room(event));
-                }
+    fn known(&self) -> MutexGuard<'_, Known> {
+        self.known.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A fetch starts: what comes live from now on may be newer than what it brings.
+    pub(super) fn fetching(&self) {
+        self.known().live.clear();
+    }
+
+    /// A fetch's result (`None`: it failed, or the room is too big): what it changed, for the widget.
+    pub(super) fn set_fetched(&self, events: Option<Vec<Value>>) -> Vec<Value> {
+        let mut known = self.known();
+        let known = &mut *known;
+        let mut changed = Vec::new();
+        for event in events.into_iter().flatten() {
+            let Some(key) = key_of(&event) else {
+                continue;
+            };
+            if let Some(old) = known.events.get(&key)
+                && (id_of(old) == id_of(&event) || (known.live.contains(&key) && sent_at(old) >= sent_at(&event)))
+            {
+                continue;
             }
-            *slot = Some(map);
+            let event = self.with_room(event);
+            if known.told && granted_covers(&known.granted, &key) {
+                changed.push(event.clone());
+            }
+            known.events.insert(key, event);
         }
         self.fetched.send_replace(true);
+        changed
     }
 
-    /// A state event from the live sync.
-    pub(super) fn update(&self, event: Value) {
-        let Some(key) = key_of(&event) else {
-            return;
-        };
-        let mut events = self.events.lock().unwrap_or_else(PoisonError::into_inner);
-        match events.as_mut() {
-            Some(events) => {
-                events.insert(key, self.with_room(event));
+    /// State events the driver tells the widget of itself (the sync's state section).
+    pub(super) fn update(&self, events: impl IntoIterator<Item = Value>) {
+        let mut known = self.known();
+        for event in events {
+            if let Some(key) = key_of(&event) {
+                known.live.insert(key.clone());
+                known.events.insert(key, self.with_room(event));
             }
-            None if !*self.fetched.borrow() => self.early.lock().unwrap_or_else(PoisonError::into_inner).push(event),
-            None => {}
         }
+    }
+
+    /// State events of the sync's timeline, in order. The sync can bring old ones again.
+    pub(super) fn timeline(&self, events: impl IntoIterator<Item = Value>) -> Changed {
+        let mut known = self.known();
+        let known = &mut *known;
+        let mut changed = Changed::default();
+        for event in events {
+            let Some(key) = key_of(&event) else {
+                continue;
+            };
+            if let Some(old) = known.events.get(&key) {
+                if id_of(old) == id_of(&event) {
+                    continue;
+                }
+                if sent_at(old) > sent_at(&event) {
+                    changed.unclear = true;
+                    continue;
+                }
+            }
+            let event = self.with_room(event);
+            if known.told && granted_covers(&known.granted, &key) {
+                changed.events.push(event.clone());
+            }
+            known.live.insert(key.clone());
+            known.events.insert(key, event);
+        }
+        changed
     }
 
     /// What the user granted at a negotiation: its state follows in the next `update_state`.
     pub(super) fn negotiated(&self, granted: &[String]) {
-        *self.granted.lock().unwrap_or_else(PoisonError::into_inner) = granted.to_vec();
-        self.initial.store(true, Ordering::SeqCst);
+        let mut known = self.known();
+        known.granted = granted.to_vec();
+        known.initial = true;
+        known.told = false;
     }
 
     /// The driver's `message` for the widget, completed if it's one of the two this is for.
@@ -97,18 +151,18 @@ impl FullState {
             return message;
         };
         let kind = match kind_of(&value) {
-            Some(Kind::Update) if self.initial.swap(false, Ordering::SeqCst) => Kind::Update,
+            Some(Kind::Update) if std::mem::take(&mut self.known().initial) => Kind::Update,
             Some(Kind::Read) => Kind::Read,
             _ => return message,
         };
         let mut ready = self.fetched.subscribe();
         let _ = tokio::time::timeout(WAIT, ready.wait_for(|fetched| *fetched)).await;
-        let granted = self.granted.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        let events = self.events.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(events) = events.as_ref() else {
-            return message;
-        };
-        filled(value, kind, events, &granted).unwrap_or(message)
+        let mut known = self.known();
+        // Under the same lock as the changes: each is in here, or told after it.
+        if kind == Kind::Update {
+            known.told = true;
+        }
+        filled(value, kind, &known.events, &known.granted).unwrap_or(message)
     }
 
     fn with_room(&self, mut event: Value) -> Value {
@@ -117,6 +171,14 @@ impl FullState {
         }
         event
     }
+}
+
+fn id_of(event: &Value) -> Option<&str> {
+    event.get("event_id").and_then(Value::as_str)
+}
+
+fn sent_at(event: &Value) -> u64 {
+    event.get("origin_server_ts").and_then(Value::as_u64).unwrap_or_default()
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -249,5 +311,63 @@ mod tests {
         let refused = json!({ "api": "fromWidget", "action": "org.matrix.msc2876.read_events",
             "data": { "type": "m.room.topic", "state_key": "" }, "response": { "error": { "message": "no" } } });
         assert_eq!(kind_of(&refused), None);
+    }
+
+    fn board(id: &str, ts: u64) -> Value {
+        json!({ "type": "chat.estuary.widget.ludo", "state_key": "w", "event_id": id, "origin_server_ts": ts, "content": {} })
+    }
+
+    fn ids(events: &[Value]) -> Vec<&str> {
+        events.iter().filter_map(id_of).collect()
+    }
+
+    /// A widget that may read one type, up to its first `update_state` (whose events are returned).
+    async fn opened(full: &FullState) -> Vec<Value> {
+        full.negotiated(&["org.matrix.msc2762.receive.state_event:chat.estuary.widget.ludo#w".to_owned()]);
+        let first = json!({ "api": "toWidget", "action": "update_state", "requestId": "1", "widgetId": "w", "data": { "state": [] } });
+        let sent: Value = serde_json::from_str(&full.complete(first.to_string()).await).unwrap();
+        sent["data"]["state"].as_array().unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn a_running_widget_is_told_of_state_the_sync_doesnt_ask_for() {
+        let full = FullState::new("!r:x".to_owned());
+        full.fetching();
+        assert!(full.set_fetched(Some(vec![board("$1", 10)])).is_empty());
+        // Before the widget has its first state, that carries the change.
+        assert_eq!(full.timeline([board("$2", 20)]), Changed::default());
+        assert_eq!(ids(&opened(&full).await), vec!["$2"]);
+
+        let changed = full.timeline([board("$3", 30), board("$4", 40)]);
+        assert_eq!((ids(&changed.events), changed.unclear), (vec!["$3", "$4"], false));
+        assert_eq!(changed.events[0]["room_id"], "!r:x");
+        // The sync brings the last few again: nothing changes, and the server is asked.
+        let again = full.timeline([board("$3", 30), board("$4", 40)]);
+        assert_eq!((again.events, again.unclear), (vec![], true));
+        // What the widget may not read stays here; so does what the driver tells it itself.
+        let other = json!({ "type": "m.room.topic", "state_key": "", "event_id": "$t", "origin_server_ts": 50, "content": {} });
+        assert_eq!(full.timeline([other]), Changed::default());
+        full.update([board("$5", 50)]);
+        assert_eq!(full.timeline([board("$5", 50)]), Changed::default());
+    }
+
+    #[tokio::test]
+    async fn after_a_gap_the_widget_is_told_what_it_missed() {
+        let full = FullState::new("!r:x".to_owned());
+        full.fetching();
+        full.set_fetched(Some(vec![board("$1", 10)]));
+        opened(&full).await;
+        full.fetching();
+        assert_eq!(ids(&full.set_fetched(Some(vec![board("$2", 20)]))), vec!["$2"]);
+        assert!(full.set_fetched(Some(vec![board("$2", 20)])).is_empty());
+        // What came live while the fetch was on its way is newer; and a failed one changes nothing.
+        full.fetching();
+        assert_eq!(ids(&full.timeline([board("$3", 30)]).events), vec!["$3"]);
+        assert!(full.set_fetched(Some(vec![board("$2", 20)])).is_empty());
+        full.fetching();
+        assert!(full.set_fetched(None).is_empty());
+        // Otherwise what the server says holds, also when it was sent earlier (another won).
+        full.fetching();
+        assert_eq!(ids(&full.set_fetched(Some(vec![board("$0", 5)]))), vec!["$0"]);
     }
 }

@@ -38,6 +38,9 @@ object BackupFile {
     const val MANIFEST = "manifest.json"
     const val STORE_KEY = "key.bin"
 
+    /** Tells the core that an account comes from a backup, until it has started (`accounts.rs`). */
+    private const val FROM_BACKUP = "from-backup"
+
     /** The manifest: format, which app and version made it, when. */
     fun manifest(platform: String, appVersion: String, createdMs: Long): String = buildJsonObject {
         put("format", JsonPrimitive(FORMAT))
@@ -56,7 +59,8 @@ object BackupFile {
     }
 
     /**
-     * Opens the backup in [input] and unpacks it into [staging] (emptied first). Throws
+     * Opens the backup in [input] and unpacks it into [staging] (emptied first), with every account
+     * marked as restored: the core mustn't go on with encryption state others have moved past. Throws
      * [WrongBackupPassphrase] if it doesn't open, an [IOException] if it's damaged or incomplete.
      */
     fun read(input: InputStream, passphrase: CharArray, staging: File) {
@@ -81,6 +85,7 @@ object BackupFile {
         if (!File(staging, MANIFEST).isFile || !File(staging, STORE_KEY).isFile || !File(staging, "core").isDirectory) {
             throw IOException("the backup is incomplete")
         }
+        File(staging, "core/accounts").listFiles().orEmpty().filter { it.isDirectory }.forEach { File(it, FROM_BACKUP).createNewFile() }
     }
 
     fun addEntry(zip: ZipOutputStream, name: String, bytes: ByteArray) {

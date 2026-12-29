@@ -278,9 +278,9 @@
     <string name="backup_title">Backup</string>
     <string name="backup_intro">Save everything in Estuary to one file: your accounts and their keys, your chats and your settings. It's locked with a passphrase you choose. Keep the file somewhere safe, like your cloud storage.</string>
     <string name="backup_export">Back up now</string>
-    <string name="backup_restore_intro">On a new device, restore a backup to carry on where you left off.</string>
+    <string name="backup_restore_intro">On a new device, restore a backup to carry on where you left off. Updating Estuary keeps everything, so there's no need to restore one after an update.</string>
     <string name="backup_restore">Restore a backup</string>
-    <string name="backup_restore_warning">This replaces everything in Estuary on this device with the backup. Your WhatsApp link and Matrix sessions move here: stop using Estuary on the old device (uninstall it there), or the two will clash.</string>
+    <string name="backup_restore_warning">This replaces everything in Estuary on this device with the backup. Your WhatsApp link and Matrix sessions move here: stop using Estuary on the old device (uninstall it there), or the two will clash. The first WhatsApp messages you get may take a moment to show.</string>
     <string name="backup_passphrase_new">Choose a passphrase. You'll need it to restore, and it can't be recovered.</string>
     <string name="backup_passphrase">Passphrase</string>
     <string name="backup_passphrase_again">Passphrase again</string>

@@ -49,6 +49,7 @@ pub(crate) struct PollExtras {
     /// A quiz with this right answer.
     pub(crate) correct: Option<String>,
 }
+mod restored;
 mod reupload;
 mod rich;
 pub mod scheduled;
@@ -180,10 +181,12 @@ impl Backend for WhatsAppContext {
 
     async fn restore(&self, account: AccountHandle) -> Result<Arc<dyn Network>, CoreError> {
         let network = WhatsAppNetwork::create(account).await?;
-        if tokio::fs::try_exists(network.handle.dir().join(SESSION_DB))
-            .await
-            .unwrap_or(false)
-        {
+        let session_db = network.handle.dir().join(SESSION_DB);
+        if tokio::fs::try_exists(&session_db).await.unwrap_or(false) {
+            if network.handle.from_backup() {
+                restored::start_fresh(&session_db).await?;
+                info!("restored from a backup: new WhatsApp encryption sessions");
+            }
             network.start_session(None).await?;
             if network.client_opt().and_then(|c| c.pn()).is_none() {
                 // An unfinished relink: nothing to connect with.
@@ -2003,7 +2006,7 @@ impl WhatsAppNetwork {
             ReceiptType::ReadSelf | ReceiptType::PlayedSelf => {
                 if matches!(receipt.r#type, ReceiptType::PlayedSelf) {
                     for id in receipt.message_ids.iter() {
-                        self.store.open_view_once(&chat, &id.to_string()).await?;
+                        self.store.open_view_once(&chat, id).await?;
                     }
                 }
                 self.store.mark_read_elsewhere(&chat).await

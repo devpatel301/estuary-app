@@ -3,6 +3,8 @@
 //! Each account has a random local id and its own directory, `<data_dir>/accounts/<id>/`:
 //! - `account.json` records which network owns the directory. It is written last when an account
 //!   is added, so a directory without it is an abandoned sign-in and is deleted at startup.
+//! - `from-backup` is there while an account the app restored from a backup file hasn't started
+//!   since ([`AccountHandle::from_backup`]). The app writes it (`BackupFile.kt`).
 //! - Everything else in the directory belongs to the network backend.
 //!
 //! Adding a network means implementing [`Backend`] (restore a saved account) and [`Network`]
@@ -26,6 +28,7 @@ use crate::{
 };
 
 const META_FILE: &str = "account.json";
+const FROM_BACKUP_FILE: &str = "from-backup";
 
 /// Restores a network's saved accounts.
 #[async_trait]
@@ -50,6 +53,7 @@ struct AccountMeta {
 pub struct AccountHandle {
     id: Arc<str>,
     dir: PathBuf,
+    from_backup: bool,
     registry: Weak<AccountRegistry>,
 }
 
@@ -61,6 +65,12 @@ impl AccountHandle {
     /// The account's private directory.
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// The account's data was just put back from a backup, so it is older than what the servers
+    /// and other devices have seen of this session. True for its first start since.
+    pub fn from_backup(&self) -> bool {
+        self.from_backup
     }
 
     /// The network ended the session by itself (revoked, unlinked from the phone): remove the
@@ -180,13 +190,19 @@ impl AccountRegistry {
                 warn!(account = %id, "no backend for {:?}; skipping", meta.network);
                 return None;
             };
+            let mark = dir.join(FROM_BACKUP_FILE);
+            let from_backup = tokio::fs::try_exists(&mark).await.unwrap_or(false);
             let handle = AccountHandle {
                 id: id.clone(),
                 dir,
+                from_backup,
                 registry: Arc::downgrade(self),
             };
             match backend.restore(handle).await {
                 Ok(network) => {
+                    if from_backup && let Err(e) = tokio::fs::remove_file(&mark).await {
+                        warn!(account = %id, "cannot delete {FROM_BACKUP_FILE}: {e}");
+                    }
                     info!(account = %id, network = ?meta.network, "restored account");
                     Some(network)
                 }
@@ -237,6 +253,7 @@ impl AccountRegistry {
             handle: AccountHandle {
                 id,
                 dir,
+                from_backup: false,
                 registry: Arc::downgrade(self),
             },
             kind,

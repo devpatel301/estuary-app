@@ -31,7 +31,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.input.pointer.isMetaPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
@@ -48,12 +51,16 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.round
 import kotlin.math.sign
 
 /**
  * A picture full screen that zooms and moves like a photo app's: pinch to zoom (a little past the
  * limits, springing back when let go), drag to move it around when zoomed (it keeps going when
  * flung, and gives way at the edges), double-tap to zoom in on that point or back out, animated.
+ * On a computer a trackpad's pinch and Ctrl (⌘) with the wheel zoom about the pointer, and scrolling
+ * moves the zoomed picture.
  *
  * [onTap]: a single tap (the viewer shows or hides its bars). [onDismiss]: dragging the picture up
  * or down while it isn't zoomed closes the viewer, [onDismissProgress] saying how far it is dragged
@@ -101,6 +108,7 @@ fun ZoomableImage(
             .pointerInput(state, inPager, onDismiss != null) {
                 detectZoomGestures(state, inPager, canDismiss = onDismiss != null) { dismiss?.invoke() }
             }
+            .pointerInput(state) { detectScrollZoom(state) }
             // Read only here, when drawing: zooming and moving don't recompose anything.
             .graphicsLayer {
                 // A little smaller as it is dragged away to close.
@@ -151,6 +159,9 @@ class ZoomState(private val scope: CoroutineScope, density: Density) {
     private val dismissVelocity = with(density) { DISMISS_VELOCITY.toPx() }
     private var animation: Job? = null
 
+    /** Where a running [animateTo] is going. */
+    private var aim: Place? = null
+
     /** On its way out (the viewer closes when it's gone): nothing stops that. */
     private var closing = false
 
@@ -191,6 +202,7 @@ class ZoomState(private val scope: CoroutineScope, density: Density) {
         if (closing) return
         animation?.cancel()
         animation = null
+        aim = null
     }
 
     /** Whole and in place again (its page was swiped away). */
@@ -275,11 +287,38 @@ class ZoomState(private val scope: CoroutineScope, density: Density) {
         animateTo(DOUBLE_TAP_ZOOM, target.x, target.y)
     }
 
-    /** A key's zoom: by [factor] about what's in the middle, within the limits. */
-    fun zoomBy(factor: Float) {
-        val target = (scale * factor).coerceIn(1f, MAX_ZOOM)
-        val at = clamped(offsetX * (target / scale), offsetY * (target / scale), target)
-        animateTo(target, at.x, at.y)
+    /**
+     * A key's, a wheel's or a trackpad's zoom: by [factor] about [point] (the middle, for a key),
+     * within the limits, as nothing says when the fingers are lifted, to spring back then. A
+     * trackpad's small steps are followed at once. Large ones are animated, each going on from
+     * where the last one ends.
+     */
+    fun zoomBy(factor: Float, point: Offset = Offset(box.width / 2f, box.height / 2f)) {
+        if (closing) return
+        val large = abs(factor - 1f) > LARGE_ZOOM_STEP
+        val from = aim?.takeIf { large } ?: Place(scale, offsetX, offsetY)
+        val target = (from.scale * factor).coerceIn(1f, MAX_ZOOM)
+        val about = point - Offset(box.width / 2f, box.height / 2f)
+        val x = about.x - (about.x - from.x) * (target / from.scale)
+        val y = about.y - (about.y - from.y) * (target / from.scale)
+        val at = clamped(x, y, target)
+        if (large) {
+            animateTo(target, at.x, at.y)
+        } else {
+            stop()
+            scale = target
+            offsetX = at.x
+            offsetY = at.y
+        }
+    }
+
+    /** Scrolling: moves the zoomed picture by [pan], as far as its edges. */
+    fun moveBy(pan: Offset) {
+        if (closing) return
+        stop()
+        val at = clamped(offsetX + pan.x, offsetY + pan.y, scale)
+        offsetX = at.x
+        offsetY = at.y
     }
 
     /** Back to the whole picture. */
@@ -317,6 +356,7 @@ class ZoomState(private val scope: CoroutineScope, density: Density) {
      */
     private fun animateTo(targetScale: Float, targetX: Float, targetY: Float) {
         stop()
+        aim = Place(targetScale, targetX, targetY)
         val fromScale = scale
         val fromX = offsetX
         val fromY = offsetY
@@ -329,6 +369,7 @@ class ZoomState(private val scope: CoroutineScope, density: Density) {
             scale = targetScale
             offsetX = targetX
             offsetY = targetY
+            aim = null
         }
     }
 
@@ -346,6 +387,9 @@ class ZoomState(private val scope: CoroutineScope, density: Density) {
         }
     }
 }
+
+/** A zoomable picture's zoom, and how far it is moved. */
+private class Place(val scale: Float, val x: Float, val y: Float)
 
 /** What a gesture on a zoomable picture turned out to be. */
 private enum class ZoomGesture { Undecided, Transform, Dismiss, NotOurs }
@@ -419,6 +463,52 @@ private suspend fun PointerInputScope.detectZoomGestures(
         }
     }
 }
+
+/**
+ * A trackpad and a wheel over a zoomable picture. Windows passes a trackpad's pinch on as scrolling
+ * with Ctrl held down, the same as Ctrl and a wheel; systems that tell of the pinch itself are
+ * followed too. Scrolling moves a zoomed picture, and is left to a pager around it otherwise.
+ */
+private suspend fun PointerInputScope.detectScrollZoom(state: ZoomState) {
+    awaitPointerEventScope {
+        while (true) {
+            val event = awaitPointerEvent()
+            val change = event.changes.firstOrNull() ?: continue
+            if (change.isConsumed) continue
+            val zooms = event.keyboardModifiers.isCtrlPressed || event.keyboardModifiers.isMetaPressed
+            when {
+                event.type == PointerEventType.ScaleChange -> state.zoomBy(change.scaleFactor, change.position)
+                event.type != PointerEventType.Scroll -> continue
+                zooms -> state.zoomBy(scrollZoom(change.scrollDelta.y), change.position)
+                state.zoomed -> state.moveBy(change.scrollDelta * -(if (onMac) MAC_SCROLL_STEP else SCROLL_STEP).toPx())
+                else -> continue
+            }
+            // Or the pager would turn the page as well.
+            event.changes.forEach { it.consume() }
+        }
+    }
+}
+
+/** How much scrolling by [steps] zooms (up, less than 0: in). */
+private fun scrollZoom(steps: Float): Float = when {
+    onMac -> WHEEL_ZOOM.pow(-steps * (MAC_SCROLL_STEP / SCROLL_STEP))
+    // A wheel goes in whole steps, a pinch in small parts of one.
+    steps == round(steps) -> WHEEL_ZOOM.pow(-steps)
+    else -> PINCH_ZOOM.pow(-steps)
+}
+
+private val onMac = System.getProperty("os.name").orEmpty().startsWith("Mac")
+
+/** How far one step of scrolling moves the picture (macOS counts in much smaller steps). */
+private val SCROLL_STEP = 80.dp
+private val MAC_SCROLL_STEP = 10.dp
+
+/** What one step of a wheel zooms by, and as much of a pinch. */
+private const val WHEEL_ZOOM = 1.25f
+private const val PINCH_ZOOM = 3f
+
+/** A zoom that changes the size by more than this at once is animated. */
+private const val LARGE_ZOOM_STEP = 0.12f
 
 private const val MAX_ZOOM = 6f
 private const val DOUBLE_TAP_ZOOM = 2.5f

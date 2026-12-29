@@ -29,6 +29,7 @@ import com.mohamedrejeb.richeditor.document.RichTextSpanMark
 import com.mohamedrejeb.richeditor.model.RichSpanStyle
 import com.mohamedrejeb.richeditor.model.RichTextConfig
 import com.mohamedrejeb.richeditor.model.RichTextState
+import com.mohamedrejeb.richeditor.paragraph.type.ListPrefixAlignment
 
 // The composer's rich text, on compose-rich-editor's RichTextState: formatting shows as it's
 // typed, and becomes Matrix HTML or WhatsApp's markers when sent.
@@ -214,8 +215,20 @@ fun RichTextState.deleteBeforeCursor() {
  * A composer's editor. Addresses stay text as typed or pasted: the editor would make them links
  * as it goes (on by default since compose-rich-editor 1.3), which would send every message with an
  * address in it as formatted text. Receiving apps and the timeline link them anyway.
+ *
+ * A list's markers start at the indent rather than end there: the editor finds out where an ending
+ * one starts from its width once laid out, and lays the text out again. The width can come back a
+ * rounding error different each time, so the text was laid out on every frame for good, taking
+ * memory faster than it was freed (`ComposerListTest`).
  */
-fun composerState(): RichTextState = RichTextState().apply { config.autoLinkEnabled = false }
+fun composerState(): RichTextState = RichTextState().apply {
+    config.autoLinkEnabled = false
+    config.listPrefixAlignment = ListPrefixAlignment.Start
+    config.listIndent = LIST_INDENT
+}
+
+/** Where a list's markers start, in sp per level: its text is then about where it was. */
+private const val LIST_INDENT = 20
 
 /** Keeps the composer's text and formatting across configuration changes. */
 val RichComposerSaver: Saver<RichTextState, *> = listSaver(

@@ -10,13 +10,13 @@ use std::{
 };
 
 use estuary_base::{
-    accounts::{AccountRegistry, Backend},
+    accounts::{AccountHandle, AccountRegistry, Backend},
     api::{
         email::{EmailColors, EmailPerson, EmailPreview, EmailRecipients},
         types::{
             ChatSummary, ConnectionState, EventContent, FormattedText, GalleryKind, MediaKind,
-            MediaUpload, MessageBody, SendState, TimelineDiff, TimelineEvent, TimelineItem,
-            TimelineItemContent,
+            MediaUpload, MessageBody, NetworkKind, SendState, TimelineDiff, TimelineEvent,
+            TimelineItem, TimelineItemContent,
         },
     },
     error::CoreError,
@@ -558,6 +558,47 @@ async fn reads_a_mailbox_into_chats() {
         server.state().commands.iter().filter(|c| whole(c)).count(),
         1
     );
+}
+
+/// An account put back from a backup is told so when it starts, once.
+#[tokio::test]
+async fn an_account_knows_it_comes_from_a_backup() {
+    struct Told(EmailContext, Arc<AtomicU32>);
+
+    #[async_trait::async_trait]
+    impl Backend for Told {
+        fn kind(&self) -> NetworkKind {
+            self.0.kind()
+        }
+
+        async fn restore(&self, account: AccountHandle) -> Result<Arc<dyn Network>, CoreError> {
+            if account.from_backup() {
+                self.1.fetch_add(1, Ordering::Relaxed);
+            }
+            self.0.restore(account).await
+        }
+    }
+
+    let server = Server::usual().await;
+    server.deliver("INBOX", &from_ravi("1", "Lunch", &[], "Hungry?"));
+    let device = Device::new(&server).await;
+    device.chat("Lunch").await;
+    let id = device.network.id().clone();
+    // As `BackupFile.kt` leaves it.
+    let mark = device.dir.join("accounts").join(&*id).join("from-backup");
+    std::fs::write(&mark, b"").unwrap();
+
+    let times = Arc::new(AtomicU32::new(0));
+    device.network.shutdown().await;
+    for _ in 0..2 {
+        let backend: Arc<dyn Backend> = Arc::new(Told(context(), times.clone()));
+        let registry = AccountRegistry::new(device.dir.join("accounts"), vec![backend]);
+        registry.restore().await.unwrap();
+        let network = registry.get(&id).unwrap();
+        assert_eq!(times.load(Ordering::Relaxed), 1);
+        assert!(!mark.exists());
+        network.shutdown().await;
+    }
 }
 
 #[tokio::test]

@@ -731,6 +731,14 @@ own sessions.
   `> `, ```` ``` ````). Formatted messages go to Matrix as HTML with a plain body, unformatted ones
   as Markdown as before (pulldown-cmark); to WhatsApp as its markers. Drafts keep their
   formatting. Chat list previews show the formatting too, plus a thumbnail for photos and videos.
+- **Lists in the message box** start their markers at the indent (`ListPrefixAlignment.Start`,
+  `composerState`) instead of ending them there, the editor's default. With the default the editor
+  works out the indent from the marker's width as laid out, then lays the text out again, and the
+  width can come back a rounding error different every time: a numbered list was then laid out
+  again on every frame for good (up to 0.11.1), over 30 MB a second faster than memory was freed,
+  and again after a restart, as the draft was still there (reported 2026-12-30). With the marker's
+  place fixed, its width no longer depends on itself. compose-rich-editor 1.4.0 compares the
+  widths the same way. `ComposerListTest` lays lists out at every interface size.
 - **Slash commands** (a list appears on "/"; `/help` shows them all): Element's and FluffyChat's,
   e.g. `/me`, `/shrug`, `/plain`, `/html`, `/spoiler`, `/send`, `/react`, `/invite`, `/kick`,
   `/ban`, `/op`, `/topic`, `/roomname`, `/nick`, `/myroomnick`, `/join`, `/part`, `/msg`, `/dm`,
@@ -939,7 +947,11 @@ own sessions.
       and so can an opening window; Material's shade for it looked like a chosen button.
     - Menus, the chat list and the emoji grid move focus with the arrow keys.
     - The emoji search picks the first result on Enter and goes into the grid on ↓.
-    - The media viewer pages with ←/→, zooms with + / − / 0 and closes on Esc.
+    - The media viewer pages with ←/→, zooms with + / − / 0 and closes on Esc. Its bars come when
+      the mouse moves and go once it's still (`ViewerBars`); Compose also reports a move to the same
+      place whenever the layout changes, which doesn't count. A trackpad's pinch reaches Java on
+      Windows as scrolling with Ctrl held down, so that zooms, as Ctrl (⌘ on a Mac) and a wheel do.
+      Java passes no pinch on by itself on macOS and Linux.
 - **Android with a mouse or keyboard (DeX, Smart Connect, desktop windowing):** built for the
   input that's there, not for a device.
   - **A mouse or touchpad** (an `InputManager` listener) makes `Platform.mouseAndKeyboard` true. It's
@@ -1666,6 +1678,16 @@ lets it. On by default, no setting (the user's call: tested and shipped directly
     which there sees only `m.room.encrypted`, so it found none. The core reads the newest page of
     encrypted events (1,000) and keeps those of the type once decrypted (relations alike), as
     Element Web's client does.
+- **State that changes while a widget is open** (`widgets/full_state.rs`): the driver sends
+  `update_state` only for what comes in the sync's state section, which with sliding sync is the few
+  types matrix-sdk-ui asks for. A widget's own state comes in the timeline, and the driver passes that
+  on as a plain event, which widgets that know `update_state` rightly don't take for the current
+  state. Up to 0.11.1 they went on with the state from when they were opened: Estuary's own games
+  jumped back to where their data had been moved from, and an admin's widget then took everyone
+  along (2026-12-29). Now the core follows the room's updates while a widget runs and sends it
+  `update_state` for those too. When the sync left something out, or brings something older than
+  what's known, the state is fetched again and the widget is told what's different. The widgets on
+  the site cope without this as well (the site's `widgets/src/lib/store.svelte.ts`).
 - **Dialogs** (MSC2790 modal widgets): a widget can ask to show a page of its own in a dialog
   (Neochoice's "Create new poll" form). The app shows it over the chat, dimmed, with its title,
   site, page and up to three buttons it asked for (the first at the end, as in Element). It runs
@@ -1846,6 +1868,20 @@ offers is used (no hand-built requests): `client.status()` and `client.newslette
   settings as properties files under Android's store names (`app_prefs`, `appearance`, …), and
   turns an Android backup's SharedPreferences into them; Android takes a desktop backup's data and
   accounts but not its settings (yet). The passcode and the tray hint stay with their computer.
+- **WhatsApp after a restore** (`rust/crates/whatsapp/src/restored.rs`): a backup holds the numbers
+  WhatsApp gives the messages to each device as they were at its moment. Up to 0.11.1 Estuary went
+  on from there, and once it had sent more after the backup than whatsapp-rust skips after a
+  restart (up to 64), it used numbers again: devices drop those as repeats without asking for the
+  message again. The user's own phone gets a copy of everything, so it was hit first (reported
+  2026-12-30), then people written to since the backup; Estuary showed the messages as sent.
+  Now `BackupFile.read` marks every account it unpacks (`from-backup`), and a marked WhatsApp
+  account forgets its sessions, our own group keys and who has them before it connects; the
+  registry removes the mark once the account has started. The link, prekeys, others' group keys and
+  the messages kept for resending stay. The first message each device sends after that still uses
+  its old session, so WhatsApp is asked for it once more and it shows a little later. Keeping the
+  old sessions for reading only would avoid that, but whatsapp-rust takes a session it can't send
+  with for a working one and leaves that device out of a send. An update keeps its data and never
+  needed any of this. Matrix accounts are marked too, but nothing uses it there yet.
 - **Maps on the desktop** (`desktop/…/DesktopMapViews.kt`): MapLibre Compose with OpenFreeMap's
   tiles, like Android's MapLibre. Its map draws with Vulkan into the window's GPU surface, so it's
   used only when Skia draws the window with Direct3D (Windows) or OpenGL (Linux); in a window drawn
