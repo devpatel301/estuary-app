@@ -174,6 +174,8 @@ impl EstuaryCore {
             shared
                 .started
                 .get_or_try_init(|| async {
+                    // Files from a viewing interrupted by the previous process don't survive startup.
+                    let _ = tokio::fs::remove_dir_all(shared.cache_dir.join("view_once")).await;
                     shared.accounts.restore().await?;
                     runtime::handle().spawn(prune_cache(shared.cache_dir.clone()));
                     Ok::<_, CoreError>(shared.inbox.mirror(shared.accounts.subscribe()))

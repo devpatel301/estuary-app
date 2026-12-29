@@ -7,9 +7,10 @@
 //! groups.
 
 use std::{path::PathBuf, sync::Arc};
+use tokio::io::AsyncWriteExt;
 
 use super::types::{OpenedWhatsAppLink, WhatsAppInvite};
-use super::{EstuaryCore, cache_name, write_file};
+use super::{EstuaryCore, cache_name};
 use crate::{
     error::CoreError,
     networks::{Network, whatsapp::WhatsAppNetwork},
@@ -179,7 +180,7 @@ impl EstuaryCore {
         .await
     }
 
-    /// Downloads a view-once photo or video (`MediaInfo::source` of media with `view_once`) for
+    /// Downloads view-once media (`MediaInfo::source` of media with `view_once`) for
     /// its one viewing and returns the file's path. Show it, then call
     /// [`Self::whatsapp_close_view_once`] when it is closed: that marks it opened (also for the
     /// sender) and deletes the file. Fails if it was opened already or can't be opened here.
@@ -191,10 +192,27 @@ impl EstuaryCore {
         let shared = self.shared.clone();
         runtime::run(async move {
             let network = shared.accounts.get(&account_id)?;
-            let bytes = whatsapp(&network)?.open_view_once(&source).await?;
             let (dir, path) = view_once_file(&shared.cache_dir, &account_id, &source);
-            write_file(&dir, &path, &bytes).await?;
-            Ok(path.to_string_lossy().into_owned())
+            tokio::fs::create_dir_all(dir)
+                .await
+                .map_err(view_once_storage_error)?;
+            // The file reserves this viewing across windows, including while it downloads.
+            let file = std::fs::File::create_new(&path).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    CoreError::unsupported("this view-once message is already being opened")
+                } else {
+                    view_once_storage_error(error)
+                }
+            })?;
+            let mut pending = PendingViewOnceFile { path, keep: false };
+            let mut file = tokio::fs::File::from_std(file);
+            let bytes = whatsapp(&network)?.open_view_once(&source).await?;
+            file.write_all(&bytes)
+                .await
+                .map_err(view_once_storage_error)?;
+            file.flush().await.map_err(view_once_storage_error)?;
+            pending.keep = true;
+            Ok(pending.path.to_string_lossy().into_owned())
         })
         .await
     }
@@ -209,9 +227,13 @@ impl EstuaryCore {
         let shared = self.shared.clone();
         runtime::run(async move {
             let (_, path) = view_once_file(&shared.cache_dir, &account_id, &source);
+            let result = async {
+                let network = shared.accounts.get(&account_id)?;
+                whatsapp(&network)?.close_view_once(&source).await
+            }
+            .await;
             let _ = tokio::fs::remove_file(&path).await;
-            let network = shared.accounts.get(&account_id)?;
-            whatsapp(&network)?.close_view_once(&source).await
+            result
         })
         .await
     }
@@ -288,6 +310,24 @@ impl EstuaryCore {
             whatsapp(&network)?.phone_number(&user_id).await
         })
         .await
+    }
+}
+
+fn view_once_storage_error(error: std::io::Error) -> CoreError {
+    CoreError::storage(format!("cannot store the view-once media: {error}"))
+}
+
+/// Releases the reservation if downloading fails or the viewer leaves before it finishes.
+struct PendingViewOnceFile {
+    path: PathBuf,
+    keep: bool,
+}
+
+impl Drop for PendingViewOnceFile {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 

@@ -64,6 +64,16 @@ class DesktopAudioPlayer(private val scope: CoroutineScope, private val stored: 
         watch()
     }
 
+    /** Releases the file when its dedicated viewer closes. */
+    fun stop(id: String) {
+        synchronized(lock) {
+            val session = current?.takeIf { it.id == id } ?: return
+            session.stop()
+            current = null
+        }
+        publish()
+    }
+
     override fun nextSpeed() {
         speed = AudioPlayer.SPEEDS[(AudioPlayer.SPEEDS.indexOf(speed) + 1) % AudioPlayer.SPEEDS.size]
         stored.edit { putFloat(SPEED, speed) }

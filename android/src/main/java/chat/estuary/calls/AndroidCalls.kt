@@ -20,6 +20,8 @@ class AndroidCalls(private val app: EstuaryApplication, private val platform: An
     override fun joinWhatsAppLink(accountId: String, link: String, name: String, video: Boolean) =
         CallActivity.joinLink(platform.foreground, accountId, link, name, video)
 
+    override val canOpenInWhatsApp = true
+
     override fun openInWhatsApp(chat: ChatRef) {
         app.appScope.launch { WhatsAppCalls.openChat(app, platform.foreground, chat, isGroup = chat.id.endsWith("@g.us")) }
     }

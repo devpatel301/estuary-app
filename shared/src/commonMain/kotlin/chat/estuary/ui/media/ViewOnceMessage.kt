@@ -29,7 +29,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import chat.estuary.resources.*
-import coil3.compose.AsyncImage
 import chat.estuary.core.CoreException
 import chat.estuary.core.MediaInfo
 import chat.estuary.core.MediaKind
@@ -40,8 +39,8 @@ import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
 
 /**
- * A view-once photo or video (WhatsApp) that can be opened here: no preview, just what it is.
- * A tap downloads it and shows it full screen (no screenshots); once that closes, the core marks
+ * WhatsApp view-once media that arrived with its file. A tap opens it in a dedicated viewer
+ * with no export actions. Once that closes, the core marks
  * it opened, tells the sender and deletes the file, and the bubble turns into "Opened".
  * View-once messages that can't be opened here arrive as placeholders instead (see
  * `whatsAppPlaceholder`).
@@ -89,7 +88,9 @@ fun ViewOnceMedia(body: MessageBody.Media, media: MediaInfo, accountId: String) 
         Column(Modifier.padding(start = 10.dp)) {
             Text(viewOnceLabel(body.kind), style = MaterialTheme.typography.bodyMedium)
             Text(
-                failure ?: stringResource(Res.string.wa_view_once_tap),
+                failure ?: stringResource(
+                    if (body.kind == MediaKind.AUDIO) Res.string.wa_view_once_listen else Res.string.wa_view_once_tap,
+                ),
                 style = MaterialTheme.typography.labelSmall,
                 color = if (failure != null) MaterialTheme.colorScheme.error else content.copy(alpha = 0.7f),
                 maxLines = 2,
@@ -110,6 +111,6 @@ fun ViewOnceMedia(body: MessageBody.Media, media: MediaInfo, accountId: String) 
                 }
             }
         }
-        app.mediaViews.ViewOnce(file, isVideo = body.kind == MediaKind.VIDEO, caption = body.caption) { opened = null }
+        app.mediaViews.ViewOnce(file, kind = body.kind, caption = body.caption) { opened = null }
     }
 }
