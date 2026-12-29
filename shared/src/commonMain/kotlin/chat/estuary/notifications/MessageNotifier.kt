@@ -85,6 +85,10 @@ class MessageNotifier<I : Any>(
          * chat is read like any other.
          */
         var restored: Boolean = false,
+        /** When the newest message notified was sent. */
+        var newestMs: ULong = 0u,
+        /** The chat list has had the chat since. */
+        var listed: Boolean = false,
     )
 
     /** Chats with a notification posted by us. */
@@ -214,6 +218,7 @@ class MessageNotifier<I : Any>(
         val entry = entryFor(message.chat, target)
         entry.target = target
         if (!entry.ids.add(message.eventId)) return
+        entry.newestMs = maxOf(entry.newestMs, message.timestampMs)
         val account = message.chat.accountId
         entry.chatIcon = if (locked) null else notifier.icon(account, message.chatAvatar) ?: entry.chatIcon
         val sender = if (locked) lockedName else message.senderName ?: message.senderId
@@ -287,15 +292,22 @@ class MessageNotifier<I : Any>(
     /**
      * Drops notifications of chats that were read (anywhere) or are gone. One of only reactions
      * stays: reactions don't make a chat unread. [watched]: the chat ids [chats] were read for (a
-     * chat notified since isn't in them yet, and isn't gone).
+     * chat notified since isn't in them yet, and isn't gone). The list learns of a message a moment
+     * after its notification: until then the chat still looks read, or isn't there if it's new.
      */
     private fun onChats(watched: Set<String>, chats: List<ChatSummary>) {
         val byRef = chats.associateBy { it.chat }
         for ((chat, entry) in shown.entries.toList()) {
             if (chat.id !in watched) continue
             val summary = byRef[chat]
-            val read = summary != null && summary.unreadCount == 0u && !summary.isMarkedUnread
-            if (summary == null || (read && (entry.ids.isNotEmpty() || entry.restored))) dismiss(chat)
+            if (summary == null) {
+                if (entry.listed || entry.restored) dismiss(chat)
+                continue
+            }
+            entry.listed = true
+            val behind = summary.lastActivityMs?.let { it < entry.newestMs } == true
+            val read = !behind && summary.unreadCount == 0u && !summary.isMarkedUnread
+            if (read && (entry.ids.isNotEmpty() || entry.restored)) dismiss(chat)
         }
     }
 
