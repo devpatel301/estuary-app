@@ -3128,7 +3128,7 @@ private fun Composer(
             } else {
                 // The editor's text field refuses keyboard content, so it's taken here (GIFs and
                 // stickers from the keyboard are sent right away, like WhatsApp does).
-                AcceptKeyboardImages(onImage = onKeyboardImage, modifier = Modifier.weight(1f)) {
+                AcceptKeyboardImages(onImage = onKeyboardImage, text = { editor.toText() }, modifier = Modifier.weight(1f)) {
                     var layout by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
                     val quoteBar = colors.outline
                     // Pasted text, without what Windows puts before copied HTML.

@@ -14,10 +14,11 @@ expect fun previousCharacterStart(text: String, offset: Int): Int
 
 /**
  * Lets the keyboard send GIFs and stickers into [content] (the composer), as URIs to [onImage]:
- * Android keyboards such as Gboard do; elsewhere [content] is shown as it is.
+ * Android keyboards such as Gboard do; elsewhere [content] is shown as it is. The keyboard is told
+ * the text is [text], which is what the editor holds rather than what it draws.
  */
 @Composable
-expect fun AcceptKeyboardImages(onImage: (String) -> Unit, modifier: Modifier = Modifier, content: @Composable () -> Unit)
+expect fun AcceptKeyboardImages(onImage: (String) -> Unit, text: () -> String, modifier: Modifier = Modifier, content: @Composable () -> Unit)
 
 /** Whether the system's fonts can draw [emoji] (newer emoji are left out where they can't). */
 expect fun canShowEmoji(emoji: String): Boolean
