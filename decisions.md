@@ -939,7 +939,8 @@ own sessions.
     `MainNavigation.kt`). The list–detail layout's default undoes only what changes the panes, so
     Esc did nothing there. It closes what's beside the list before the list changes tabs.
   - **No new Ctrl or Alt combinations:** the user asked for as little clash with the system's
-    shortcuts as possible; emoji stay on `:`.
+    shortcuts as possible; emoji stay on `:`. Ctrl with Alt is no shortcut either
+    (`isCommandPressed`): Windows reports AltGr that way, and it types letters.
   - **Pop-ups and focus:**
     - Pop-ups take focus on their first control when opened.
     - What has focus shows it with a ring, only while the keyboard is used (Tab, arrows, F6; the

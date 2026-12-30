@@ -58,10 +58,17 @@ enum class Shortcut {
     NormalInterface,
 }
 
+/**
+ * Whether Ctrl (on a Mac, ⌘) is held for a command. Not Ctrl with Alt: that's how Windows reports
+ * AltGr, which types letters and signs on many keyboards (Polish ń is AltGr+N, French @ AltGr+0).
+ */
+internal val KeyEvent.isCommandPressed: Boolean
+    get() = (isCtrlPressed && !isAltPressed) || isMetaPressed
+
 /** The shortcut a key press is, if any (Ctrl or, on a Mac, ⌘). */
 fun shortcutFor(event: KeyEvent): Shortcut? {
     if (event.type != KeyEventType.KeyDown) return null
-    val command = event.isCtrlPressed || event.isMetaPressed
+    val command = event.isCommandPressed
     return when {
         command && event.key == Key.K -> Shortcut.SearchChats
         command && event.key == Key.F -> Shortcut.SearchInChat

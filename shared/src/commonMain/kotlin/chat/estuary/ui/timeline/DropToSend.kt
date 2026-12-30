@@ -10,8 +10,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.isCtrlPressed
-import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -29,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import chat.estuary.platform.fileDropTarget
 import chat.estuary.resources.Res
 import chat.estuary.resources.drop_to_send
+import chat.estuary.ui.common.isCommandPressed
 import org.jetbrains.compose.resources.stringResource
 
 /**
@@ -69,7 +68,7 @@ fun Modifier.pasteFiles(onFiles: (List<String>) -> Unit): Modifier {
     val scope = rememberCoroutineScope()
     val current by rememberUpdatedState(onFiles)
     return onPreviewKeyEvent { event ->
-        val paste = ((event.isCtrlPressed || event.isMetaPressed) && event.key == Key.V) ||
+        val paste = (event.isCommandPressed && event.key == Key.V) ||
             (event.isShiftPressed && event.key == Key.Insert)
         if (!paste || !platform.clipboardHasFiles()) return@onPreviewKeyEvent false
         if (event.type == KeyEventType.KeyDown) {
