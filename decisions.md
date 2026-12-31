@@ -739,6 +739,14 @@ own sessions.
   and again after a restart, as the draft was still there (reported 2026-12-30). With the marker's
   place fixed, its width no longer depends on itself. compose-rich-editor 1.4.0 compares the
   widths the same way. `ComposerListTest` lays lists out at every interface size.
+- **The keyboard is told the text as typed**, not as the editor draws it (`TypedTextConnection.android.kt`).
+  compose-rich-editor draws an invisible character (U+200B) in an empty last line, so also in an empty
+  message box, and a space for each new line, and Compose tells the keyboard of both as text:
+  - after a tap in the empty box the cursor was after the invisible character, and a second letter
+    typed before SwiftKey had read the text again (some 50 ms) went in beside the first ("HHe" for "He");
+  - SwiftKey takes back a space before Enter, so each further Enter took the last new line away: no
+    empty line could be typed, only pasted.
+  1.4.0 of the editor draws the same. `ComposerKeyboardTest` checks what a keyboard is told.
 - **Slash commands** (a list appears on "/"; `/help` shows them all): Element's and FluffyChat's,
   e.g. `/me`, `/shrug`, `/plain`, `/html`, `/spoiler`, `/send`, `/react`, `/invite`, `/kick`,
   `/ban`, `/op`, `/topic`, `/roomname`, `/nick`, `/myroomnick`, `/join`, `/part`, `/msg`, `/dm`,

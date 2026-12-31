@@ -16,7 +16,7 @@ actual fun previousCharacterStart(text: String, offset: Int): Int {
 }
 
 @Composable
-actual fun AcceptKeyboardImages(onImage: (String) -> Unit, modifier: Modifier, content: @Composable () -> Unit) {
+actual fun AcceptKeyboardImages(onImage: (String) -> Unit, text: () -> String, modifier: Modifier, content: @Composable () -> Unit) {
     Box(modifier) { content() }
 }
 

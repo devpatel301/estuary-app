@@ -24,11 +24,12 @@ actual fun previousCharacterStart(text: String, offset: Int): Int {
 
 /**
  * The rich-text editor's text field refuses keyboard images, so its input connection is wrapped
- * here to take them.
+ * here to take them, and to tell the keyboard the text as typed ([TypedTextConnection]).
  */
 @Composable
-actual fun AcceptKeyboardImages(onImage: (String) -> Unit, modifier: Modifier, content: @Composable () -> Unit) {
+actual fun AcceptKeyboardImages(onImage: (String) -> Unit, text: () -> String, modifier: Modifier, content: @Composable () -> Unit) {
     val current by rememberUpdatedState(onImage)
+    val typed by rememberUpdatedState(text)
     // An image's read permission lasts as long as its InputContentInfo: the last few are kept
     // until the composer goes, long after they've been read.
     val held = remember { ArrayDeque<InputContentInfo>() }
@@ -42,7 +43,7 @@ actual fun AcceptKeyboardImages(onImage: (String) -> Unit, modifier: Modifier, c
         PlatformTextInputInterceptor { request, next ->
             next.startInputMethod(
                 PlatformTextInputMethodRequest { attributes ->
-                    val connection = request.createInputConnection(attributes)
+                    val connection = attributes.typedTextConnection(request.createInputConnection(attributes)) { typed() }
                     EditorInfoCompat.setContentMimeTypes(attributes, arrayOf("image/*"))
                     object : InputConnectionWrapper(connection, false) {
                         override fun commitContent(info: InputContentInfo, flags: Int, opts: Bundle?): Boolean {
